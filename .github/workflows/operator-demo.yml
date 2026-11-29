@@ -48,6 +48,11 @@ jobs:
           ref: dfd4b3cf2f06c7d415e647f778f007c6042fdbba
           persist-credentials: false
           path: psyche-build-operator-demo
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: a8614a928d2ec80b441c4c45c12de2bd365f0db0
+          persist-credentials: false
+          path: psyche-operator-baseline
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: psyche-build-operator-demo/package.json
@@ -86,12 +91,31 @@ jobs:
         working-directory: psyche
         shell: bash
         run: python3 profiles/operator-demo/qualify_steps.py --build-checkout ../psyche-build-operator-demo | tee "$RUNNER_TEMP/stepped.txt"
+      - name: Hand a fresh session from the shipped operator to a second process
+        working-directory: psyche-operator-baseline
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          cargo build --locked -p psyche-cli --bin psyche
+          log="$RUNNER_TEMP/legacy-presenter.txt"
+          python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --psyche target/debug/psyche --keep > "$log"
+          config="$(sed -n 's/^Private operator session: //p' "$log")/psyche.toml"
+          test -f "$config"
+          for subcommand in list history; do
+            if target/debug/psyche --config "$config" verification "$subcommand" > "$RUNNER_TEMP/legacy-cli.txt" 2>&1; then
+              exit 1
+            fi
+            grep -F "unrecognized subcommand '$subcommand'" "$RUNNER_TEMP/legacy-cli.txt"
+          done
+          export PATH="$GITHUB_WORKSPACE/psyche/target/debug:$PATH"
+          python3 ../psyche/profiles/operator-demo/qualify_handoff.py --config "$config" | tee "$RUNNER_TEMP/handoff.txt"
       - name: Retain the bounded transcripts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: operator-demo-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
+            ${{ runner.temp }}/handoff.txt
             ${{ runner.temp }}/stepped.txt
             ${{ runner.temp }}/build-baseline.ndjson
             ${{ runner.temp }}/rehearsal-*.txt

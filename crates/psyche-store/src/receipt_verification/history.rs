@@ -7,7 +7,7 @@ use serde::{
 
 use super::{
     BoundedBlob, INPUT_LIMIT, VerificationDecision as Decision, VerificationEvidence,
-    VerificationSummary,
+    VerificationObservation, VerificationSummary,
 };
 use crate::StoreError;
 
@@ -165,13 +165,10 @@ impl History {
     }
 }
 
-pub(super) fn read(
-    db: &Connection,
-    id: &str,
-    registration_seal: Sha256Digest,
-) -> Result<History, StoreError> {
-    let mut history = History {
-        summary: VerificationSummary {
+impl VerificationSummary {
+    /// Initial state of a registration, before its first durable observation.
+    pub fn registered(id: &str) -> Self {
+        Self {
             verification_id: id.to_owned(),
             decision: Decision::RecoveryRequired,
             missing_evidence: VerificationEvidence::default().missing_fields(),
@@ -179,7 +176,26 @@ pub(super) fn read(
             original_receipt_digest: None,
             original_decision: None,
             quarantine_count: 0,
-        },
+        }
+    }
+}
+
+pub(super) fn read(
+    db: &Connection,
+    id: &str,
+    registration_seal: Sha256Digest,
+) -> Result<History, StoreError> {
+    replay(db, id, registration_seal, None)
+}
+
+pub(super) fn replay(
+    db: &Connection,
+    id: &str,
+    registration_seal: Sha256Digest,
+    mut observations: Option<&mut Vec<VerificationObservation>>,
+) -> Result<History, StoreError> {
+    let mut history = History {
+        summary: VerificationSummary::registered(id),
         original_binding: None,
         previous: None,
         seal: registration_seal,
@@ -212,13 +228,17 @@ pub(super) fn read(
         {
             return Err(StoreError::DatabaseCorruption);
         }
-        history.apply(
-            digests,
-            evidence.missing_fields(),
-            verifier,
-            effective,
-            seal,
-        );
+        let missing = evidence.missing_fields();
+        if let Some(events) = &mut observations {
+            events.push(VerificationObservation {
+                sequence,
+                decision: effective,
+                verifier_decision: verifier,
+                missing_evidence: missing.clone(),
+                receipt_digest: digests.receipt.clone(),
+            });
+        }
+        history.apply(digests, missing, verifier, effective, seal);
     }
     let head: String = db.query_row(
         "SELECT head_digest FROM receipt_verification_registrations_v1 WHERE verification_id=?1",
