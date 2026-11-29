@@ -6,6 +6,7 @@ from __future__ import annotations
 # Keep the original reviewed checker byte-for-byte and layer the scope policy
 # around it. This makes the trust-root change small, reviewable, and reversible
 # while retaining every existing source, workflow, matrix, and remote-run check.
+import argparse
 import pathlib as _bootstrap_pathlib
 
 _LEGACY_PATH = _bootstrap_pathlib.Path(__file__).with_name("check-g2-evidence-v1.py")
@@ -521,7 +522,7 @@ def verify_local_source_relationship(root: pathlib.Path, tested: str) -> None:
     _validate_readiness_operations(root, baseline, _local_tree_entries(root, baseline), after, scope)
 
 
-def _actions_proposal(root: pathlib.Path) -> tuple[str, str]:
+def _actions_proposal(root: pathlib.Path, *, candidate: bool = False) -> tuple[str, str]:
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if not event_path:
         fail("GitHub Actions event payload path is absent")
@@ -535,6 +536,8 @@ def _actions_proposal(root: pathlib.Path) -> tuple[str, str]:
     if not isinstance(repository, dict) or repository.get("full_name") != "OpenCoven/psyche":
         fail("GitHub Actions repository provenance is invalid")
     pull_request = event.get("pull_request")
+    if candidate and (os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or not isinstance(pull_request, dict)):
+        fail("candidate G2 scope evidence requires a pull_request event; delivery requires passed evidence")
     if isinstance(pull_request, dict):
         base = pull_request.get("base")
         head = pull_request.get("head")
@@ -555,6 +558,10 @@ def _actions_proposal(root: pathlib.Path) -> tuple[str, str]:
         base_sha = base.get("sha")
         if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
             fail("GitHub Actions pull-request base commit is invalid")
+        if candidate:
+            checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            if checkout != terminal:
+                fail("candidate G2 checkout does not match the pull-request head")
         return _proposal_merge_base(root, base_sha, terminal), terminal
     terminal = squash_merge_terminal(root, event)
     return event["before"], terminal
@@ -567,6 +574,7 @@ def verify_actions_source_relationship(root: pathlib.Path, tested: str) -> None:
         return
     scope, status, scope_tested = state
     if status == "candidate":
+        _actions_proposal(root, candidate=True)
         return
     assert scope_tested is not None
     proposal_base, terminal = _actions_proposal(root)
@@ -655,11 +663,14 @@ def validate_repository(
     listed_tests: Mapping[str, str] | None = None,
     source_overrides: Mapping[str, str] | None = None,
     verify_remote: bool = True,
+    require_passed: bool = False,
 ) -> None:
     root = root.resolve()
     overrides = source_overrides or {}
     _validate_root_license(root)
-    _load_scope_state(root, overrides)
+    _, status, _, _ = _load_scope_state(root, overrides)
+    if require_passed and status != "passed":
+        fail("delivery requires passed G2 scope evidence; record the successful candidate CI run in an evidence-only commit")
     historic = read_text(root, HISTORIC_EVIDENCE_PATH, overrides) if evidence is None else evidence
     if hashlib.sha256(historic.encode("utf-8")).hexdigest() != HISTORIC_EVIDENCE_SHA256:
         fail("historic G2 evidence must match the immutable passed attestation")
@@ -674,9 +685,12 @@ def validate_repository(
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-passed", action="store_true", help="reject a candidate awaiting its CI attestation")
+    args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parents[1]
     try:
-        validate_repository(root)
+        validate_repository(root, require_passed=args.require_passed)
         _, scope_status, _, _ = _load_scope_state(root)
     except (EvidenceError, subprocess.CalledProcessError, OSError) as error:
         print(f"G2 evidence check failed: {error}", file=sys.stderr)

@@ -5,7 +5,7 @@ Psyche is a protocol and durable-state repository. Contributions are welcome, bu
 ## Before starting
 
 1. Read `README.md`, `AGENTS.md`, and `docs/ROADMAP.md`.
-2. Find or open one owning issue with outcome, acceptance criteria, dependencies, non-goals, and evidence requirements.
+2. Find the issue that owns the outcome, or use the issue chooser for an ordinary defect or change request. Define the acceptance criteria, dependencies, non-goals and evidence required. [Issue chooser](https://github.com/OpenCoven/psyche/issues/new/choose)
 3. For cross-repository work, read `docs/PROTOCOL-OWNERSHIP.md`.
 4. Classify the change using the risk classes in `AGENTS.md`.
 
@@ -86,13 +86,32 @@ Review every generated change.
 
 ## Security and protected data
 
-Follow `SECURITY.md`. Public issues, PRs, fixtures, and evidence must not contain secrets, credentials, private keys, raw prompts, unrestricted terminal output, private repository contents, full environment dumps, infrastructure details, or unnecessary personal paths.
+Send suspected vulnerabilities to the Psyche maintainers through GitHub’s private reporting form. If the form is unavailable, use the OpenCoven/coven private advisory intake and identify OpenCoven/psyche as affected. [Report privately](https://github.com/OpenCoven/psyche/security/advisories/new) · [Security policy and fallback](SECURITY.md#reporting-a-vulnerability)
+
+Public issues, PRs, fixtures, and evidence must not contain secrets, credentials, private keys, raw prompts, unrestricted terminal output, private repository contents, full environment dumps, infrastructure details, or unnecessary personal paths.
 
 ## Review
 
-R2–R4 changes require review from the owner of the affected surface. Resolve every current review finding and rerun required checks on the exact final head.
+R2–R4 changes require review from the owner of each affected path before merge. In the ownership file, the last matching rule identifies the reviewer. [CODEOWNERS](.github/CODEOWNERS)
+
+Resolve every current review finding and rerun required checks on the exact final head.
 
 Keep changes reversible until compatibility and runtime evidence is complete.
+
+### Qualify the head for delivery
+
+For a protected change, record the source as a candidate in the current G2 scope evidence and let the ordinary PR CI qualify that exact head. A successful candidate run supplies the source SHA and immutable run URL for a follow-up commit that changes only the scope evidence to `passed`. Push the evidence-only commit to the same PR and wait for the checks on its new head. For a change covered by the manifest’s permitted paths, file modes and operations, retain the existing passed record. CI verifies whether the new tree can inherit it. [Scope manifest](scripts/g2-attestation-scope.json) · [Scope evidence](docs/G2-SCOPE-EVIDENCE.md)
+
+The separate `Delivery readiness` commit status evaluates completed `CI` runs for ordinary pull requests and pushes to `main`. A candidate can pass qualification CI while delivery readiness fails. To deliver it, finish the evidence-only transition above. A failed CI run or invalid evidence also fails delivery readiness. Follow the status’s target URL and repair the first failed condition. After a head or base update, inspect the current proposal again. If the status is absent, confirm that the default branch contains the publisher and that CI finished for the exact head and event. These read-only commands show GitHub’s check runs and commit statuses separately. Replace `HEAD_SHA` with the full recorded SHA.
+
+```sh
+gh api --paginate repos/OpenCoven/psyche/commits/HEAD_SHA/check-runs --jq '.check_runs[] | [.name, .status, .conclusion]'
+gh api --paginate repos/OpenCoven/psyche/commits/HEAD_SHA/statuses --jq '.[] | [.context, .state, .target_url]'
+```
+
+GitHub requires the ten qualification checks (Rust and contributor commands on all three platforms, dependency audit, secret guard, and npm distribution on Node 20 and 22) plus the separate delivery-readiness status. The main ruleset requires an up-to-date PR, permits squash only, and has no administrator bypass. While BunsDev is the sole eligible CODEOWNER, GitHub requires zero formal approvals. Record affected-owner review for R2–R4 changes on the PR. Changes to workflows and status-writing permissions also require that review. [Observed blocked and eligible revisions](https://github.com/OpenCoven/psyche/pull/67) · [Owner decision](https://github.com/OpenCoven/psyche/issues/25#issuecomment-7159416225)
+
+### Deliver the qualified head
 
 Use GitHub’s **Squash and merge** when delivering a pull request to `main`. The G2 push verifier requires the previous tip of `main` to be the delivered commit’s only parent and the delivered tree to match the reviewed PR head.
 
