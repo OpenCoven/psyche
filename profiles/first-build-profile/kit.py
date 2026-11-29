@@ -98,7 +98,7 @@ def refuse_cargo_config():
             require(not (base / name).exists(), f"refusing ambient cargo configuration {base / name}")
 
 
-def build_environment(compiler):
+def build_environment(compiler, target):
     # Cargo accepts compiler, wrapper, flag, linker and profile selections from the
     # environment. Drop every one, then pin the probed compiler and remap build paths
     # so the binaries carry no host-specific directory.
@@ -108,6 +108,8 @@ def build_environment(compiler):
     sysroot = subprocess.check_output([compiler, "--print", "sysroot"], cwd=ROOT, text=True).strip()
     remaps = [f"--remap-path-prefix={ROOT}=/psyche", f"--remap-path-prefix={cargo_home()}=/cargo",
               f"--remap-path-prefix={sysroot}=/rust"]
+    if target.endswith("-windows-msvc"):
+        remaps.append("-Ctarget-feature=+crt-static")
     env.update(RUSTC=compiler, CARGO_ENCODED_RUSTFLAGS="\x1f".join(remaps))
     return env
 
@@ -152,7 +154,7 @@ def build(args):
         kinds[kind] = {"proposed_class": "stable-v1-target" if kind in make_denials.STABLE_TARGETS
                        else "experimental", "vector": name, "sha256": sha(files[name])}
 
-    build_env = build_environment(compiler)
+    build_env = build_environment(compiler, args.target)
     with tempfile.TemporaryDirectory(prefix="first-profile-build-") as tmp:
         command = [cargo_bin, "build", "--locked", "--release", "--target", args.target, "--target-dir", tmp,
                    "-p", "psyche-test-support"]
