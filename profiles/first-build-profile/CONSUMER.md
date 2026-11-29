@@ -26,6 +26,22 @@ Any other result exits 1 with `{"result":"denied","code":...}`. Treat it as a re
 
 `denials.json` is portable: a consumer in another language can run its own decoder over the same inputs and compare its classification with each `expect`.
 
+## Check a pinned intent record
+
+From the extracted root, set `SOURCE` and `TARGET` to the producer commit and target in your independent pin. Set `RECORD` to a file outside the extracted directory. To reproduce the accepted case, copy `vectors/psyche.intent.v1.json` to that file without reformatting it. The same command works offline for all three inputs. In PowerShell use `.\bin\verify-profile.exe . --source $SOURCE --target $TARGET --intent $RECORD`.
+
+```sh
+./bin/verify-profile . --source "$SOURCE" --target "$TARGET" --intent "$RECORD"
+```
+
+| Input | Exit | JSON code |
+|---|---:|---|
+| Exact vector, SHA-256 `8ef6700f6d72a7666b57cc051342bc04491c47782f73950cc60fb2666071f5ed` | 0 | `intent_verified` |
+| Add a top-level `"unknown_field": true` | 1 | `intent_schema_rejected` |
+| Change the text of `requested_outcome` | 1 | `intent_digest_mismatch` |
+
+The runner first authenticates the kit members. It then parses the supplied file, validates it against the packaged experimental Draft 2020-12 schema, runs Psyche’s typed decoder and compares the original bytes to the pinned vector. Malformed JSON yields `intent_json_invalid`. Duplicate keys that pass structural validation yield `intent_decoder_rejected`. A valid reformatting changes the raw digest. Every result carries `redispatch: false`.
+
 ## Check the receipt binding (ADR 4)
 
 ```sh

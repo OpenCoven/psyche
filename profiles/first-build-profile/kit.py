@@ -30,6 +30,7 @@ TARGETS = {
     "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc",
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
 }
+INTENT_SCHEMA = "schemas/psyche.intent.v1.schema.json"
 VECTORS = "crates/psyche-core/tests/fixtures/vectors"
 LAUNCH = "crates/psyche-coven/tests/fixtures/execution-request-launch.json"
 BINDING = "profiles/build-receipt-binding"
@@ -133,6 +134,7 @@ def build(args):
     require(cargo.split()[1] == pin, "cargo differs from workspace pin")
 
     files = {"LICENSE": show(args.source, "LICENSE"),
+             INTENT_SCHEMA: show(args.source, INTENT_SCHEMA),
              "README.md": show(args.source, f"{PROFILE}/CONSUMER.md"),
              "denials.json": show(args.source, f"{PROFILE}/denials.json"),
              "binding/binding.schema.json": show(args.source, f"{BINDING}/binding.schema.json"),
@@ -226,6 +228,46 @@ def offline(command, cwd):
     return subprocess.run(wrapped, cwd=cwd, capture_output=True, timeout=300)
 
 
+def check_intents(kit, source, target):
+    """Run the extracted executable on consumer files outside the kit with no network."""
+    directory = kit.parent
+    vector = (kit / "vectors/psyche.intent.v1.json").read_bytes()
+    original = json.loads(vector)
+    changed = dict(original, requested_outcome=original["requested_outcome"] + " Changed.")
+    invalid = dict(original, unknown_field=True)
+    cases = [
+        ("pinned", vector, "intent_verified", 0),
+        ("unknown-field", json.dumps(invalid, sort_keys=True, separators=(",", ":")).encode(), "intent_schema_rejected", 1),
+        ("changed", json.dumps(changed, sort_keys=True, separators=(",", ":")).encode(),
+         "intent_digest_mismatch", 1),
+    ]
+    program = exe("verify-profile", target)
+    for name, data, code, exit_code in cases:
+        record = directory / f"{name}.json"
+        record.write_bytes(data)
+        args = [".", "--source", source, "--target", target, "--intent", str(Path("..") / record.name)]
+        if os.name == "nt":
+            # The host prepares the image before qualification. Only this temporary
+            # consumer directory is visible and the container has no external network.
+            command = ["docker", "run", "--rm", "--pull=never", "--network", "none",
+                       "--mount", rf"type=bind,src={directory},dst=C:\consumer,readonly",
+                       "--workdir", r"C:\consumer\kit", "mcr.microsoft.com/windows/servercore:ltsc2022",
+                       str(Path(r"C:\consumer\kit") / program), *args]
+            run = subprocess.run(command, capture_output=True, timeout=300)
+        else:
+            run = offline([str(kit / program), *args], kit)
+        require(run is not None, "intent check requires network isolation")
+        require(run.returncode == exit_code and len(run.stdout) < 1024,
+                f"{name}: exit {run.returncode}, stdout={run.stdout[:1024]!r} stderr={run.stderr[:512]!r}")
+        report = json.loads(run.stdout)
+        require(report["code"] == code and report["redispatch"] is False and
+                report["result"] == ("passed" if exit_code == 0 else "denied"),
+                f"{name}: unexpected intent result {report}")
+        if exit_code == 0:
+            require(report["sha256"] == sha(vector), "verifier returned a different input digest")
+        print(f"intent {name}: input SHA-256 {sha(data)}, exit {run.returncode}, {json.dumps(report)}", flush=True)
+
+
 def smoke(args, digest):
     data = args.archive.read_bytes()
     require(len(data) <= SIZE_LIMIT, "archive exceeds size limit")
@@ -252,6 +294,13 @@ def smoke(args, digest):
 
         report = profile(kit, "profile_verified")
         require(report["vectors_verified"] == len(make_denials.SELECTED), "wrong vector count")
+
+        if (kit / INTENT_SCHEMA).is_file():
+            check_intents(kit, args.source, args.target)
+        else:
+            require(args.command == "smoke" and not args.require_intent,
+                    "this kit lacks external intent qualification")
+            print("Legacy kit: external intent qualification unavailable", flush=True)
 
         # Fail-closed controls on copies of the extracted kit.
         def control(name, mutate, expected):
@@ -324,6 +373,8 @@ def main():
     parser.add_argument("--source", required=True, help="expected full producer commit")
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--sha256", help="independently pinned digest (required for smoke)")
+    parser.add_argument("--require-intent", action="store_true",
+                        help="reject a historical archive that predates the external intent command")
     parser.add_argument("--require-restart", action="store_true",
                         help="fail instead of skipping when the restart witness cannot be isolated")
     args = parser.parse_args()

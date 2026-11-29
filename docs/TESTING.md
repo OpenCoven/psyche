@@ -12,8 +12,10 @@ Property runs set `PROPTEST_CASES` and `PROPTEST_RNG_SEED`; CI fixes them to
 store state after each operation. Crash tests inject named before/after-commit
 points, kill a writer, reopen the database, and observe only committed state.
 The C-S6 matrix covers immutable correlation, durable return, durable fence,
-fault injection, restart, and a no-redispatch decision unless a fence makes a
-new dispatch eligible.
+fault injection, restart, and a no-redispatch decision. A fence resolves the
+ambiguity of its own attempt only. A new dispatch also needs a fresh admission
+that names a new request and attempt for the same work
+([#12 ADR 3](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)).
 
 The full-request digest suite constructs digests only through
 `AdoptionRequest::new`, forces both owners to recompute them, and retains a
@@ -41,7 +43,9 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
   negative: unknown or adopted dispositions never masquerade as proof.
 - C-S6 positive: immutable correlation yields durable return or durable fence;
   negative: faults, restart, unresolved state, and no-redispatch without fence
-  remain blocked.
+  remain blocked. A fence, its replay and its restart only resolve the old
+  attempt. They never admit a new one, and neither does a stale or mismatched
+  correlation.
 - C-S7 positive: cursor pages are ordered and restart-stable; negative: gaps,
   duplicates, drift, and before/after-page faults are rejected.
 - C-S8 positive: typed terminal authority persists before use; negative: raw
@@ -78,6 +82,10 @@ not a G2 matrix row. The directory README gives the one regeneration command;
 a default test run never writes a file, and a regenerating run that creates
 or changes a file always fails.
 
+## Intent schema parity
+
+`crates/psyche-core/tests/intent_schema.rs` compares the experimental `schemas/psyche.intent.v1.schema.json` with `decode_document` on one corpus derived from the pinned intent vector. Each case pins the decoder's exact error and the schema's verdict. Positive: the vector keeps its bytes and digest, and every accepted case and its canonical re-encoding pass both. Negative: unknown members, missing members, unsupported majors, wrong ID prefixes, malformed ULIDs, digests and timestamps, bound violations and malformed input fail both. An exhaustive single-character sweep over the IDs, the digest and `created_at` requires that the schema never rejects a value the decoder accepts. Parser-only rules fail only the decoder and must be listed in `docs/protocol/INTENT-SCHEMA.md`. The test is offline: the validator refuses every URL load. It is not a G2 matrix row.
+
 A consumer can verify an offline copy with the generated `SHA256SUMS` index and a standard SHA-256 tool. The suite checks every entry against the exact fixture bytes. [Offline verification](../crates/psyche-core/tests/fixtures/vectors/README.md#verify-an-offline-copy)
 
 ## First Build profile prerelease kit
@@ -97,3 +105,5 @@ case are each refused with their own code. The workflow
 targets and runs its consumer smoke. That smoke includes the ADR 4 binding
 dispositions and the network-isolated receipt-replay restart witness on
 Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
+
+The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)

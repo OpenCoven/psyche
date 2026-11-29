@@ -6,6 +6,7 @@ on:
       - 'profiles/first-build-profile/**'
       - 'profiles/build-receipt-binding/**'
       - 'profiles/receipt-replay/**'
+      - 'schemas/psyche.intent.v1.schema.json'
       - 'crates/**'
       - 'Cargo.*'
       - 'LICENSE'
@@ -40,6 +41,9 @@ jobs:
         run: rustup toolchain install 1.89.0 --profile minimal --no-self-update
       - name: Check the generated denial cases
         run: python -I profiles/first-build-profile/make_denials.py --check
+      - name: Prepare Windows consumer isolation
+        if: runner.os == 'Windows'
+        run: docker pull mcr.microsoft.com/windows/servercore:ltsc2022
       - name: Build and smoke the locked native kit
         # The producer must ignore ambient compiler overrides and use the probed Rust toolchain.
         env:

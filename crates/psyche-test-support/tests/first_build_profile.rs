@@ -175,6 +175,14 @@ fn kit(dir: &Path) -> Value {
             files.insert(name, bytes);
         }
     }
+    let schema = "schemas/psyche.intent.v1.schema.json";
+    files.insert(
+        schema.to_owned(),
+        fs::read_to_string(repo().join(schema))
+            .unwrap()
+            .replace("\r\n", "\n")
+            .into_bytes(),
+    );
     files.insert("denials.json".to_owned(), denials_bytes());
     files.insert("README.md".to_owned(), b"synthetic readme".to_vec());
     files.insert("LICENSE".to_owned(), b"synthetic license".to_vec());
@@ -307,13 +315,69 @@ fn denied(dir: &Path, code: &str) {
 }
 
 #[test]
+fn runner_checks_external_intent_at_the_correct_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("kit");
+    fs::create_dir(&root).unwrap();
+    let mut manifest = kit(&root);
+    let path = tmp.path().join("record.json");
+    let mut args = PINS.to_vec();
+    args.extend(["--intent", path.to_str().unwrap()]);
+    let pinned = fs::read(vector_path("intent")).unwrap();
+    fs::write(&path, &pinned).unwrap();
+    let (ok, report) = run(&root, &args);
+    assert!(ok);
+    assert_eq!(report["code"], "intent_verified");
+    assert_eq!(report["sha256"], hex(&pinned));
+
+    let record: Value = serde_json::from_slice(&pinned).unwrap();
+    for (field, value) in [
+        ("unknown", "x"),
+        ("intent_id", "wrong_prefix"),
+        ("schema_version", "psyche.intent.v2"),
+    ] {
+        let mut changed = record.clone();
+        changed[field] = json!(value);
+        fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        denied_with(&root, &args, "intent_schema_rejected");
+    }
+    fs::write(&path, b"{").unwrap();
+    denied_with(&root, &args, "intent_json_invalid");
+    let duplicate = String::from_utf8(pinned.clone()).unwrap().replacen(
+        '{',
+        r#"{"principal_id":"duplicate","#,
+        1,
+    );
+    fs::write(&path, duplicate).unwrap();
+    denied_with(&root, &args, "intent_decoder_rejected");
+    let mut changed = record;
+    changed["requested_outcome"] = json!("A different request.");
+    fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    denied_with(&root, &args, "intent_digest_mismatch");
+    fs::write(&path, [pinned.as_slice(), b"\n"].concat()).unwrap();
+    denied_with(&root, &args, "intent_digest_mismatch");
+
+    let schema = "schemas/psyche.intent.v1.schema.json";
+    repin(&root, &mut manifest, schema, b"true");
+    denied_with(&root, &args, "intent_schema_mismatch");
+    fs::remove_dir_all(root.join("schemas")).unwrap();
+    manifest["files"].as_object_mut().unwrap().remove(schema);
+    write_manifest(&root, &manifest);
+    assert!(
+        run(&root, PINS).0,
+        "older kits still support the original command"
+    );
+    denied_with(&root, &args, "manifest_invalid");
+}
+
+#[test]
 fn runner_verifies_an_intact_kit() {
     let tmp = tempfile::tempdir().unwrap();
     kit(tmp.path());
     let (ok, report) = run(tmp.path(), PINS);
     assert!(ok, "{report}");
     assert_eq!(report["code"], "profile_verified");
-    assert_eq!(report["members_verified"], 34);
+    assert_eq!(report["members_verified"], 35);
     assert_eq!(report["vectors_verified"], 14);
     assert_eq!(report["proposed_stable_targets"], 3);
     assert_eq!(report["experimental_kinds"], 11);

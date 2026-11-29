@@ -32,6 +32,10 @@ const DENIALS_FORMAT: &str = "psyche.experimental.first-build-profile.denials.v1
 const STATUS: &str = "experimental-prerelease";
 const BINDING_SCHEMA: &str = "psyche.build_receipt_binding.v1";
 const REPLAY_PROFILE: &str = "psyche.experimental.receipt-replay.v1";
+const INTENT_SCHEMA: &str = "schemas/psyche.intent.v1.schema.json";
+const INTENT_SCHEMA_ID: &str = "urn:opencoven:psyche:schema:psyche.intent.v1";
+const EMBEDDED_INTENT_SCHEMA: &str =
+    include_str!("../../../../schemas/psyche.intent.v1.schema.json");
 const MANIFEST: &str = "manifest.json";
 const DENIALS: &str = "denials.json";
 const DOCUMENT_LIMIT: u64 = 1_048_576;
@@ -452,6 +456,7 @@ struct Options {
     root: PathBuf,
     source: String,
     target: String,
+    intent: Option<PathBuf>,
 }
 
 /// `verify-profile ROOT --source SHA --target TRIPLE`. Both pins are required:
@@ -464,11 +469,14 @@ fn parse_args() -> Result<Options, Refusal> {
         .ok_or_else(|| refuse("usage"))?;
     let mut source = None;
     let mut target = None;
+    let mut intent = None;
     while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .and_then(|value| value.into_string().ok())
-            .ok_or_else(|| refuse("usage"))?;
+        let raw = args.next().ok_or_else(|| refuse("usage"))?;
+        if flag == "--intent" && intent.is_none() && !raw.is_empty() {
+            intent = Some(PathBuf::from(raw));
+            continue;
+        }
+        let value = raw.into_string().map_err(|_| refuse("usage"))?;
         match flag.to_str() {
             Some("--source") if source.is_none() && is_hex(&value, 40) => source = Some(value),
             Some("--target") if target.is_none() && TARGETS.contains(&value.as_str()) => {
@@ -480,6 +488,7 @@ fn parse_args() -> Result<Options, Refusal> {
     match (source, target) {
         (Some(source), Some(target)) => Ok(Options {
             root,
+            intent,
             source,
             target,
         }),
@@ -531,6 +540,9 @@ fn verify(options: &Options) -> Result<Value, Refusal> {
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
+    if options.intent.is_some() || manifest.files.contains_key(INTENT_SCHEMA) {
+        expected_members.insert(INTENT_SCHEMA.to_owned());
+    }
     for name in ["verify-profile", "verify-build-binding"] {
         expected_members.insert(executable(name, &manifest.target));
     }
@@ -605,6 +617,13 @@ fn verify(options: &Options) -> Result<Value, Refusal> {
             .get(name)
             .ok_or_else(|| refuse_at("missing_member", name))
     };
+
+    if let Some(schema) = members.get(INTENT_SCHEMA) {
+        // Git stores LF; a Windows checkout may embed CRLF at compile time.
+        if schema.as_slice() != EMBEDDED_INTENT_SCHEMA.replace("\r\n", "\n").as_bytes() {
+            return Err(refuse("intent_schema_mismatch"));
+        }
+    }
 
     // Component pins agree with the member bytes they name.
     let binding = &manifest.components.binding;
@@ -711,6 +730,14 @@ fn verify(options: &Options) -> Result<Value, Refusal> {
         return Err(refuse("denials_not_in_profile"));
     }
 
+    if let Some(path) = &options.intent {
+        return verify_intent(
+            path,
+            member(INTENT_SCHEMA)?,
+            member("vectors/psyche.intent.v1.json")?,
+        );
+    }
+
     Ok(json!({
         "result": "passed",
         "code": "profile_verified",
@@ -727,6 +754,45 @@ fn verify(options: &Options) -> Result<Value, Refusal> {
         "canonicalizations_verified": canonicalized,
         "redispatch": false,
     }))
+}
+
+// Only the supplied, authenticated resource and the built-in metaschema may resolve.
+struct OfflineLoader;
+
+impl boon::UrlLoader for OfflineLoader {
+    fn load(&self, _: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        Err("external schema resource refused".into())
+    }
+}
+
+fn verify_intent(path: &Path, schema: &[u8], pinned: &[u8]) -> Result<Value, Refusal> {
+    let raw = read_bounded(path, DOCUMENT_LIMIT, "intent")?;
+    let instance: Value =
+        serde_json::from_slice(&raw).map_err(|_| refuse("intent_json_invalid"))?;
+    let resource = serde_json::from_slice(schema).map_err(|_| refuse("intent_schema_invalid"))?;
+    let mut compiler = boon::Compiler::new();
+    compiler.set_default_draft(boon::Draft::V2020_12);
+    compiler.use_loader(Box::new(OfflineLoader));
+    compiler
+        .add_resource(INTENT_SCHEMA_ID, resource)
+        .map_err(|_| refuse("intent_schema_invalid"))?;
+    let mut schemas = boon::Schemas::new();
+    let index = compiler
+        .compile(INTENT_SCHEMA_ID, &mut schemas)
+        .map_err(|_| refuse("intent_schema_invalid"))?;
+    schemas
+        .validate(&instance, index)
+        .map_err(|_| refuse("intent_schema_rejected"))?;
+    let document = decode_document(&raw).map_err(|_| refuse("intent_decoder_rejected"))?;
+    if document.schema_version().kind != SchemaKind::Intent {
+        return Err(refuse("intent_decoder_rejected"));
+    }
+    if raw != pinned {
+        return Err(refuse("intent_digest_mismatch"));
+    }
+    Ok(
+        json!({"result": "passed", "code": "intent_verified", "sha256": sha256_hex(&raw), "redispatch": false}),
+    )
 }
 
 fn main() -> ExitCode {

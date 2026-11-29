@@ -10,7 +10,7 @@ Psyche Build is the first planned reference client; it is not the protocol owner
 
 ## Start here
 
-1. Read `README.md`.
+1. Read [README.md](README.md) for setup and [STATE.md](STATE.md) for the latest verified handoff.
 2. Read `docs/ROADMAP.md` and confirm the work has an owning issue.
 3. Read `docs/PROTOCOL-OWNERSHIP.md` before changing a cross-repository boundary.
 4. Read the scoped architecture/testing documents relevant to the change.
