@@ -1,0 +1,17 @@
+{
+  "schema_version": "psyche.identity_snapshot.v1",
+  "snapshot_id": "ids_01J00000000000000000000002",
+  "familiar_id": "familiar-root:oak",
+  "principal_id": "principal:val",
+  "revision": 3,
+  "declaration_digest": "sha256:8392e679b9e15102cac7593352a44ccf8bcf76421f2546e3e2eb29ab1e1e6dd6",
+  "identity_file_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "identity_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "soul_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "role_skill_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "provenance": {
+    "familiar_home_id": "home:synthetic-1",
+    "resolver_version": "1.0.0"
+  },
+  "resolved_at": "2026-09-03T09:00:00Z"
+}
