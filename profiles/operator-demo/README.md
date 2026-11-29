@@ -43,6 +43,22 @@ python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-
 | 3:15–4:15 | Advance to the lost-acknowledgment pause and show its different action and verification IDs. “The handler ran once before the acknowledgment was lost. Build reports `unknown`. Psyche authenticates the evidence and reports `unknown/reconciliation_required`. An operator can investigate the receipt without issuing a second action.” Show the same decision after both processes reopen. |
 | 4:15–5:00 | Press Enter to finish. Run both printed `Reopen` commands from a second terminal and show the acknowledged request. Point out the latest quarantine result alongside `original_result=verified` and `original_receipt_digest`. Show the lost-ack request and its one native witness. The operator can choose different candidate files at the CLI. |
 
+## Hand a saved session to another operator
+
+Run the walkthrough with `--keep` and let the presenter exit. Give the second operator the location of `psyche.toml` and access to the configured local store. In a fresh terminal, set `config` to that path and use the built `psyche` CLI on PATH.
+
+```sh
+psyche --config "$config" verification list
+```
+
+Choose a row by its native task or action, copy its `verification_id` into `id`, and run the command below for each request.
+
+```sh
+psyche --config "$config" verification history "$id"
+```
+
+Read the initial registration, then follow the numbered observations to the current summary. Which request verified? What happened when conflicting evidence arrived? Why does the other request still require reconciliation? The summary retains the original receipt digest and the native outcome even when the latest decision changes. [Command output and pagination](../../docs/CLI.md#subcommands)
+
 ## Use the operator controls
 
 Set `session` to the private directory printed on exit with `--keep`. The default binary below assumes Cargo's normal target directory. Use the path printed by the walkthrough if your build uses another target directory.

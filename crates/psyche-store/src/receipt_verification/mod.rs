@@ -1,6 +1,9 @@
 //! Local, opt-in ledger for the Build receipt verifier. These handles and observations are not protocol record kinds.
 
 mod history;
+mod query;
+
+pub use query::{VerificationHistory, VerificationObservation, VerificationPage, history, list};
 
 use std::fmt;
 
@@ -338,10 +341,7 @@ fn read_input(db: &Connection, id: &str) -> Result<VerificationInput, StoreError
     read_registration(db, id).map(|(input, _)| input)
 }
 
-fn read_registration(
-    db: &Connection,
-    id: &str,
-) -> Result<(VerificationInput, Registration), StoreError> {
+fn validate_id(id: &str) -> Result<(), StoreError> {
     if !id.strip_prefix("vfy_").is_some_and(|hex| {
         hex.len() == 64
             && hex
@@ -350,10 +350,26 @@ fn read_registration(
     }) {
         return Err(StoreError::InvalidVerification);
     }
+    Ok(())
+}
+
+fn read_registration(
+    db: &Connection,
+    id: &str,
+) -> Result<(VerificationInput, Registration), StoreError> {
+    validate_id(id)?;
     if !schema_present(db)? {
         return Err(StoreError::VerificationNotFound);
     }
-    let (input, request_id, request_digest, seal): (VerificationInput, String, String, String) = db
+    load_registration(db, id)
+}
+
+// Caller has validated the receipt schema and handle.
+fn load_registration(
+    db: &Connection,
+    id: &str,
+) -> Result<(VerificationInput, Registration), StoreError> {
+    let row = db
         .query_row(
             "SELECT q.request, r.context, r.allowed_signers, r.request_id, q.request_digest, r.registration_digest
              FROM receipt_verification_registrations_v1 r
@@ -366,11 +382,22 @@ fn read_registration(
                     context: r.get::<_, BoundedBlob>(1)?.0,
                     allowed_signers: r.get::<_, BoundedBlob>(2)?.0,
                 };
-                Ok((input, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((input, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))
             },
         )
-        .optional()?
-        .ok_or(StoreError::VerificationNotFound)?;
+        .optional()?;
+    let Some((input, request_id, request_digest, seal)) = row else {
+        let orphaned = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM receipt_verification_observations_v1 WHERE verification_id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        return Err(if orphaned {
+            StoreError::DatabaseCorruption
+        } else {
+            StoreError::VerificationNotFound
+        });
+    };
     let reg = input
         .registration()
         .map_err(|_| StoreError::DatabaseCorruption)?;

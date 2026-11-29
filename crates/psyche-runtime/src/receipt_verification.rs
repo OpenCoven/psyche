@@ -1,9 +1,12 @@
 //! Local, observation-only Build receipt verification. Registration snapshots the original operator inputs. Supplying evidence never calls a dispatch port.
 
+mod handoff;
 mod snapshot;
 mod verifier;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub use handoff::{VerificationHistoryReport, VerificationListReport, history, list};
 
 use psyche_config::Config;
 use psyche_core::contracts::build_receipt::{BuildReference, deserialize_object};
@@ -38,7 +41,7 @@ pub enum VerificationError {
     Store(#[from] StoreError),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(try_from = "String", rename_all = "snake_case")]
 enum JournalOutcome {
     Terminal,
@@ -59,7 +62,7 @@ impl TryFrom<String> for JournalOutcome {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeContext {
     task_id: BuildReference,
@@ -70,6 +73,7 @@ struct NativeContext {
     outcome: JournalOutcome,
 }
 
+#[derive(Clone)]
 struct Registration {
     request: ExecutionCorrelation,
     context: NativeContext,
@@ -152,8 +156,12 @@ impl VerificationReport {
     }
 }
 
+fn database_path(config: &Config) -> PathBuf {
+    config.data_dir.join("psyche.sqlite3")
+}
+
 fn store(config: &Config) -> Result<Store, StoreError> {
-    Store::open(&config.data_dir.join("psyche.sqlite3"))
+    Store::open(&database_path(config))
 }
 
 /// Register the original canonical request, original trusted native context, and independent issuer policy. Repeating identical registration reopens the same verification.

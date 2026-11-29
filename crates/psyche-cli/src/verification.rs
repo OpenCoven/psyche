@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use psyche_cli::{EXIT_CHECK_FAILED, EXIT_OK};
 use psyche_config::Config;
-use psyche_runtime::receipt_verification;
+use psyche_runtime::receipt_verification::{self, VerificationError};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
@@ -39,6 +39,20 @@ pub(super) enum Command {
         #[arg(long)]
         signature: Option<PathBuf>,
     },
+    /// List saved requests in verification ID order.
+    List {
+        /// Resume after this verification ID (next_after from the preceding page).
+        #[arg(long)]
+        after: Option<String>,
+        /// Maximum number of registrations to show (1–100).
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+    },
+    /// Reopen the original registration, ordered observations and current decision.
+    History {
+        /// Verification ID from submit or list.
+        id: String,
+    },
     /// Reopen the durable request, latest decision and original receipt digest.
     Show {
         /// Verification ID printed by submit.
@@ -47,8 +61,15 @@ pub(super) enum Command {
 }
 
 pub(super) fn run(config: &Config, command: Command) -> ExitCode {
+    execute(config, command).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        EXIT_CHECK_FAILED.into()
+    })
+}
+
+fn execute(config: &Config, command: Command) -> Result<ExitCode, VerificationError> {
     let is_supply = matches!(command, Command::Supply { .. });
-    let result = match command {
+    let report = match command {
         Command::Submit {
             request,
             context,
@@ -69,24 +90,32 @@ pub(super) fn run(config: &Config, command: Command) -> ExitCode {
             signature.as_deref(),
         ),
         Command::Show { id } => receipt_verification::inspect(config, &id),
-    };
-    let report = match result {
-        Ok(report) => report,
-        Err(error) => {
-            eprintln!("{error}");
-            return EXIT_CHECK_FAILED.into();
+        Command::List { after, limit } => {
+            let page = receipt_verification::list(config, after.as_deref(), limit)?;
+            return Ok(print_json(serde_json::to_string_pretty(&page), EXIT_OK));
         }
+        Command::History { id } => {
+            let history = receipt_verification::history(config, &id)?;
+            return Ok(print_json(serde_json::to_string_pretty(&history), EXIT_OK));
+        }
+    }?;
+    let code = if is_supply && !report.is_verified() {
+        EXIT_CHECK_FAILED
+    } else {
+        EXIT_OK
     };
-    match serde_json::to_string(&report) {
-        Ok(json) => println!("{json}"),
+    Ok(print_json(serde_json::to_string(&report), code))
+}
+
+fn print_json(json: serde_json::Result<String>, code: u8) -> ExitCode {
+    match json {
+        Ok(json) => {
+            println!("{json}");
+            code.into()
+        }
         Err(_) => {
             eprintln!("unable to render verification report");
-            return EXIT_CHECK_FAILED.into();
+            EXIT_CHECK_FAILED.into()
         }
-    }
-    if is_supply && !report.is_verified() {
-        EXIT_CHECK_FAILED.into()
-    } else {
-        EXIT_OK.into()
     }
 }
