@@ -89,3 +89,23 @@ or changes a file always fails.
 `crates/psyche-core/tests/record_schemas/` applies the same checks, through the shared harness `crates/psyche-core/tests/schema_parity/mod.rs`, to each other #50 kind that has a schema, one module per kind. Each kind also pins its cross-member rules, nested closed objects and enum vocabularies. Parser-only rules must be listed in `docs/protocol/RECORD-SCHEMAS.md`. Run it with `cargo test --locked -p psyche-core --test record_schemas`.
 
 A consumer can verify an offline copy with the generated `SHA256SUMS` index and a standard SHA-256 tool. The suite checks every entry against the exact fixture bytes. [Offline verification](../crates/psyche-core/tests/fixtures/vectors/README.md#verify-an-offline-copy)
+
+## First Build profile prerelease kit
+
+`crates/psyche-test-support/tests/first_build_profile.rs` checks each of the
+80 generated cases in `profiles/first-build-profile/denials.json` against
+`decode_document`. It covers unknown and older majors and an unknown field
+for every selected kind, global shape, schema, enum and unsafe-integer
+rejections, and reordered or re-spaced spellings that must re-encode to the
+pinned vector. It then runs the `verify-profile` runner end to end on
+assembled kits. The intact kit passes. Tampered, missing, extra or linked
+members, re-pinned non-canonical vectors, older and newer profile majors,
+unknown profiles, widened manifest fields, undispositioned kinds,
+mismatched provenance, a laundered denial and an identity canonicalization
+case are each refused with their own code. The workflow
+`.github/workflows/first-build-profile.yml` builds the kit on five native
+targets and runs its consumer smoke. That smoke includes the ADR 4 binding
+dispositions and the network-isolated receipt-replay restart witness on
+Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
+
+The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)

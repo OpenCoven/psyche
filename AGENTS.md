@@ -10,7 +10,7 @@ Psyche Build is the first planned reference client; it is not the protocol owner
 
 ## Start here
 
-1. Read `README.md`.
+1. Read [README.md](README.md) for setup and [STATE.md](STATE.md) for the latest verified handoff.
 2. Read `docs/ROADMAP.md` and confirm the work has an owning issue.
 3. Read `docs/PROTOCOL-OWNERSHIP.md` before changing a cross-repository boundary.
 4. Read the scoped architecture/testing documents relevant to the change.
@@ -103,7 +103,7 @@ The G2 scope defaults every unlisted path to protected. Its manifest lists the e
 
 ## Generated and evidence files
 
-`agent/manifest.yaml` lists the protected review surfaces, verification commands and required handoff evidence. Its one declared generated path is the experimental canonical vector set under `crates/psyche-core/tests/fixtures/vectors/`, regenerated only by the command in that directory's README. Do not edit generated artifacts manually. Use the documented generator or update the generator and artifact in the same PR.
+`agent/manifest.yaml` lists the protected review surfaces, verification commands and required handoff evidence. Its declared generated paths are the experimental canonical vector set and its `SHA256SUMS` index under `crates/psyche-core/tests/fixtures/vectors/`, regenerated only by the command in that directory's README, and the first Build profile's `profiles/first-build-profile/denials.json`, regenerated only by `make_denials.py` beside it. Do not edit generated artifacts manually. Use the documented generator or update the generator and artifact in the same PR.
 
 `docs/G2-EVIDENCE.md` is retained evidence tied to immutable commits and runs. It is not a mutable status dashboard. New evidence must identify source SHA, command, result, and immutable artifact/run.
 

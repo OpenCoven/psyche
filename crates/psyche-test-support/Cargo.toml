@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+boon = { workspace = true }
 async-trait = { workspace = true }
 psyche-core = { workspace = true }
 psyche-coven = { workspace = true }
