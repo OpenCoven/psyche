@@ -376,6 +376,15 @@ fn crash_left_wal_future_version_is_rejected_without_mutating_any_database_file(
         snapshot_file(shm_path),
     ];
 
+    let id = format!("vfy_{}", "0".repeat(64));
+    assert!(matches!(
+        psyche_store::receipt_verification::list(&path, None, 1),
+        Err(StoreError::UnsupportedDatabaseVersion { found: 99 })
+    ));
+    assert!(matches!(
+        psyche_store::receipt_verification::history(&path, &id),
+        Err(StoreError::UnsupportedDatabaseVersion { found: 99 })
+    ));
     let error = Store::open(&path).unwrap_err();
 
     assert!(
@@ -429,6 +438,15 @@ fn hot_journal_read_only_failure_does_not_recover_or_open_read_write() {
     set_mode(journal_path, 0o644);
     let before = [snapshot_file(&path), snapshot_file(journal_path)];
 
+    let id = format!("vfy_{}", "0".repeat(64));
+    assert!(matches!(
+        psyche_store::receipt_verification::list(&path, None, 1),
+        Err(StoreError::DatabaseOperation)
+    ));
+    assert!(matches!(
+        psyche_store::receipt_verification::history(&path, &id),
+        Err(StoreError::DatabaseOperation)
+    ));
     let error = Store::open(&path).unwrap_err();
 
     assert!(
