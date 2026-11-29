@@ -22,6 +22,8 @@ The command exports the validator, schemas, lockfile and test vectors from the p
 
 Both upstream bindings must pass Familiar Contract’s verifier with their published detached bundle and separately supplied ledger. Both use the signer name `authority:oak`, with a different synthetic Ed25519 key pair per upstream vector. The canary pins each vector’s public-key fingerprint independently before comparing binding context. The expected outcomes are `pinned_delegated_binding: snapshot_fields_correlated`, `valid_direct_session_substituted: binding_context_mismatch`, and `snapshot_field_mismatch` for each of six individual changes. The Rust test must report one passed test. [Pinned upstream fixtures and verifier](https://github.com/OpenCoven/familiar-contract/tree/93f486cf9e7b66f7f3a49131fbcfd003dd9da8ac/tests/conformance/embodiment-bindings)
 
+The canary also changes each verifier expectation separately while keeping the verified delegated binding intact. Replacing only the expected binding digest, target type or target ID must produce `binding_context_mismatch`.
+
 ## Evidence boundary
 
 The checked-in snapshot fixes the expected familiar root, principal, positive lineage position, identity declaration digest, resolver version and resolution time independently of the supplied record. This fixture compares revision 3 with lineage position 3. Familiar Contract permits genesis position zero, while Psyche v1 requires a positive revision. The separate binding digest and execution target distinguish the delegated binding from the valid direct-session binding when all six shared values agree. Psyche v1 has no field for that signed binding digest or target. This profile keeps the expected binding outside the snapshot.

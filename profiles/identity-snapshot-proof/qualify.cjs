@@ -12,7 +12,11 @@ const fixtures = join(source, 'tests/conformance/embodiment-bindings');
 const snapshot = require('./snapshot.json');
 
 // The verifier supplies these expectations separately from the presented binding.
-const expectedBindingDigest = 'fae0263a1e9b6a47cad090c611cc0c9cda792b28e14a111960ba56694033aec7';
+const delegatedContext = {
+    digest: 'fae0263a1e9b6a47cad090c611cc0c9cda792b28e14a111960ba56694033aec7',
+    targetType: 'psyche_delegated_execution',
+    targetId: 'psyche-execution:delegated-001',
+};
 
 function verifiedFixture(name, signerKeyHash) {
     const paths = ['positive', 'bundles', 'ledgers'].map(folder => join(fixtures, folder, name));
@@ -25,7 +29,7 @@ function verifiedFixture(name, signerKeyHash) {
     return binding;
 }
 
-function correlate(record, binding) {
+function correlate(record, binding, context) {
     if (record.familiar_id !== binding.familiar.familiarRootId ||
         record.principal_id !== binding.principal.authenticatedPrincipalId ||
         record.revision !== binding.familiar.lineagePosition ||
@@ -34,16 +38,16 @@ function correlate(record, binding) {
         record.resolved_at !== binding.resolutionSnapshot.resolvedAt) {
         return 'snapshot_field_mismatch';
     }
-    if (binding.integrity.bindingDigest !== expectedBindingDigest ||
-        binding.target.targetType !== 'psyche_delegated_execution' ||
-        binding.target.targetId !== 'psyche-execution:delegated-001') {
+    if (binding.integrity.bindingDigest !== context.digest ||
+        binding.target.targetType !== context.targetType ||
+        binding.target.targetId !== context.targetId) {
         return 'binding_context_mismatch';
     }
     return 'snapshot_fields_correlated';
 }
 
-function check(name, record, binding, expected) {
-    const observed = correlate(record, binding);
+function check(name, record, binding, expected, context = delegatedContext) {
+    const observed = correlate(record, binding, context);
     assert.equal(observed, expected, name);
     console.log(`${name}: ${observed}`);
 }
@@ -54,6 +58,17 @@ const direct = verifiedFixture('08-direct-coven-session.json',
     '520bb014f94f48931e11126d3d28ba0cc2c34422c3fe55df9283891bd4730f59');
 check('pinned_delegated_binding', snapshot, delegated, 'snapshot_fields_correlated');
 check('valid_direct_session_substituted', snapshot, direct, 'binding_context_mismatch');
+
+// Keep the delegated record and its signature intact. Vary a single verifier expectation.
+for (const [field, replacement] of Object.entries({
+    digest: direct.integrity.bindingDigest,
+    targetType: direct.target.targetType,
+    targetId: direct.target.targetId,
+})) {
+    assert.notEqual(delegatedContext[field], replacement);
+    check(`changed_context_${field}`, snapshot, delegated, 'binding_context_mismatch',
+        { ...delegatedContext, [field]: replacement });
+}
 
 const changes = {
     familiar_id: 'familiar-root:other',
