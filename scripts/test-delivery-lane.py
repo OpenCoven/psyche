@@ -1,113 +1,177 @@
-"""Focused tests for the delivery-lane decision and its publisher."""
+"""Exercise persisted commit statuses and crash recovery without GitHub credentials."""
 
-import importlib.util
+from copy import deepcopy
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("lane", Path(__file__).with_name("delivery-lane.py"))
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-
-REPO = {"full_name": lane.REPO}
-RUN_URL = f"https://github.com/{lane.REPO}/actions/runs/1"
+import delivery_lane as lane
 
 
-def pull(number, *, labelled=False, sha=None, head_repo=REPO, base_ref="main", base_repo=REPO):
+def pull(number, *, label=False, sha=None, repo=lane.REPO, base="main"):
     return {
-        "number": number,
-        "base": {"ref": base_ref, "repo": base_repo},
-        "head": {"sha": sha or f"{number:x}".rjust(40, "a"), "repo": head_repo},
-        "labels": [{"name": lane.LABEL}] if labelled else [{"name": "documentation"}],
+        "number": number, "state": "open", "labels": [{"name": lane.LABEL}] if label else [],
+        "base": {"ref": base, "repo": {"full_name": lane.REPO}},
+        "head": {"sha": sha or f"{number:040x}", "repo": {"full_name": repo} if repo else None},
     }
 
 
-def states(raw):
-    decisions, errors = lane.evaluate(raw)
-    return {number: (state, text) for _, state, text, number in decisions}, errors
+class PublisherTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.journal = Path(directory.name) / "statuses.db"
+        lane.initialize_journal(self.journal)
+        self.pulls = [pull(1, label=True), pull(2)]
+        self.statuses = {}
+        self.writes = []
+        self.interrupt = None
+        self.after_write = None
+        self.patch("open_pulls", lambda: deepcopy(self.pulls))
+        self.patch("current_status", lambda sha, creator_id: self.statuses.get(sha))
+        self.patch("post_status", self.post)
+
+    def patch(self, name, replacement):
+        mocked = patch.object(lane, name, replacement)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+
+    def post(self, sha, state, description):
+        self.writes.append((sha, state))
+        if self.interrupt == ("before", len(self.writes)):
+            raise TimeoutError()
+        self.statuses[sha] = {"state": state, "description": description}
+        self.assertLessEqual(len(self.green()), 1)
+        if self.after_write:
+            self.after_write(state)
+        if self.interrupt == ("after", len(self.writes)):
+            raise TimeoutError()
+
+    def green(self):
+        return {sha for sha, status in self.statuses.items() if status["state"] == "success"}
+
+    def reconcile(self, number):
+        holder = None if number is None else (number, next(p["head"]["sha"] for p in self.pulls if p["number"] == number))
+        return lane.reconcile(holder, journal=self.journal, creator_id=789)
+
+    def test_acceptance_refusal_and_release(self):
+        self.assertEqual(self.reconcile(1), (1, self.pulls[0]["head"]["sha"]))
+        self.assertIn("#1", self.statuses[self.pulls[1]["head"]["sha"]]["description"])
+        with self.assertRaises(lane.LaneError):
+            self.reconcile(2)
+        self.assertEqual(self.green(), set())
+        self.reconcile(1)
+        self.assertIsNone(self.reconcile(None))
+        self.assertEqual(self.green(), set())
+
+    def test_ambiguous_write_in_both_directions(self):
+        for source, target in ((1, 2), (2, 1)):
+            for position in ("before", "after"):
+                for index in (1, 2, 3):
+                    with self.subTest(source=source, target=target, position=position, index=index):
+                        # Each case has an independent journal and transport.
+                        self.journal = self.journal.with_name(f"{source}-{position}-{index}.db")
+                        lane.initialize_journal(self.journal)
+                        self.statuses.clear()
+                        self.interrupt = None
+                        self.pulls = [pull(n, label=n == source) for n in (1, 2)]
+                        self.reconcile(source)
+                        self.writes.clear()
+                        self.pulls = [pull(n, label=n == target) for n in (1, 2)]
+                        self.interrupt = position, index
+                        with self.assertRaises(lane.LaneError):
+                            self.reconcile(target)
+                        self.assertLessEqual(len(self.green()), 1)
+                        self.interrupt = None
+                        if position == "before":
+                            # No observed acknowledgement proves this write settled.
+                            count = len(self.writes)
+                            with self.assertRaises(lane.LaneError):
+                                self.reconcile(target)
+                            self.assertEqual(len(self.writes), count)
+                        else:
+                            self.reconcile(target)
+                            self.assertEqual(self.green(), {f"{target:040x}"})
+
+    def test_retired_grants(self):
+        original = self.pulls[0]["head"]["sha"]
+        for event in ("close", "rebase", "retarget"):
+            with self.subTest(event=event):
+                self.pulls = [pull(1, label=True), pull(2)]
+                self.reconcile(1)
+                changed = pull(1, sha="b" * 40) if event == "rebase" else pull(1, base="other")
+                self.pulls = ([changed] if event != "close" else []) + [pull(2, label=True)]
+                self.reconcile(2)
+                self.assertEqual(self.statuses[original]["state"], "failure")
+                self.assertEqual(self.green(), {f"{2:040x}"})
+
+    def test_ineligible_or_incomplete_inventory(self):
+        for scenario in ([pull(1)], [pull(1, label=True), pull(2, label=True)],
+                         [pull(1, repo="fork/repo", label=True)], [pull(1, repo=None, label=True)],
+                         [pull(1, label=True), pull(2, repo="fork/repo", sha=f"{1:040x}")],
+                         [pull(1, label=True), pull(2, base="other", sha=f"{1:040x}")],
+                         [pull(1, label=True), pull(2, label=True, sha="bad")],
+                         [pull(1, label=True), pull(1)], [pull(1, base="other", label=True)]):
+            with self.subTest(scenario=scenario):
+                self.pulls = [pull(1, label=True)]
+                self.reconcile(1)
+                self.pulls = scenario
+                with self.assertRaises(lane.LaneError):
+                    self.reconcile(1)
+                self.assertFalse(self.green())
+
+    def test_changed_inventory_after_grant_retracts(self):
+        def moved(state):
+            if state == "success":
+                self.pulls = [pull(1), pull(2, label=True)]
+        self.after_write = moved
+        with self.assertRaises(lane.LaneError):
+            self.reconcile(1)
+        self.assertFalse(self.green())
+
+    def test_changed_inventory_before_grant_withholds(self):
+        self.after_write = lambda state: self.pulls.clear()
+        with self.assertRaises(lane.LaneError):
+            self.reconcile(1)
+        self.assertFalse(self.green())
+
+    def test_incomplete_readback_never_authorizes(self):
+        self.patch("current_status", lambda sha, creator_id: None)
+        with self.assertRaises(lane.LaneError):
+            self.reconcile(1)
+        self.assertFalse(self.green())
+
+    def test_changed_status_identity_is_refused(self):
+        self.reconcile(1)
+        count = len(self.writes)
+        with self.assertRaises(lane.LaneError):
+            lane.reconcile(None, journal=self.journal, creator_id=999)
+        self.assertEqual(len(self.writes), count)
+
+    def test_missing_journal_or_identity_refused(self):
+        with self.assertRaises(FileExistsError):
+            lane.initialize_journal(self.journal)
+        with self.assertRaises(lane.LaneError):
+            lane.reconcile(None, journal=self.journal.with_suffix(".lost"), creator_id=789)
+        with self.assertRaises(lane.LaneError):
+            lane.reconcile(None, journal=self.journal, creator_id=0)
+        self.assertFalse(self.writes)
 
 
-class LaneDecisionTests(unittest.TestCase):
-    def test_no_holder_fails_every_pull(self):
-        result, errors = states([pull(1), pull(2)])
-        self.assertEqual(errors, [])
-        self.assertEqual({state for state, _ in result.values()}, {"failure"})
-        self.assertIn("No holder", result[1][1])
+class TransportTests(unittest.TestCase):
+    def test_identity_bound_status_on_later_page(self):
+        def status(creator, context):
+            return {"creator": {"id": creator}, "context": context}
+        expected = status(42, lane.CONTEXT)
+        with patch.object(lane, "_api", return_value=[[status(77, lane.CONTEXT), status(42, "other")], [expected]]) as api:
+            self.assertEqual(lane.current_status("a" * 40, 42), expected)
+            self.assertEqual(api.call_args.args[:2], ("--paginate", "--slurp"))
 
-    def test_single_holder_passes_alone(self):
-        result, _ = states([pull(1), pull(2, labelled=True), pull(3)])
-        self.assertEqual(result[2][0], "success")
-        for other in (1, 3):
-            self.assertEqual(result[other][0], "failure")
-            self.assertIn("Lane held by #2", result[other][1])
-
-    def test_moving_the_label_moves_success(self):
-        before, _ = states([pull(1, labelled=True), pull(2)])
-        after, _ = states([pull(1), pull(2, labelled=True)])
-        self.assertEqual((before[1][0], before[2][0]), ("success", "failure"))
-        self.assertEqual((after[1][0], after[2][0]), ("failure", "success"))
-
-    def test_two_holders_contest_and_both_fail(self):
-        result, _ = states([pull(4, labelled=True), pull(5, labelled=True), pull(6)])
-        self.assertEqual({state for state, _ in result.values()}, {"failure"})
-        self.assertIn("#4, #5", result[4][1])
-
-    def test_fork_head_cannot_hold_the_lane(self):
-        fork = {"full_name": "someone/psyche"}
-        result, _ = states([pull(7, labelled=True, head_repo=fork), pull(8)])
-        self.assertEqual(result[7][0], "failure")
-        self.assertIn("No holder", result[8][1])
-
-    def test_deleted_fork_head_is_not_same_repo(self):
-        result, _ = states([pull(9, labelled=True, head_repo=None)])
-        self.assertEqual(result[9][0], "failure")
-
-    def test_other_bases_are_not_judged(self):
-        result, errors = states([pull(10, base_ref="release"), pull(11, base_repo={"full_name": "x/y"}), pull(12)])
-        self.assertEqual(set(result), {12})
-        self.assertEqual(errors, [])
-
-    def test_malformed_sha_is_reported_without_blocking_others(self):
-        for sha in ("A" * 40, "a" * 39, "not-a-sha"):
-            with self.subTest(sha=sha):
-                result, errors = states([pull(13, labelled=True, sha=sha), pull(14, labelled=True)])
-                self.assertEqual(set(result), {14})
-                self.assertEqual(result[14][0], "success")
-                self.assertEqual(errors, ["pull request #13 has an invalid head SHA"])
-
-    def test_descriptions_fit_the_status_limit(self):
-        many = [pull(n, labelled=True) for n in range(100000, 100040)]
-        decisions, _ = lane.evaluate(many)
-        self.assertTrue(all(len(text) <= lane.MAX_DESCRIPTION for _, _, text, _ in decisions))
-
-
-class LanePublishTests(unittest.TestCase):
-    def test_publishes_one_status_per_open_head(self):
-        raw = [pull(1, labelled=True), pull(2)]
-        with patch.object(lane, "open_pulls", return_value=raw), \
-                patch.object(lane, "_gh", return_value="") as gh, \
-                patch.dict(lane.os.environ, {"RUN_URL": RUN_URL}):
-            self.assertEqual(lane.main(), 0)
-        posted = {call.args[3]: call.args for call in gh.call_args_list}
-        self.assertEqual(set(posted), {f"repos/{lane.REPO}/statuses/{p['head']['sha']}" for p in raw})
-        for args in posted.values():
-            self.assertIn(f"context={lane.CONTEXT}", args)
-            self.assertIn(f"target_url={RUN_URL}", args)
-
-    def test_invalid_head_fails_the_run_after_publishing(self):
-        raw = [pull(1, sha="bad"), pull(2, labelled=True)]
-        with patch.object(lane, "open_pulls", return_value=raw), \
-                patch.object(lane, "_gh", return_value="") as gh, \
-                patch.dict(lane.os.environ, {"RUN_URL": RUN_URL}):
-            self.assertEqual(lane.main(), 1)
-        self.assertEqual(gh.call_count, 1)
-
-    def test_foreign_run_url_is_refused(self):
-        with patch.dict(lane.os.environ, {"RUN_URL": "https://example.com/run"}), \
-                patch.object(lane, "open_pulls") as listing:
-            with self.assertRaises(lane.LaneError):
-                lane.main()
-            listing.assert_not_called()
+    def test_incomplete_pages_refused(self):
+        for pages in ([], {}, [[pull(1)], {"error": "failed"}]):
+            with patch.object(lane, "_api", return_value=pages), self.assertRaises(lane.LaneError):
+                lane.open_pulls()
 
 
 if __name__ == "__main__":

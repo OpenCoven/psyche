@@ -1,0 +1,183 @@
+"""Single-host, operator-invoked delivery controller for OpenCoven/psyche.
+
+The service account owns one provisioned directory on a durable local filesystem.
+All transfer, release, merge and recovery operations take its advisory lock.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+
+REPO = "OpenCoven/psyche"
+SHA = re.compile(r"[0-9a-f]{40}")
+REQUIRED = {
+    "Delivery readiness", "Dependency audit", "Secret guard",
+    "npm distribution (Node 20)", "npm distribution (Node 22)",
+} | {f"{job} ({host}-latest)" for job in ("Rust checks", "Contributor commands")
+     for host in ("ubuntu", "macos", "windows")}
+
+
+class Refusal(RuntimeError):
+    pass
+
+
+def api(path, *args):
+    result = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}", *args],
+                            check=True, text=True, capture_output=True)
+    return json.loads(result.stdout)
+
+
+def verify_policy(app_id):
+    """Require effective rules on main and independently inspect bypass actors."""
+    effective = api("rules/branches/main?per_page=100")
+    ids = {r["ruleset_id"] for r in effective if r["ruleset_source"] == REPO}
+    protection = api("rulesets/28073073")
+    if protection["id"] not in ids or protection["enforcement"] != "active" or protection["bypass_actors"]:
+        raise Refusal("original protected delivery rules must apply with no bypass")
+    rules = {r["type"]: r.get("parameters", {}) for r in protection["rules"]}
+    checks = rules["required_status_checks"]
+    contexts = {(r["context"], r.get("integration_id")) for r in checks["required_status_checks"]}
+    if (not checks["strict_required_status_checks_policy"]
+            or rules["pull_request"]["allowed_merge_methods"] != ["squash"]
+            or not {(c, 15368) for c in REQUIRED}.issubset(contexts)
+            or ("Delivery lane", app_id) not in contexts):
+        raise Refusal("strict G2 checks and the dedicated App lane context must be required")
+    for rule in effective:
+        if rule["type"] == "update" and rule["ruleset_id"] in ids:
+            restriction = api(f"rulesets/{rule['ruleset_id']}")
+            actors = restriction["bypass_actors"]
+            if (restriction["enforcement"] == "active" and len(actors) == 1
+                    and actors[0]["actor_type"] == "Integration" and actors[0]["actor_id"] == app_id
+                    and actors[0]["bypass_mode"] == "pull_request"):
+                return
+    raise Refusal("main requires a separate exclusive App update restriction")
+
+
+def proposal(number, head):
+    pr = api(f"pulls/{number}")
+    base = api("branches/main")["commit"]["sha"]
+    if (pr["state"] != "open" or pr["draft"] or pr["head"]["sha"] != head
+            or pr["head"]["repo"]["full_name"] != REPO or pr["base"]["ref"] != "main"
+            or pr["base"]["sha"] != base or not pr["mergeable"]):
+        raise Refusal("proposal changed or cannot merge")
+    merge = api(f"git/commits/{pr['merge_commit_sha']}")
+    tree = api(f"git/commits/{head}")["tree"]["sha"]
+    if [p["sha"] for p in merge["parents"]] != [base, head] or merge["tree"]["sha"] != tree:
+        raise Refusal("merge preview differs from qualified tree")
+    return base, tree
+
+
+def verify_push(delivered, request):
+    if request("branches/main")["commit"]["sha"] != delivered:
+        raise Refusal("main no longer matches the recorded delivery")
+    for workflow in ("ci.yml", "contributor.yml"):
+        listing = request(f"actions/workflows/{workflow}/runs?event=push&branch=main&head_sha={delivered}&per_page=1")
+        runs = listing["workflow_runs"]
+        if not runs or runs[0]["head_sha"] != delivered or runs[0]["conclusion"] != "success":
+            raise Refusal("exact main push qualification is pending or failed")
+        if workflow == "ci.yml":
+            jobs = request(f"actions/runs/{runs[0]['id']}/attempts/{runs[0]['run_attempt']}/jobs?per_page=100")
+            qualified = {j["name"] for j in jobs["jobs"] if j["conclusion"] == "success"
+                         and any(s["name"] == "G2 evidence relationships" and s["conclusion"] == "success"
+                                 for s in j["steps"])}
+            if not {c for c in REQUIRED if c.startswith("Rust checks")}.issubset(qualified):
+                raise Refusal("main push requires three passing G2 relationship steps")
+    statuses = request(f"commits/{delivered}/statuses?per_page=100")
+    readiness = next((s for s in statuses if s["context"] == "Delivery readiness"
+                      and s["creator"]["login"] == "github-actions[bot]"), {})
+    if readiness.get("state") != "success":
+        raise Refusal("main push delivery readiness missing")
+
+
+def operate(db, action, holder, reconcile, *, read_proposal=proposal, request=api):
+    row = db.execute("SELECT number, head, base, tree FROM lane WHERE id=1").fetchone()
+    if row is None:
+        raise Refusal("controller state missing")
+    number, head, base, tree = row
+    if base is not None:
+        if action != "recover":
+            raise Refusal("merge outcome pending; recover before any transfer")
+        pr = request(f"pulls/{number}")
+        if not pr["merged"] or pr["head"]["sha"] != head:
+            raise Refusal("merge outcome unresolved; retain holder and reconcile with owner")
+        commit = request(f"git/commits/{pr['merge_commit_sha']}")
+        if [p["sha"] for p in commit["parents"]] != [base] or commit["tree"]["sha"] != tree:
+            raise Refusal("delivered tree or parent differs; retain recovery record")
+        verify_push(commit["sha"], request)
+        reconcile(None)
+        with db:
+            db.execute("UPDATE lane SET number=NULL,head=NULL,base=NULL,tree=NULL WHERE id=1")
+        return commit["sha"]
+    if action == "recover":
+        raise Refusal("no pending merge")
+    if action in ("transfer", "release"):
+        reconcile(None)
+        wanted = holder if action == "transfer" else (None, None)
+        with db:
+            db.execute("UPDATE lane SET number=?,head=? WHERE id=1", wanted)
+        if action == "transfer" and reconcile(holder) != holder:
+            raise Refusal("publisher did not verify selected holder")
+        return
+    if action != "merge" or holder != (number, head) or reconcile(holder) != holder:
+        raise Refusal("merge request does not hold the verified lane")
+    base, tree = read_proposal(number, head)
+    with db:
+        db.execute("UPDATE lane SET base=?,tree=? WHERE id=1", (base, tree))
+    result = request(f"pulls/{number}/merge", "--method", "PUT", "-f", "merge_method=squash", "-f", f"sha={head}")
+    if result.get("merged") is not True:
+        raise Refusal("merge outcome requires reconciliation")
+    return operate(db, "recover", None, reconcile, request=request)
+
+
+def main():
+    import fcntl  # The production controller owns one POSIX host.
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["init", "transfer", "release", "merge", "recover"])
+    parser.add_argument("--number", type=int)
+    parser.add_argument("--head")
+    args = parser.parse_args()
+    holder = None
+    if args.action in ("merge", "transfer"):
+        if not args.number or args.number <= 0 or not SHA.fullmatch(args.head or ""):
+            parser.error("supply the PR number and exact head SHA")
+        holder = args.number, args.head
+    directory = Path(os.environ["PSYCHE_DELIVERY_DIRECTORY"]).resolve(strict=True)
+    if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+        raise Refusal("provision a private service-owned directory")
+    app = int(os.environ["PSYCHE_DELIVERY_APP_ID"])
+    if app <= 0 or app == 15368:
+        raise Refusal("configure a dedicated delivery App")
+    if not os.environ.get("GH_TOKEN", "").startswith("ghs_"):
+        raise Refusal("supply the dedicated installation token from the service credential store")
+    os.umask(0o077)
+    with (directory / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        verify_policy(app)
+        from delivery_lane import initialize_journal, reconcile
+        journal = directory / "publisher.sqlite3"
+        creator = int(os.environ["PSYCHE_LANE_STATUS_CREATOR_ID"])
+        store = directory / "lane.sqlite3"
+        if args.action == "init":
+            with store.open("xb"):
+                pass
+        with contextlib.closing(sqlite3.connect(store.as_uri() + "?mode=rw", uri=True)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            if args.action == "init":
+                with db:
+                    db.execute("CREATE TABLE lane(id INTEGER PRIMARY KEY CHECK(id=1), number INTEGER, head TEXT, base TEXT, tree TEXT)")
+                    db.execute("INSERT INTO lane(id) VALUES(1)")
+                initialize_journal(journal)
+                return
+            result = operate(db, args.action, holder, lambda h: reconcile(h, journal=journal, creator_id=creator))
+            if result:
+                print(result)
+
+
+if __name__ == "__main__":
+    main()

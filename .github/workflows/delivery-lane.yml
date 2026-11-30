@@ -1,36 +1,24 @@
-name: Delivery lane
+name: Delivery lane tests
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, closed]
+  pull_request:
     branches: [main]
-  workflow_dispatch:
+  push:
+    branches: [main]
 
-permissions: {}
-
-# Every run re-reads the live lane and rewrites every open head, so only the
-# latest evaluation matters.
-concurrency:
-  group: delivery-lane
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  publish:
-    if: ${{ github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      # pull_request_target runs the default branch. Never check out the proposed tree.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - run: python3 scripts/test-delivery-lane.py
-      - name: Publish the lane on every open pull request to main
-        run: python3 scripts/delivery-lane.py
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - run: python scripts/test-delivery-lane.py
+      - run: python scripts/test-delivery-controller.py
