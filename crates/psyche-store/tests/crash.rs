@@ -212,6 +212,45 @@ fn killed_admission_leaves_the_approval_unconsumed_and_admittable_once() {
     assert_eq!(store.audit_admission().unwrap(), Vec::new());
 }
 
+#[test]
+fn killed_lease_admission_leaves_the_node_free_for_one_grant() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../psyche-core/tests/fixtures");
+    let lease_bytes = std::fs::read(fixtures.join("lease.json")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("private").join("psyche.sqlite3");
+    let lease_file = directory.path().join("lease.json");
+    std::fs::write(&lease_file, &lease_bytes).unwrap();
+    drop(Store::open(&database).unwrap());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg("exit-after-admission-before-commit")
+        .arg(&database)
+        .arg(&lease_file)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-admission-before-commit:lease"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&database);
+
+    let mut store = Store::open(&database).unwrap();
+    assert_eq!(store.count_records(SchemaKind::Lease).unwrap(), 0);
+    let CanonicalDocument::Lease(lease) =
+        psyche_core::contracts::decode_document(&lease_bytes).unwrap()
+    else {
+        panic!("not a lease");
+    };
+    assert_eq!(
+        store.admit_lease(&lease).unwrap(),
+        psyche_store::AdmissionOutcome::Admitted
+    );
+    assert_eq!(store.audit_admission().unwrap(), Vec::new());
+}
+
 fn run_crash_writer(mode: &str, database: &Path) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
         .arg(mode)

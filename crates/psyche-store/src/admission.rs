@@ -11,6 +11,10 @@
 use psyche_core::contracts::approval::{
     ApprovalConsumption, ApprovalConsumptionDenial, verify_approval_consumption,
 };
+use psyche_core::contracts::lease::{
+    Lease, LeaseDenial, LeasePresentation, LeaseRevocation, verify_lease_presentation,
+    verify_lease_renewal,
+};
 use psyche_core::contracts::{CanonicalDocument, SchemaKind};
 use psyche_core::id::RecordId;
 use rusqlite::{Transaction, TransactionBehavior};
@@ -19,7 +23,11 @@ use crate::records::{self, InsertStatus};
 use crate::{Store, StoreError};
 
 /// Kinds that the generic `ingest` and `insert` paths refuse.
-pub(crate) const ADMITTED_KINDS: [SchemaKind; 1] = [SchemaKind::ApprovalConsumption];
+pub(crate) const ADMITTED_KINDS: [SchemaKind; 3] = [
+    SchemaKind::ApprovalConsumption,
+    SchemaKind::Lease,
+    SchemaKind::LeaseRevocation,
+];
 
 /// Why admission refused a record. Every variant is a refusal: nothing was
 /// written, and none of them authorizes a retry or redispatch.
@@ -32,6 +40,18 @@ pub enum AdmissionDenial {
     ReferenceMissing,
     /// `verify_approval_consumption` refused the consumption.
     Approval(ApprovalConsumptionDenial),
+    /// `verify_lease_renewal` or `verify_lease_presentation` refused.
+    Lease(LeaseDenial),
+    /// Another stored lease already holds this node and epoch.
+    LeaseEpochConflict,
+    /// A fresh grant's epoch is not the node's highest stored epoch plus one.
+    LeaseEpochNotNext,
+    /// A fresh grant was issued while an unrevoked lease on the node was live.
+    LeaseLiveOnNode,
+    /// A revocation's node or epoch differs from the lease it names.
+    LeaseRevocationMismatch,
+    /// The lease already has a stored revocation.
+    LeaseAlreadyRevoked,
 }
 
 impl AdmissionDenial {
@@ -41,6 +61,12 @@ impl AdmissionDenial {
             Self::KindRequiresAdmission => "admission_kind_requires_admission",
             Self::ReferenceMissing => "admission_reference_missing",
             Self::Approval(denial) => denial.as_str(),
+            Self::Lease(denial) => denial.as_str(),
+            Self::LeaseEpochConflict => "lease_epoch_conflict",
+            Self::LeaseEpochNotNext => "lease_epoch_not_next",
+            Self::LeaseLiveOnNode => "lease_live_on_node",
+            Self::LeaseRevocationMismatch => "lease_revocation_mismatch",
+            Self::LeaseAlreadyRevoked => "lease_already_revoked",
         }
     }
 }
@@ -122,8 +148,272 @@ impl Store {
             }
             earlier.push(consumption);
         }
+
+        // Leases and revocations are replayed together in storage order, so
+        // each record is judged against what was stored before it.
+        let mut stored = records::documents_with_storage_key(&self.connection, SchemaKind::Lease)?;
+        stored.extend(records::documents_with_storage_key(
+            &self.connection,
+            SchemaKind::LeaseRevocation,
+        )?);
+        stored.sort_by_key(|(rowid, _)| *rowid);
+        let mut leases: Vec<Lease> = Vec::new();
+        let mut revocations: Vec<LeaseRevocation> = Vec::new();
+        for (_, document) in stored {
+            match document {
+                CanonicalDocument::Lease(lease) => {
+                    if let Err(reason) = check_lease(&lease, &leases, &revocations) {
+                        findings.push(AdmissionFinding {
+                            kind: SchemaKind::Lease,
+                            record_id: lease.lease_id.clone(),
+                            reason,
+                        });
+                    }
+                    leases.push(lease);
+                }
+                CanonicalDocument::LeaseRevocation(revocation) => {
+                    if let Err(reason) = check_lease_revocation(&revocation, &leases, &revocations)
+                    {
+                        findings.push(AdmissionFinding {
+                            kind: SchemaKind::LeaseRevocation,
+                            record_id: revocation.lease_revocation_id.clone(),
+                            reason,
+                        });
+                    }
+                    revocations.push(revocation);
+                }
+                _ => return Err(StoreError::DatabaseCorruption),
+            }
+        }
         Ok(findings)
     }
+
+    /// Admits one lease: a renewal of the node's latest lease, or a fresh
+    /// grant at the next epoch while no unrevoked lease on the node is live.
+    ///
+    /// Epochs are strictly monotonic per node. Re-admitting the identical
+    /// record returns `AlreadyPresent`.
+    pub fn admit_lease(&mut self, lease: &Lease) -> Result<AdmissionOutcome, StoreError> {
+        lease.validate()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = admit_lease_in_transaction(&transaction, lease)?;
+        transaction.commit()?;
+        Ok(outcome(status))
+    }
+
+    /// Admits one revocation of a stored lease at that lease's node and
+    /// epoch. A lease is revoked at most once.
+    pub fn admit_lease_revocation(
+        &mut self,
+        revocation: &LeaseRevocation,
+    ) -> Result<AdmissionOutcome, StoreError> {
+        revocation.validate()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = admit_lease_revocation_in_transaction(&transaction, revocation)?;
+        transaction.commit()?;
+        Ok(outcome(status))
+    }
+
+    /// Checks a presentation against the stored lease it names, every stored
+    /// lease for its node and every stored revocation. Read-only; grants
+    /// nothing. A refusal is `AdmissionDenied` with kind `Lease`.
+    pub fn verify_lease_presentation(
+        &mut self,
+        presentation: &LeasePresentation,
+    ) -> Result<(), StoreError> {
+        let deny = |reason| StoreError::AdmissionDenied {
+            kind: SchemaKind::Lease,
+            record_id: presentation.lease_id.clone(),
+            reason,
+        };
+        // One read transaction gives one consistent snapshot.
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let (leases, revocations) = lease_history(&transaction)?;
+        transaction.commit()?;
+        let Some(lease) = leases
+            .iter()
+            .find(|stored| stored.lease_id == presentation.lease_id)
+        else {
+            return Err(deny(AdmissionDenial::ReferenceMissing));
+        };
+        let node_leases: Vec<Lease> = leases
+            .iter()
+            .filter(|stored| stored.node_id == lease.node_id)
+            .cloned()
+            .collect();
+        verify_lease_presentation(lease, presentation, &node_leases, &revocations)
+            .map_err(|denial| deny(AdmissionDenial::Lease(denial)))
+    }
+}
+
+/// Lease admission inside a caller-owned `IMMEDIATE` transaction.
+pub(crate) fn admit_lease_in_transaction(
+    transaction: &Transaction<'_>,
+    lease: &Lease,
+) -> Result<InsertStatus, StoreError> {
+    lease.validate()?;
+    let document = CanonicalDocument::Lease(lease.clone());
+    admit_checked(transaction, &document, &lease.lease_id, |transaction| {
+        let (leases, revocations) = lease_history(transaction)?;
+        Ok(check_lease(lease, &leases, &revocations))
+    })
+}
+
+/// Revocation admission inside a caller-owned `IMMEDIATE` transaction.
+pub(crate) fn admit_lease_revocation_in_transaction(
+    transaction: &Transaction<'_>,
+    revocation: &LeaseRevocation,
+) -> Result<InsertStatus, StoreError> {
+    revocation.validate()?;
+    let document = CanonicalDocument::LeaseRevocation(revocation.clone());
+    admit_checked(
+        transaction,
+        &document,
+        &revocation.lease_revocation_id,
+        |transaction| {
+            let (leases, revocations) = lease_history(transaction)?;
+            Ok(check_lease_revocation(revocation, &leases, &revocations))
+        },
+    )
+}
+
+/// Admits any admitted kind inside a caller-owned transaction. Other kinds
+/// are not admitted kinds and are refused as such. Used by the crash tests.
+#[cfg(feature = "test-fault-injection")]
+pub(crate) fn admit_document_in_transaction(
+    transaction: &Transaction<'_>,
+    document: &CanonicalDocument,
+) -> Result<InsertStatus, StoreError> {
+    match document {
+        CanonicalDocument::ApprovalConsumption(consumption) => {
+            admit_approval_consumption_in_transaction(transaction, consumption)
+        }
+        CanonicalDocument::Lease(lease) => admit_lease_in_transaction(transaction, lease),
+        CanonicalDocument::LeaseRevocation(revocation) => {
+            admit_lease_revocation_in_transaction(transaction, revocation)
+        }
+        other => Err(StoreError::NonPersistableKind {
+            kind: other.schema_version().kind,
+        }),
+    }
+}
+
+fn outcome(status: InsertStatus) -> AdmissionOutcome {
+    match status {
+        InsertStatus::Inserted => AdmissionOutcome::Admitted,
+        InsertStatus::AlreadyPresent => AdmissionOutcome::AlreadyPresent,
+    }
+}
+
+/// Shared admission shape: an exact replay or an identity conflict is
+/// settled by the canonical insert; otherwise `check` must pass first.
+fn admit_checked(
+    transaction: &Transaction<'_>,
+    document: &CanonicalDocument,
+    id: &RecordId,
+    check: impl FnOnce(&Transaction<'_>) -> Result<Result<(), AdmissionDenial>, StoreError>,
+) -> Result<InsertStatus, StoreError> {
+    let kind = document.schema_version().kind;
+    if records::load_document(transaction, kind, id)?.is_some() {
+        return records::insert_canonical_in_transaction(transaction, document);
+    }
+    check(transaction)?.map_err(|reason| StoreError::AdmissionDenied {
+        kind,
+        record_id: id.clone(),
+        reason,
+    })?;
+    records::insert_canonical_in_transaction(transaction, document)
+}
+
+fn lease_history(
+    connection: &rusqlite::Connection,
+) -> Result<(Vec<Lease>, Vec<LeaseRevocation>), StoreError> {
+    let leases = records::documents_in_storage_order(connection, SchemaKind::Lease)?
+        .into_iter()
+        .map(|stored| match stored {
+            CanonicalDocument::Lease(lease) => Ok(lease),
+            _ => Err(StoreError::DatabaseCorruption),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let revocations = records::documents_in_storage_order(connection, SchemaKind::LeaseRevocation)?
+        .into_iter()
+        .map(|stored| match stored {
+            CanonicalDocument::LeaseRevocation(revocation) => Ok(revocation),
+            _ => Err(StoreError::DatabaseCorruption),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((leases, revocations))
+}
+
+/// The lease rules of #87 E2, over the leases and revocations stored before.
+fn check_lease(
+    lease: &Lease,
+    leases: &[Lease],
+    revocations: &[LeaseRevocation],
+) -> Result<(), AdmissionDenial> {
+    let node: Vec<&Lease> = leases
+        .iter()
+        .filter(|l| l.node_id == lease.node_id)
+        .collect();
+    if node.iter().any(|l| l.epoch == lease.epoch) {
+        return Err(AdmissionDenial::LeaseEpochConflict);
+    }
+    let highest = node.iter().map(|l| l.epoch).max().unwrap_or(0);
+    let next = highest
+        .checked_add(1)
+        .ok_or(AdmissionDenial::LeaseEpochNotNext)?;
+    match &lease.predecessor_lease_id {
+        Some(predecessor) => {
+            let Some(previous) = leases.iter().find(|l| &l.lease_id == predecessor) else {
+                return Err(AdmissionDenial::ReferenceMissing);
+            };
+            verify_lease_renewal(previous, lease, revocations).map_err(AdmissionDenial::Lease)?;
+            // A valid renewal of a lease that is no longer the node's latest.
+            if lease.epoch != next {
+                return Err(AdmissionDenial::Lease(LeaseDenial::Superseded));
+            }
+        }
+        None => {
+            if lease.epoch != next {
+                return Err(AdmissionDenial::LeaseEpochNotNext);
+            }
+            let live = node.iter().any(|l| {
+                l.issued_at <= lease.issued_at
+                    && lease.issued_at < l.expires_at
+                    && !revocations.iter().any(|r| r.lease_id == l.lease_id)
+            });
+            if live {
+                return Err(AdmissionDenial::LeaseLiveOnNode);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_lease_revocation(
+    revocation: &LeaseRevocation,
+    leases: &[Lease],
+    revocations: &[LeaseRevocation],
+) -> Result<(), AdmissionDenial> {
+    let Some(lease) = leases.iter().find(|l| l.lease_id == revocation.lease_id) else {
+        return Err(AdmissionDenial::ReferenceMissing);
+    };
+    if lease.node_id != revocation.node_id || lease.epoch != revocation.epoch {
+        return Err(AdmissionDenial::LeaseRevocationMismatch);
+    }
+    if revocations
+        .iter()
+        .any(|r| r.lease_id == revocation.lease_id)
+    {
+        return Err(AdmissionDenial::LeaseAlreadyRevoked);
+    }
+    Ok(())
 }
 
 /// Admission inside a caller-owned `IMMEDIATE` transaction.
