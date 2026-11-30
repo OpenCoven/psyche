@@ -148,6 +148,70 @@ fn crash_writer_rejects_every_unknown_fault_point() {
     assert!(!database.exists());
 }
 
+#[test]
+fn killed_admission_leaves_the_approval_unconsumed_and_admittable_once() {
+    let vectors =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../psyche-core/tests/fixtures/vectors");
+    let read = |name: &str| std::fs::read(vectors.join(name)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("private").join("psyche.sqlite3");
+    let consumption_file = directory.path().join("consumption.json");
+    std::fs::write(
+        &consumption_file,
+        read("psyche.approval_consumption.v1.json"),
+    )
+    .unwrap();
+    {
+        let mut store = Store::open(&database).unwrap();
+        store.ingest(&read("psyche.approval.v1.json")).unwrap();
+        store
+            .ingest(&read("psyche.approval_response.v1.json"))
+            .unwrap();
+    }
+
+    // The admission mode requires its consumption file.
+    let missing = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg("exit-after-admission-before-commit")
+        .arg(&database)
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg("exit-after-admission-before-commit")
+        .arg(&database)
+        .arg(&consumption_file)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-admission-before-commit:consumption"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&database);
+
+    let mut store = Store::open(&database).unwrap();
+    assert_eq!(
+        store
+            .count_records(SchemaKind::ApprovalConsumption)
+            .unwrap(),
+        0
+    );
+    let CanonicalDocument::ApprovalConsumption(consumption) =
+        psyche_core::contracts::decode_document(&read("psyche.approval_consumption.v1.json"))
+            .unwrap()
+    else {
+        panic!("not a consumption");
+    };
+    assert_eq!(
+        store.admit_approval_consumption(&consumption).unwrap(),
+        psyche_store::AdmissionOutcome::Admitted
+    );
+    assert_eq!(store.audit_admission().unwrap(), Vec::new());
+}
+
 fn run_crash_writer(mode: &str, database: &Path) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
         .arg(mode)
