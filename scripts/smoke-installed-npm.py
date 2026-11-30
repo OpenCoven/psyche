@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Build a native CLI and verify its installed npm launcher using local tarballs."""
 
-import hashlib
+import argparse
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from npm_package_tools import NATIVE_TARGETS, pack, require, run, sha256, write_json
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,32 +20,8 @@ COMPANION_PREFIX = "@opencoven/psyche-"
 PLATFORM_ENV = "PSYCHE_EXPECTED_NPM_PLATFORM"
 
 
-def require(condition, message):
-    if not condition:
-        raise RuntimeError(message)
-
-
-def run(args, cwd, env, expected=0):
-    command = list(map(str, args))
-    if os.name == "nt" and command[0].endswith(".cmd"):
-        command = [os.environ["COMSPEC"], "/d", "/c", *command]
-    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace")
-    if result.returncode != expected:
-        raise RuntimeError(f"{args[0]} {args[1]} exited {result.returncode}, expected {expected}\n"
-                           f"{result.stdout[-1200:]}\n{result.stderr[-2400:]}")
-    return result
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for block in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def check_clean(env):
-    state = run(["git", "status", "--porcelain", "--untracked-files=all"], ROOT, env).stdout
+def check_clean(source_root, env):
+    state = run(["git", "status", "--porcelain", "--untracked-files=all"], source_root, env).stdout
     require(not state, "The native npm smoke test requires a clean source checkout.")
 
 
@@ -95,24 +72,15 @@ def check_platform_coverage(manifest, env):
             f"missing from the matrix {sorted(checksums - listed)}, unknown to the wrapper {sorted(listed - checksums)}")
 
 
-def pinned_toolchain(env):
-    pin = re.search(r'^channel = "([^"]+)"', (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"), re.M)
+def pinned_toolchain(source_root, env):
+    pin = re.search(r'^channel = "([^"]+)"', (source_root / "rust-toolchain.toml").read_text(encoding="utf-8"), re.M)
     require(pin, "rust-toolchain.toml does not pin a channel")
-    versions = {tool: run([tool, "--version"], ROOT, env).stdout.strip() for tool in ("rustc", "cargo")}
+    versions = {tool: run([tool, "--version"], source_root, env).stdout.strip() for tool in ("rustc", "cargo")}
     for tool, version in versions.items():
         require(version.split()[1:2] == [pin[1]],
                 f"{tool} reports {version!r} but rust-toolchain.toml pins {pin[1]}; "
                 "put the rustup proxies first on PATH")
     return versions["rustc"]
-
-
-def write_json(path, value):
-    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-
-
-def pack(npm, directory, env):
-    result = run([npm, "pack", "--json", "--offline", "--ignore-scripts"], directory, env)
-    return directory / json.loads(result.stdout)[0]["filename"]
 
 
 def install(npm, consumer, wrapper, companion, env):
@@ -132,14 +100,16 @@ def expect_checksum_failure(consumer, launcher, expected_hash, found_hash, env):
             and not result.stdout, "the installed launcher failed without the expected digest rejection")
 
 
-def exercise(work, env):
+def exercise(work, env, source_root, retain, expected_source):
+    wrapper = source_root / "packages" / "psyche-npm"
     platform, arch = json.loads(run(["node", "-p", "JSON.stringify([process.platform,process.arch])"], ROOT, env).stdout)
     key = f"{platform}-{arch}"
     expected_key = env.get(PLATFORM_ENV, key)
     require(key == expected_key, f"expected npm platform {expected_key}, measured {key}")
     npm = "npm.cmd" if os.name == "nt" else "npm"
-    source = run(["git", "rev-parse", "HEAD"], ROOT, env).stdout.strip()
-    manifest = json.loads((WRAPPER / "package.json").read_text(encoding="utf-8"))
+    source = run(["git", "rev-parse", "HEAD"], source_root, env).stdout.strip()
+    require(expected_source is None or source == expected_source, "checkout differs from expected source")
+    manifest = json.loads((wrapper / "package.json").read_text(encoding="utf-8"))
     package = f"{COMPANION_PREFIX}{key}"
     require(package in manifest["optionalDependencies"],
             f"unsupported npm platform {key}: the wrapper declares no {package} companion")
@@ -149,13 +119,16 @@ def exercise(work, env):
     companion_version = manifest["optionalDependencies"][package]
     stock_digest = manifest["psyche"]["checksums"][key]
     require(stock_digest == "0" * 64, "rehearsal expects the pre-release wrapper's zero checksum")
-    rustc = pinned_toolchain(env)
+    rustc = pinned_toolchain(source_root, env)
 
+    target_triple = NATIVE_TARGETS[key]
+    compiler = run(["rustc", "-vV"], source_root, env).stdout.splitlines()
+    require("host: " + target_triple in compiler, f"compiler host differs from {target_triple}")
     target = work / "target"
     run(["cargo", "build", "--locked", "--release", "-p", "psyche-cli", "--bin", "psyche",
-         "--target-dir", target], ROOT, env)
+         "--target", target_triple, "--target-dir", target], source_root, env)
     executable = "psyche.exe" if platform == "win32" else "psyche"
-    binary = target / "release" / executable
+    binary = target / target_triple / "release" / executable
     measured = sha256(binary)
     require(measured != stock_digest, "native executable has the placeholder checksum")
 
@@ -170,7 +143,7 @@ def exercise(work, env):
     # Pack two independent copies so the source manifest keeps its shipped digest.
     stock = work / "stock"
     measured_wrapper = work / "measured"
-    shutil.copytree(WRAPPER, stock, ignore=shutil.ignore_patterns("node_modules", "*.tgz"))
+    shutil.copytree(wrapper, stock, ignore=shutil.ignore_patterns("node_modules", "*.tgz"))
     shutil.copytree(stock, measured_wrapper)
     stock_tar = pack(npm, stock, env)
     manifest["psyche"]["checksums"][key] = measured
@@ -208,8 +181,8 @@ def exercise(work, env):
     with installed_binary.open("ab") as handle:
         handle.write(b"npm-smoke-mismatch")
     expect_checksum_failure(consumer, launcher, measured, sha256(installed_binary), env)
-    return {
-        "source": source, "platform": key, "expected_platform": expected_key,
+    report = {
+        "source": source, "platform": key, "target": target_triple, "expected_platform": expected_key,
         "node": run(["node", "--version"], ROOT, env).stdout.strip(),
         "npm": run([npm, "--version"], ROOT, env).stdout.strip(),
         "rustc": rustc,
@@ -217,18 +190,34 @@ def exercise(work, env):
         "stock_wrapper_sha256": sha256(stock_tar), "measured_wrapper_sha256": sha256(measured_tar),
         "exit_codes": {"zero_digest": 1, "help": 0, "doctor": 0, "status": 0, "stop": 4, "changed_binary": 1},
     }
+    if retain:
+        retain.mkdir(parents=True)
+        shutil.copyfile(companion_tar, retain / "companion.tgz")
+        write_json(retain / "report.json", report)
+    return report
+
 
 
 def main():
-    check_clean(os.environ)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", type=Path, default=ROOT)
+    parser.add_argument("--source", help="expected exact source SHA")
+    parser.add_argument("--retain", type=Path, help="new output directory outside both checkouts")
+    args = parser.parse_args()
+    source_root = args.source_root.resolve()
+    if args.retain:
+        retained = args.retain.resolve()
+        for checkout in (source_root, ROOT):
+            require(not retained.is_relative_to(checkout), "retained packages must be outside the checkout")
+    check_clean(source_root, os.environ)
     with tempfile.TemporaryDirectory(prefix="psyche-npm-smoke-") as directory:
         work = Path(directory).resolve()
         require(ROOT not in work.parents, "set the temporary directory outside the checkout")
         env = dict(os.environ, npm_config_cache=str(work / "npm-cache"), npm_config_update_notifier="false")
         try:
-            report = exercise(work, env)
+            report = exercise(work, env, source_root, args.retain, args.source)
         finally:
-            check_clean(env)
+            check_clean(source_root, env)
     print(json.dumps(report, sort_keys=True))
 
 
