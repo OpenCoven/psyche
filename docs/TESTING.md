@@ -109,3 +109,9 @@ dispositions and the network-isolated receipt-replay restart witness on
 Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
 
 The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)
+
+## First Build profile producer checks
+
+For #11, replay the signed Familiar Contract fixtures against the experimental Psyche identity snapshot. The same snapshot passes the Draft 2020-12 schema and typed Rust decoder. A separately verified direct-session binding names the same familiar, principal and revision but a different execution target. The correlation check must refuse that substitution. The guide identifies the snapshot fields that still need resolver evidence. [Offline prerequisites and command](../profiles/identity-snapshot-proof/README.md)
+
+For surface events, run `cargo test --offline --locked -p psyche-core --test record_schemas surface_event -- --nocapture` to check the Psyche consumer, including malformed actor and locator values and the document byte limit. To qualify a supplying adapter, its owner must name the adapter revision and replay those inputs at its ingress. [Publication selection](protocol/PUBLICATION-SURFACE.md)
