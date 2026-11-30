@@ -51,15 +51,19 @@ def request(home, route, payload=None):
     return int(status), json.loads(data)
 
 
-def drop_reply(home, payload, committed):
-    # Keep the connection open until a separate reader observes the durable write.
-    # The requesting application never reads any response bytes.
+def drop_reply(home, payload, committed=None):
+    # First delivery waits for a separately observed commit. During recovery,
+    # wait for the daemon to start its HTTP response before dropping the socket.
+    # Neither path consumes the acknowledgement.
     body = json.dumps(payload).encode()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(10)
         sock.connect(str(home / "coven.sock"))
         sock.sendall(b"POST /api/v1/actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                      + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        if committed is None:
+            require(sock.recv(1, socket.MSG_PEEK) == b"H", "daemon closed before starting its HTTP response")
+            return
         deadline = time.monotonic() + 10
         while not committed():
             require(time.monotonic() < deadline, "daemon did not commit before the deadline")
@@ -94,6 +98,7 @@ if [ "$1" = exec ]; then
                 sleep 1
                 count=$((count + 1))
             done
+            [ ! -f "$0.hold" ] || exit 70
             echo 'Local control completed.'
             exit 0 ;;
     esac
@@ -148,14 +153,16 @@ def direct_run(home, daemon, pid, counter, interrupt_recovery):
     if interrupt_recovery:
         require(before["receiptId"] is None and before["status"] == "running", "expected an in-flight run")
         # Disconnect the recovery caller before it can read any acknowledgement.
-        drop_reply(home, command, lambda: True)
+        drop_reply(home, command)
     require(daemon("restart") != pid, "daemon pid did not change")
     status, response = request(home, "actions", command)
     require(status == 200, "direct command replay failed")
     recovered = response["result"]
     after = run_record(home, original["runId"])
     if interrupt_recovery:
-        require(after["receiptId"] is None, "receipt appeared during the withheld-result control")
+        require(recovered["status"] == "running", "replay did not report the held run as in flight")
+        require(after == {"status": "running", "receiptId": None}, "stored run settled or acquired a receipt while held")
+        require(rows(home)["automation_receipts"] == 0, "daemon recorded a receipt while the result was held")
         hold.unlink()
     for field in ("occurrenceId", "runId", "sessionId"):
         require(recovered[field] == original[field], f"replay changed {field}")
