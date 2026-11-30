@@ -1,6 +1,7 @@
 """Manual Unix controls for issue 18. Requires an installed Coven CLI and curl."""
 
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -50,7 +51,7 @@ def request(home, route, payload=None):
     return int(status), json.loads(data)
 
 
-def drop_reply(home, payload):
+def drop_reply(home, payload, committed):
     # Keep the connection open until a separate reader observes the durable write.
     # The requesting application never reads any response bytes.
     body = json.dumps(payload).encode()
@@ -60,7 +61,7 @@ def drop_reply(home, payload):
         sock.sendall(b"POST /api/v1/actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                      + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
         deadline = time.monotonic() + 10
-        while rows(home)["automation_command_adoptions"] != 1:
+        while not committed():
             require(time.monotonic() < deadline, "daemon did not commit before the deadline")
             time.sleep(0.05)
 
@@ -73,6 +74,101 @@ def paused_definition():
                            "runtime": "coven-code", "prompt": "No execution requested."}}
 
 
+def install_counter(root):
+    # The native daemon only sees this local executable and system utilities.
+    # Version probes do not count. An invocation must receive our test prompt.
+    bindir = root / "bin"
+    bindir.mkdir(mode=0o700)
+    executable = bindir / "codex"
+    executable.write_text("""#!/bin/sh
+case "$1" in
+    --version|-V|version) echo 'codex-cli 0.0.0'; exit 0 ;;
+    --help|-h|help) exit 0 ;;
+esac
+if [ "$1" = exec ]; then
+    case "$(cat)" in
+        *psyche-18-direct-witness*)
+            echo dispatch >> "$0.dispatches" || exit 1
+            count=0
+            while [ -f "$0.hold" ] && [ "$count" -lt 30 ]; do
+                sleep 1
+                count=$((count + 1))
+            done
+            echo 'Local control completed.'
+            exit 0 ;;
+    esac
+fi
+exit 64
+""", encoding="utf-8")
+    executable.chmod(0o700)
+    return executable.with_suffix(".dispatches")
+
+
+def attempt_identity(home):
+    with closing(sqlite3.connect((home / "coven.sqlite3").as_uri() + "?mode=ro", uri=True)) as conn:
+        identities = conn.execute(
+            "SELECT occurrence_id, run_id, id, session_id FROM automation_attempts"
+        ).fetchall()
+    require(len(identities) == 1 and all(identities[0]), "expected one correlated attempt and session")
+    return dict(zip(("occurrenceId", "runId", "attemptId", "sessionId"), identities[0]))
+
+
+def run_record(home, run_id):
+    with closing(sqlite3.connect((home / "coven.sqlite3").as_uri() + "?mode=ro", uri=True)) as conn:
+        status, receipt_id = conn.execute(
+            "SELECT status, receipt_id FROM automation_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+    return {"status": status, "receiptId": receipt_id}
+
+
+def direct_run(home, daemon, pid, counter, interrupt_recovery):
+    def effects():
+        return counter.read_text().splitlines() if counter.exists() else []
+
+    project = home.parent / "project"
+    project.mkdir(mode=0o700)
+    tomorrow = (datetime.now(timezone.utc).weekday() + 1) % 7
+    weekday = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[tomorrow]
+    create = paused_definition()
+    create["definition"].update(runtime="codex", cwd=str(project), status="ACTIVE",
+                                rrule=f"FREQ=WEEKLY;BYDAY={weekday};BYHOUR=4",
+                                prompt="psyche-18-direct-witness")
+    status, _ = request(home, "actions", create)
+    require(status == 200 and not effects(), "definition creation failed or dispatched unexpectedly")
+    command = {"action": "coven.automations.occurrence.runNow.v1",
+               "automationId": create["definition"]["id"], "adoptionKey": "psyche-18:direct-run"}
+    hold = counter.with_suffix(".hold")
+    if interrupt_recovery:
+        hold.touch()
+    drop_reply(home, command, lambda: rows(home)["automation_attempts"] == 1 and bool(effects()))
+    original = attempt_identity(home)
+    require(effects() == ["dispatch"], "expected one local worker invocation")
+    before_restart = rows(home)
+    before = run_record(home, original["runId"])
+    if interrupt_recovery:
+        require(before["receiptId"] is None and before["status"] == "running", "expected an in-flight run")
+        # Disconnect the recovery caller before it can read any acknowledgement.
+        drop_reply(home, command, lambda: True)
+    require(daemon("restart") != pid, "daemon pid did not change")
+    status, response = request(home, "actions", command)
+    require(status == 200, "direct command replay failed")
+    recovered = response["result"]
+    after = run_record(home, original["runId"])
+    if interrupt_recovery:
+        require(after["receiptId"] is None, "receipt appeared during the withheld-result control")
+        hold.unlink()
+    for field in ("occurrenceId", "runId", "sessionId"):
+        require(recovered[field] == original[field], f"replay changed {field}")
+    status, refusal = request(home, "actions", dict(command, automationId="psyche-18-changed"))
+    require((status, refusal["error"]["code"]) == (409, "ADOPTION_REPLAY_MISMATCH"), "expected conflict")
+    require(attempt_identity(home) == original and effects() == ["dispatch"], "duplicate effect or changed attempt")
+    final = rows(home)
+    require(final["automation_attempts"] == final["sessions"] == 1, "unexpected attempt/session count")
+    return {"identity": original, "beforeRestartRun": before, "recoveredRun": after,
+            "replayStatus": recovered["status"], "conflict": [status, refusal["error"]["code"]],
+            "workerDispatchCounts": [0, 1, len(effects())], "beforeRestartRows": before_restart, "finalRows": final}
+
+
 def probe(root, control):
     home = root / "daemon"
     user = root / "user"
@@ -80,8 +176,15 @@ def probe(root, control):
     user.mkdir(mode=0o700)
     env = {"HOME": str(user), "COVEN_HOME": str(home), "PATH": os.environ["PATH"]}
 
+    cli = "coven"
+    if control in ("direct-run", "direct-missing-receipt"):
+        cli = subprocess.check_output(["coven", "--print-native-binary-path"], env=env, cwd=root, text=True).strip()
+        require(Path(cli).is_absolute() and Path(cli).is_file(), "expected an installed native Coven executable")
+        counter = install_counter(root)
+        env["PATH"] = str(root / "bin") + ":/usr/bin:/bin"
+
     def daemon(action):
-        subprocess.run(["coven", "daemon", action], cwd=root, env=env, check=True,
+        subprocess.run([cli, "daemon", action], cwd=root, env=env, check=True,
                        stdout=subprocess.PIPE, timeout=60)
         if action != "stop":
             info = (home / "coven.sock").stat()
@@ -100,6 +203,9 @@ def probe(root, control):
         automations = next(entry for entry in catalog["capabilities"] if entry["id"] == "coven.automations")
         variants = [entry["variant"] for entry in automations["variantNegotiation"]["supported"]["actions"]]
         report = {"control": control, "supportedActions": variants, "initialRows": baseline}
+        if control in ("direct-run", "direct-missing-receipt"):
+            report.update(direct_run(home, daemon, pid, counter, control == "direct-missing-receipt"))
+            return report
         if control == "fixture-routing":
             payload = json.loads((HERE / "request.json").read_bytes())
             require(payload["profile"] == "draft.psyche.automation-invocation.fixture.1"
@@ -109,7 +215,7 @@ def probe(root, control):
             report["sessionResponse"] = [status, response["error"]["message"]]
         else:
             payload = paused_definition()
-            drop_reply(home, payload)
+            drop_reply(home, payload, lambda: rows(home)["automation_command_adoptions"] == 1)
             original = committed_command(home, payload["adoptionKey"])
             require(daemon("restart") != pid, "daemon pid did not change")
             if control == "lost-reply":
@@ -141,6 +247,6 @@ def probe(root, control):
 
 
 if __name__ == "__main__":
-    for case in ("fixture-routing", "lost-reply", "missing-receipt"):
+    for case in ("fixture-routing", "lost-reply", "missing-receipt", "direct-run", "direct-missing-receipt"):
         with tempfile.TemporaryDirectory(prefix="psy18-", dir="/tmp") as directory:
             print(json.dumps(probe(Path(directory).resolve(), case), sort_keys=True), flush=True)
