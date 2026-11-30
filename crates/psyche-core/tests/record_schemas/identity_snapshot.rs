@@ -1,6 +1,6 @@
 //! `psyche.identity_snapshot.v1`, a `stable-v1` target in #60.
 
-use psyche_core::contracts::SchemaKind;
+use psyche_core::contracts::{CanonicalDocument, SchemaKind, decode_document};
 use serde_json::{Value, json};
 
 use crate::schema_parity::{Case, Expect, Kind};
@@ -79,4 +79,17 @@ parity_tests!(
 #[test]
 fn the_schema_names_exactly_the_provenance_members() {
     KIND.check_nested_members(&["provenance"], &KIND.vector(), &[]);
+}
+
+#[test]
+fn delegated_familiar_snapshot_passes_schema_and_decoder() {
+    let bytes = include_bytes!("../../../../profiles/identity-snapshot-proof/snapshot.json");
+    assert!(KIND.schema_accepts(bytes));
+    let CanonicalDocument::IdentitySnapshot(snapshot) = decode_document(bytes).unwrap() else {
+        panic!("the delegated fixture must decode as an identity snapshot");
+    };
+    assert_eq!(
+        snapshot.snapshot_id.as_str(),
+        "ids_01J00000000000000000000002"
+    );
 }
