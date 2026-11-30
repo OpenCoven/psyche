@@ -22,6 +22,10 @@ permissions:
   contents: read
 
 env:
+  # Both source revisions must compile the exact committed SQL, including for Windows readers.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
   CURRENT: ${{ github.event.pull_request.head.sha }}
   PREVIOUS: d5d5ed7c3077d70114504192d1512580bfde07d8
 

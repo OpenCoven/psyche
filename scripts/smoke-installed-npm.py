@@ -25,6 +25,16 @@ def check_clean(source_root, env):
     require(not state, "The native npm smoke test requires a clean source checkout.")
 
 
+def check_schema_bytes(source_root, env):
+    # These SQL bytes are embedded by Rust; the receipt reader compares stored DDL byte-for-byte.
+    paths = run(["git", "ls-files", "-z", "--", "*.sql"], source_root, env).stdout.split("\0")
+    require("crates/psyche-store/src/receipt_verification/schema.sql" in paths, "missing receipt schema")
+    for path in filter(None, paths):
+        expected = run(["git", "rev-parse", "HEAD:" + path], source_root, env).stdout.strip()
+        actual = run(["git", "hash-object", "--no-filters", "--", path], source_root, env).stdout.strip()
+        require(actual == expected, f"working SQL differs from the pinned Git blob: {path}")
+
+
 def workflow_platforms():
     """Read the matrix platform keys without a YAML dependency. An unexpected layout is refused."""
     lines = []
@@ -119,6 +129,7 @@ def exercise(work, env, source_root, retain, expected_source):
     companion_version = manifest["optionalDependencies"][package]
     stock_digest = manifest["psyche"]["checksums"][key]
     require(stock_digest == "0" * 64, "rehearsal expects the pre-release wrapper's zero checksum")
+    check_schema_bytes(source_root, env)
     rustc = pinned_toolchain(source_root, env)
 
     target_triple = NATIVE_TARGETS[key]
