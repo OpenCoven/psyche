@@ -1,0 +1,354 @@
+{
+  "profile": "psyche.experimental.task-lane-projection.v1",
+  "status": "experimental",
+  "owning_issue": "https://github.com/OpenCoven/psyche/issues/11",
+  "decision": "https://github.com/OpenCoven/psyche/issues/11#issuecomment-7277786828",
+  "projections": {
+    "task": {
+      "schema": "psyche.graph.v1",
+      "record_kind": "graph",
+      "prefix": "grf_",
+      "state_member": "state"
+    },
+    "lane": {
+      "schema": "psyche.graph_node.v1",
+      "record_kind": "graph_node",
+      "prefix": "nod_",
+      "state_member": "state",
+      "task_member": "graph_id"
+    }
+  },
+  "native_ids": {
+    "max_bytes": 255,
+    "must_not_parse_as_psyche_id": true,
+    "replaces_psyche_id": false,
+    "owner": "row 16 (Psyche Build, product-local)"
+  },
+  "transitions": {
+    "graph": {
+      "initial": "draft",
+      "terminal": [
+        "rejected",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "edges": {
+        "draft": [
+          {
+            "to": "admitted"
+          },
+          {
+            "to": "rejected"
+          }
+        ],
+        "admitted": [
+          {
+            "to": "running"
+          },
+          {
+            "to": "cancelling"
+          }
+        ],
+        "running": [
+          {
+            "to": "waiting_approval"
+          },
+          {
+            "to": "waiting_evidence"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "completed",
+            "requires_evidence": "verified_nodes"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "waiting_approval": [
+          {
+            "to": "running",
+            "requires_evidence": "approval_response"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "waiting_evidence": [
+          {
+            "to": "running",
+            "requires_evidence": "evidence"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "cancelling": [
+          {
+            "to": "cancelled",
+            "requires_evidence": "cancellation_acknowledgement"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "recovery_required": [
+          {
+            "to": "running",
+            "requires_evidence": "reconciliation"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "cancelled",
+            "requires_evidence": "cancellation_acknowledgement"
+          }
+        ],
+        "rejected": [],
+        "completed": [],
+        "failed": [],
+        "cancelled": []
+      }
+    },
+    "graph_node": {
+      "initial": "proposed",
+      "terminal": [
+        "rejected",
+        "skipped",
+        "failed",
+        "verified",
+        "cancelled"
+      ],
+      "unknown": [
+        "adoption_unknown",
+        "termination_unknown"
+      ],
+      "edges": {
+        "proposed": [
+          {
+            "to": "admitted"
+          },
+          {
+            "to": "rejected"
+          }
+        ],
+        "admitted": [
+          {
+            "to": "blocked"
+          },
+          {
+            "to": "ready"
+          },
+          {
+            "to": "skipped"
+          },
+          {
+            "to": "cancelled"
+          }
+        ],
+        "blocked": [
+          {
+            "to": "ready"
+          },
+          {
+            "to": "skipped"
+          },
+          {
+            "to": "cancelled"
+          }
+        ],
+        "ready": [
+          {
+            "to": "reserved"
+          },
+          {
+            "to": "blocked"
+          },
+          {
+            "to": "cancelled"
+          }
+        ],
+        "reserved": [
+          {
+            "to": "dispatching"
+          },
+          {
+            "to": "ready"
+          },
+          {
+            "to": "cancelled"
+          }
+        ],
+        "dispatching": [
+          {
+            "to": "adopted",
+            "requires_evidence": "coven_adoption"
+          },
+          {
+            "to": "adoption_unknown"
+          },
+          {
+            "to": "proven_not_adopted",
+            "requires_evidence": "coven_non_adoption_proof"
+          }
+        ],
+        "adoption_unknown": [
+          {
+            "to": "adopted",
+            "requires_evidence": "coven_adoption"
+          },
+          {
+            "to": "proven_not_adopted",
+            "requires_evidence": "coven_non_adoption_proof"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "proven_not_adopted": [
+          {
+            "to": "admitted",
+            "requires_evidence": "fresh_admission"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "cancelled"
+          }
+        ],
+        "adopted": [
+          {
+            "to": "running"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "running": [
+          {
+            "to": "waiting_approval"
+          },
+          {
+            "to": "candidate"
+          },
+          {
+            "to": "escalation_required"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "failed",
+            "requires_evidence": "coven_terminal_state"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "waiting_approval": [
+          {
+            "to": "running",
+            "requires_evidence": "approval_response"
+          },
+          {
+            "to": "cancelling"
+          },
+          {
+            "to": "failed"
+          }
+        ],
+        "candidate": [
+          {
+            "to": "awaiting_verification"
+          },
+          {
+            "to": "cancelling"
+          }
+        ],
+        "awaiting_verification": [
+          {
+            "to": "verified",
+            "requires_evidence": "verdict"
+          },
+          {
+            "to": "escalation_required"
+          },
+          {
+            "to": "failed",
+            "requires_evidence": "verdict"
+          }
+        ],
+        "escalation_required": [
+          {
+            "to": "awaiting_verification"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "cancelling"
+          }
+        ],
+        "cancelling": [
+          {
+            "to": "cancelled",
+            "requires_evidence": "cancellation_acknowledgement"
+          },
+          {
+            "to": "termination_unknown"
+          }
+        ],
+        "termination_unknown": [
+          {
+            "to": "cancelled",
+            "requires_evidence": "cancellation_acknowledgement"
+          },
+          {
+            "to": "recovery_required"
+          }
+        ],
+        "recovery_required": [
+          {
+            "to": "admitted",
+            "requires_evidence": "fresh_admission"
+          },
+          {
+            "to": "failed"
+          },
+          {
+            "to": "cancelled",
+            "requires_evidence": "cancellation_acknowledgement"
+          }
+        ],
+        "rejected": [],
+        "skipped": [],
+        "failed": [],
+        "verified": [],
+        "cancelled": []
+      }
+    }
+  }
+}
