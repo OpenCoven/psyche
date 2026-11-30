@@ -573,9 +573,9 @@ def validate_record_kinds(source: str) -> None:
     if not enum:
         fail("RecordKind declaration is absent")
     variants = re.findall(r"^\s{4}([A-Z][A-Za-z0-9]+),$", enum.group(1), re.MULTILINE)
-    if len(variants) != 15 or "Attempt" not in variants or "ExecutionBinding" in variants:
-        fail(f"RecordKind must have exactly 15 variants with Attempt only: {variants}")
-    all_block = re.search(r"pub const ALL: \[RecordKind; 15\] = \[(.*?)\];", source, re.DOTALL)
+    if len(variants) != 17 or "Attempt" not in variants or "ExecutionBinding" in variants:
+        fail(f"RecordKind must have exactly 17 variants with Attempt only: {variants}")
+    all_block = re.search(r"pub const ALL: \[RecordKind; 17\] = \[(.*?)\];", source, re.DOTALL)
     prefixes = re.search(r"pub const fn prefix\(self\).*?match self \{(.*?)\n\s*\}", source, re.DOTALL)
     if not all_block or re.findall(r"RecordKind::([A-Za-z0-9]+)", all_block.group(1)) != variants:
         fail("RecordKind::ALL is not exhaustive and declaration-ordered")
@@ -689,7 +689,7 @@ def validate_sources(root: pathlib.Path, overrides: Mapping[str, str]) -> None:
     core = read_text(root, core_path, overrides)
     validate_record_kinds(core)
     require_terms(core_path, core, (
-        "const ALL: [SchemaKind; 16]", "CanonicalDocument::ExecutionBinding",
+        "const ALL: [SchemaKind; 18]", "CanonicalDocument::ExecutionBinding",
         "SchemaKind::Error => None", "UnknownSchema", "UnsupportedMajor", "UnknownEnumValue",
     ))
     error_path = "crates/psyche-core/src/contracts/error.rs"
@@ -747,6 +747,7 @@ def validate_docs(root: pathlib.Path, overrides: Mapping[str, str]) -> None:
         "psyche.graph_node.v1", "psyche.delegation.v1", "psyche.budget.v1", "psyche.approval.v1",
         "psyche.execution_binding.v1", "psyche.evidence.v1", "psyche.verdict.v1", "psyche.recovery.v1",
         "psyche.addon.v1", "psyche.surface_effect.v1", "psyche.delivery.v1", "psyche.error.v1",
+        "psyche.approval_response.v1", "psyche.approval_consumption.v1",
         "unknown kind", "unknown major", "unknown enum", "Transition", "del_", "dlg_", "QuarantineId",
         "qua_", "CancellationState", "CancellationAcknowledgementEvidence", "killed", "orphaned",
         "ResultBundle", "digest", "media_type", "size_bytes", "expires_at", "Attempt", "att_",

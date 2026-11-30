@@ -67,6 +67,8 @@ macro_rules! parity_tests {
 
 mod addon;
 mod approval;
+mod approval_consumption;
+mod approval_response;
 mod budget;
 mod delegation;
 mod delivery;

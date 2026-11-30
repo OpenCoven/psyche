@@ -810,19 +810,19 @@ def main():
                 ),
                 (
                     CODEMAP,
-                    "Fifteen `RecordKind` variants",
-                    "Sixteen `RecordKind` variants",
+                    "Seventeen `RecordKind` variants",
+                    "Eighteen `RecordKind` variants",
                     CODEMAP
-                    + " record kinds: says Sixteen RecordKind variants, RecordKind has 15",
+                    + " record kinds: says Eighteen RecordKind variants, RecordKind has 17",
                     True,
                 ),
                 (
                     CODEMAP,
-                    "variants, sixteen schema strings.",
-                    "variants, seventeen schema strings.",
+                    "variants, eighteen schema strings.",
+                    "variants, nineteen schema strings.",
                     CODEMAP
-                    + " record kinds: says seventeen schema strings,"
-                    + " SchemaKind::name has 16",
+                    + " record kinds: says nineteen schema strings,"
+                    + " SchemaKind::name has 18",
                     True,
                 ),
                 (
@@ -830,15 +830,15 @@ def main():
                     "decodes to `ErrorEnvelope` and is never stored.",
                     "decodes to `Intent` and is never stored.",
                     CODEMAP
-                    + " record kinds: says the sixteenth, psyche.error.v1, decodes to"
-                    + " Intent and is never stored; the registry says the sixteenth,"
+                    + " record kinds: says the eighteenth, psyche.error.v1, decodes to"
+                    + " Intent and is never stored; the registry says the eighteenth,"
                     + " psyche.error.v1, decodes to ErrorEnvelope",
                     True,
                 ),
                 (
                     CODEMAP,
-                    "Fifteen `RecordKind` variants, sixteen",
-                    "Fifteen RecordKind variants, sixteen",
+                    "Seventeen `RecordKind` variants, eighteen",
+                    "Seventeen RecordKind variants, eighteen",
                     CODEMAP + " record kinds: count sentence not found",
                     True,
                 ),
