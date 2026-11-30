@@ -1,0 +1,60 @@
+{
+  "repair_source": "663a8e943e3fb7da5ee51350bea1ddebe50be0f6",
+  "host": "macOS arm64",
+  "installed_reader_sha256": "07a965b42ef714b3028208ecffcdc2835b3f939cbd5e4048bd6f16460e3f3835",
+  "tests": {
+    "wal": {
+      "lf": {
+        "before_file_sha256": "64d144ce8d5dfecebbe8ad6167ee29b95db402b4adad48010d586c6e7f3d09b0",
+        "wal_sha256": "1748a9afd81ecd9c1f956f13e563dc13765e6987152d642d69a3877ca1e626d9",
+        "wal_size": 12392,
+        "raw_copy_observations": 1,
+        "restored_observations": 2,
+        "decision": "verifier_unavailable",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "quarantine_count": 0,
+        "redispatch": false,
+        "verified_after_two_restarts": true
+      },
+      "crlf": {
+        "before_file_sha256": "d066def67d43b486a83e658ec2a2253ae14fd3c2e5a1d755099d66f060ce444a",
+        "wal_sha256": "174fe771165fc2023cb98d4d963733aaf23d4a87486ebf9328df32e0304b427a",
+        "wal_size": 12392,
+        "raw_copy_observations": 1,
+        "restored_observations": 2,
+        "decision": "verifier_unavailable",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "quarantine_count": 0,
+        "redispatch": false,
+        "verified_after_two_restarts": true
+      }
+    },
+    "restore_refusals": {
+      "invalid": {
+        "exit": 1,
+        "destination_created": false,
+        "original_sha256": "11626154acb504b3d0f0358f9e67e428cd1abcd10671466137e2f78ba761576c"
+      },
+      "empty": {
+        "exit": 1,
+        "destination_created": false,
+        "original_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "wrong_reader": {
+        "exit": 1,
+        "destination_created": false,
+        "original_sha256": "d066def67d43b486a83e658ec2a2253ae14fd3c2e5a1d755099d66f060ce444a"
+      },
+      "unknown_id": {
+        "exit": 1,
+        "destination_created": false,
+        "original_sha256": "64d144ce8d5dfecebbe8ad6167ee29b95db402b4adad48010d586c6e7f3d09b0"
+      },
+      "existing_target": {
+        "exit": 1,
+        "destination_created": false,
+        "original_sha256": "64d144ce8d5dfecebbe8ad6167ee29b95db402b4adad48010d586c6e7f3d09b0"
+      }
+    }
+  }
+}

@@ -1,0 +1,91 @@
+name: Native receipt store compatibility
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-receipt-readers.yml'
+      - 'conformance/receipt-store-compatibility/**'
+      - 'crates/**'
+      - 'packages/psyche-npm/**'
+      - 'docs/G2-SCOPE-EVIDENCE.md'
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  replay:
+    name: Receipt store compatibility (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: win32-x64
+          - os: ubuntu-24.04
+            platform: linux-x64
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      REPAIR: ${{ github.event.pull_request.head.sha }}
+      TARGET: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: repair
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.0'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify delivered squash, main push and package archives
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=repair/conformance/receipt-store-compatibility
+          args=()
+          if [[ "$TARGET" == win32-x64 ]]; then args+=(--historical); fi
+          python "$dir/download_packages.py" --pins "$dir/delivery-pins.json" --out archives "${args[@]}"
+          python -c 'import json;print("landed="+json.load(open("archives/provenance.json"))["pins"]["landed"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ steps.pins.outputs.landed }}
+          fetch-depth: 0
+          path: delivered
+          persist-credentials: false
+      - name: Make verified pull head available for Git tree comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git --hostname github.com
+          git -C delivered fetch --no-tags origin refs/pull/31/head
+          git -C repair fetch --no-tags origin 911b33e93cd3fb6a3d936abf6ebf79272f07409a
+      - name: Replay offline installations, writers and recovery
+        run: |
+          set -euo pipefail
+          dir=repair/conformance/receipt-store-compatibility
+          args=()
+          if [[ "$TARGET" == win32-x64 ]]; then args+=(--historical archives/historical.zip); fi
+          python -B "$dir/native_matrix.py" --platform "$TARGET" --pins "$dir/delivery-pins.json" --repair repair --repair-sha "$REPAIR" --delivered delivered --archive archives/delivered.zip --out qualification "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receipt-store-${{ github.event.pull_request.head.sha }}-${{ matrix.platform }}
+          path: |
+            archives/provenance.json
+            qualification/*.json
+            qualification/repair-install/*
+          if-no-files-found: error
