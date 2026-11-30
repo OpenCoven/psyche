@@ -5,6 +5,7 @@ All transfer, release, merge and recovery operations take its advisory lock.
 """
 
 import argparse
+from collections import Counter
 import contextlib
 import json
 import os
@@ -26,10 +27,35 @@ class Refusal(RuntimeError):
     pass
 
 
+class MergeRejected(Refusal):
+    """GitHub explicitly refused this synchronous, exact-head PUT."""
+
+
 def api(path, *args):
-    result = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}", *args],
-                            check=True, text=True, capture_output=True)
-    return json.loads(result.stdout)
+    argv = ["gh", "api", "--hostname", "github.com"]
+    merging = path.endswith("/merge") and "--method" in args and "PUT" in args
+    if merging:
+        argv.append("--include")
+    result = subprocess.run([*argv, f"repos/{REPO}/{path}", *args],
+                            text=True, capture_output=True, timeout=60)
+    if not merging:
+        result.check_returncode()
+        return json.loads(result.stdout)
+    # Only classify terminal HTTP responses from this synchronous request. A
+    # transport error, proxy response or malformed payload leaves the intent pending.
+    headers, _, body = result.stdout.partition("\n\n")
+    status = re.fullmatch(r"HTTP/[0-9.]+ (\d{3})(?: .*?)?", headers.split("\n")[0])
+    if status and any(line.lower().startswith("x-github-request-id:") for line in headers.splitlines()):
+        code = int(status[1])
+        payload = json.loads(body)
+        if code in (405, 409) and isinstance(payload, dict) and isinstance(payload.get("message"), str):
+            raise MergeRejected(f"GitHub refused the exact-head merge (HTTP {code})")
+        if code == 200 and result.returncode == 0 and isinstance(payload, dict):
+            if payload.get("merged") is False:
+                raise MergeRejected("GitHub returned merged=false (HTTP 200)")
+            if payload.get("merged") is True:
+                return payload
+    raise Refusal("unconfirmed merge response; reconcile the pending operation")
 
 
 def verify_policy(app_id):
@@ -80,9 +106,18 @@ def verify_push(delivered, request):
         runs = listing["workflow_runs"]
         if not runs or runs[0]["head_sha"] != delivered or runs[0]["conclusion"] != "success":
             raise Refusal("exact main push qualification is pending or failed")
+        jobs = request(f"actions/runs/{runs[0]['id']}/attempts/{runs[0]['run_attempt']}/jobs?per_page=100")
+        contributors = {c for c in REQUIRED if c.startswith("Contributor commands")}
+        expected = contributors if workflow == "contributor.yml" else REQUIRED - contributors - {"Delivery readiness"}
+        rows = jobs["jobs"]
+        if jobs["total_count"] != len(rows):
+            raise Refusal("incomplete main push job inventory")
+        counts = Counter(j["name"] for j in rows)
+        passing = {j["name"] for j in rows if j["conclusion"] == "success" and counts[j["name"]] == 1}
+        if not expected.issubset(passing):
+            raise Refusal("expected main push jobs are absent, ambiguous or unsuccessful")
         if workflow == "ci.yml":
-            jobs = request(f"actions/runs/{runs[0]['id']}/attempts/{runs[0]['run_attempt']}/jobs?per_page=100")
-            qualified = {j["name"] for j in jobs["jobs"] if j["conclusion"] == "success"
+            qualified = {j["name"] for j in rows if j["name"] in passing
                          and any(s["name"] == "G2 evidence relationships" and s["conclusion"] == "success"
                                  for s in j["steps"])}
             if not {c for c in REQUIRED if c.startswith("Rust checks")}.issubset(qualified):
@@ -128,7 +163,14 @@ def operate(db, action, holder, reconcile, *, read_proposal=proposal, request=ap
     base, tree = read_proposal(number, head)
     with db:
         db.execute("UPDATE lane SET base=?,tree=? WHERE id=1", (base, tree))
-    result = request(f"pulls/{number}/merge", "--method", "PUT", "-f", "merge_method=squash", "-f", f"sha={head}")
+    try:
+        result = request(f"pulls/{number}/merge", "--method", "PUT", "-f", "merge_method=squash", "-f", f"sha={head}")
+    except MergeRejected as exc:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS merge_refusals(number INTEGER, head TEXT, base TEXT, tree TEXT, reason TEXT)")
+            db.execute("INSERT INTO merge_refusals VALUES(?,?,?,?,?)", (number, head, base, tree, str(exc)))
+            db.execute("UPDATE lane SET base=NULL,tree=NULL WHERE id=1")
+        raise
     if result.get("merged") is not True:
         raise Refusal("merge outcome requires reconciliation")
     return operate(db, "recover", None, reconcile, request=request)

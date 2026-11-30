@@ -1,4 +1,7 @@
 """Exercise persisted controller transitions with an in-memory GitHub substitute."""
+from contextlib import closing
+import json
+import subprocess
 import sqlite3
 import tempfile
 import unittest
@@ -19,7 +22,7 @@ class ControllerTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "lane"
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE lane(id INTEGER PRIMARY KEY, number, head, base, tree)")
             db.execute("INSERT INTO lane(id) VALUES(1)")
         self.grant = None
@@ -80,6 +83,27 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(self.grant)
         self.assertEqual(self.writes, 1)
 
+    def test_definitive_refusal_is_recorded_and_allows_transfer_after_restart(self):
+        self.run_action("transfer", A)
+        with patch.object(self, "request", side_effect=c.MergeRejected("HTTP 409")), self.assertRaises(c.MergeRejected):
+            self.run_action("merge", A)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM merge_refusals").fetchall(), [(*A, BASE, TREE, "HTTP 409")])
+        self.run_action("transfer", B)
+        self.assertEqual(self.grant, B)
+
+    def test_merge_response_classification(self):
+        cases = [(405, 1, {"message": "refused"}, c.MergeRejected),
+                 (409, 1, {"message": "changed"}, c.MergeRejected),
+                 (200, 0, {"merged": False}, c.MergeRejected),
+                 (502, 1, {"message": "gateway failure"}, c.Refusal),
+                 (202, 0, {"merged": False}, c.Refusal)]
+        for code, rc, body, expected in cases:
+            output = f"HTTP/2.0 {code} result\nX-GitHub-Request-Id: demo\n\n{json.dumps(body)}"
+            with self.subTest(code=code), patch.object(c.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, output)), self.assertRaises(expected) as cm:
+                c.api("pulls/1/merge", "--method", "PUT")
+            self.assertIs(type(cm.exception), expected)
+
     def test_wrong_tree_keeps_merge_pending(self):
         self.run_action("transfer", B)
         with self.assertRaises(TimeoutError):
@@ -94,6 +118,50 @@ class ControllerTests(unittest.TestCase):
         with patch.object(self, "publish", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             self.run_action("merge", A)
         self.assertEqual(self.writes, 0)
+
+
+class PushTests(unittest.TestCase):
+    def setUp(self):
+        def job(name):
+            return {"name": name, "conclusion": "success", "steps": [
+                {"name": "G2 evidence relationships", "conclusion": "success"}]}
+        self.jobs = {"contributor.yml": [], "ci.yml": []}
+        for name in sorted(c.REQUIRED - {"Delivery readiness"}):
+            key = "contributor.yml" if name.startswith("Contributor commands") else "ci.yml"
+            self.jobs[key].append(job(name))
+
+    def request(self, path):
+        if path == "branches/main":
+            return {"commit": {"sha": DELIVERED}}
+        if path.startswith("actions/workflows/"):
+            workflow = path.split("/")[2]
+            return {"workflow_runs": [{"id": workflow, "run_attempt": 2, "head_sha": DELIVERED, "conclusion": "success"}]}
+        if path.startswith("actions/runs/"):
+            rows = self.jobs[path.split("/")[2]]
+            self.assertIn("/attempts/2/jobs?", path)
+            return {"total_count": len(rows), "jobs": rows}
+        if path.startswith("commits/"):
+            return [{"context": "Delivery readiness", "creator": {"login": "github-actions[bot]"}, "state": "success"}]
+        self.fail(path)
+
+    def test_expected_jobs_with_three_g2_steps(self):
+        c.verify_push(DELIVERED, self.request)
+
+    def test_green_aggregate_cannot_hide_missing_skipped_duplicate_or_unproved_jobs(self):
+        for workflow, change in (("contributor.yml", "missing"), ("ci.yml", "duplicate"),
+                                 ("contributor.yml", "skipped"), ("ci.yml", "g2")):
+            with self.subTest(change=change):
+                rows = [dict(row) for row in self.jobs[workflow]]
+                if change == "missing":
+                    rows.pop()
+                elif change == "duplicate":
+                    rows.append(rows[0])
+                elif change == "skipped":
+                    rows[0]["conclusion"] = "skipped"
+                else:
+                    next(row for row in rows if row["name"].startswith("Rust checks"))["steps"] = []
+                with patch.dict(self.jobs, {workflow: rows}), self.assertRaises(c.Refusal):
+                    c.verify_push(DELIVERED, self.request)
 
 
 class PolicyTests(unittest.TestCase):
