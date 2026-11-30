@@ -80,10 +80,18 @@ def native(key, repair):
         require(os.name == "nt", "Windows host required")
         process_machine = ctypes.c_ushort()
         native_machine = ctypes.c_ushort()
-        kernel = ctypes.windll.kernel32
-        require(kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process_machine),
-                                      ctypes.byref(native_machine)) and native_machine.value == 0x8664
-                and process_machine.value == 0, "Windows host and Python must both be native x64")
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.argtypes = []
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        machine_ptr = ctypes.POINTER(ctypes.c_ushort)
+        kernel.IsWow64Process2.argtypes = [ctypes.c_void_p, machine_ptr, machine_ptr]
+        kernel.IsWow64Process2.restype = ctypes.c_int
+        if not kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process_machine),
+                                      ctypes.byref(native_machine)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        print(f"Windows machine types: process={process_machine.value:#06x} native={native_machine.value:#06x}", flush=True)
+        require(native_machine.value == 0x8664 and process_machine.value == 0,
+                "Windows host and Python must both be native x64")
     else:
         require(sys.platform == "linux", "Linux host required")
     require(execute(["node", "-p", "process.platform+'-'+process.arch"], repair).stdout.strip() == key,
