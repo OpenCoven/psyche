@@ -1,0 +1,415 @@
+//! Experimental row 5 projection (#11 owner decision of 30 November 2026):
+//! task is `psyche.graph.v1` and lane is `psyche.graph_node.v1`, with no new
+//! kind or prefix. `profiles/task-lane-projection/projection.v1.json` fixes
+//! the mapping, the rule for Build's native IDs and an experimental graph and
+//! node transition table. This test ties the file to the decoder's
+//! vocabulary and checks the table's safety invariants. Negative controls
+//! show that each invariant refuses a plausible wrong edit.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use psyche_core::contracts::{RecordKind, SchemaVersion, decode_document};
+use psyche_core::id::RecordId;
+use serde_json::{Value, json};
+
+const PROFILE: &str = "psyche.experimental.task-lane-projection.v1";
+
+/// The closed evidence vocabulary an edge may require. Adding a name is a
+/// reviewed change to this list and to the profile README.
+const EVIDENCE: [&str; 10] = [
+    "approval_response",
+    "cancellation_acknowledgement",
+    "coven_adoption",
+    "coven_non_adoption_proof",
+    "coven_terminal_state",
+    "evidence",
+    "fresh_admission",
+    "reconciliation",
+    "verdict",
+    "verified_nodes",
+];
+
+fn repo() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn profile() -> Value {
+    let bytes =
+        std::fs::read(repo().join("profiles/task-lane-projection/projection.v1.json")).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// The decoder's state vocabulary for a kind, read from its schema, which
+/// the record-schema parity suite already ties to the decoder.
+fn schema_states(kind: &str) -> BTreeSet<String> {
+    let bytes =
+        std::fs::read(repo().join(format!("schemas/psyche.{kind}.v1.schema.json"))).unwrap();
+    let schema: Value = serde_json::from_slice(&bytes).unwrap();
+    schema["properties"]["state"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn keys(value: &Value) -> BTreeSet<&str> {
+    value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+fn exact_keys(value: &Value, expected: &[&str], at: &str) -> Result<(), String> {
+    let found = value
+        .as_object()
+        .ok_or_else(|| format!("{at} is not an object"))?
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let wanted = expected.iter().copied().collect::<BTreeSet<_>>();
+    if found == wanted {
+        Ok(())
+    } else {
+        Err(format!("{at} members {found:?}, expected {wanted:?}"))
+    }
+}
+
+type Edges = BTreeMap<String, Vec<(String, Option<String>)>>;
+
+fn edges(table: &Value) -> Result<Edges, String> {
+    let mut out = Edges::new();
+    for (from, list) in table["edges"].as_object().ok_or("edges is not an object")? {
+        let mut targets = Vec::new();
+        for edge in list
+            .as_array()
+            .ok_or(format!("{from} edges are not a list"))?
+        {
+            let object = edge
+                .as_object()
+                .ok_or(format!("{from} edge is not an object"))?;
+            if !object.keys().all(|k| k == "to" || k == "requires_evidence") {
+                return Err(format!("{from} edge has an unknown member"));
+            }
+            let to = object["to"]
+                .as_str()
+                .ok_or(format!("{from} edge has no target"))?;
+            let evidence = match object.get("requires_evidence") {
+                None => None,
+                Some(Value::String(name)) => Some(name.clone()),
+                Some(_) => return Err(format!("{from} -> {to} evidence is not a string")),
+            };
+            targets.push((to.to_owned(), evidence));
+        }
+        out.insert(from.clone(), targets);
+    }
+    Ok(out)
+}
+
+fn reachable(edges: &Edges, from: &str, avoiding: &[&str]) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut queue: VecDeque<String> = edges[from].iter().map(|(t, _)| t.clone()).collect();
+    while let Some(state) = queue.pop_front() {
+        if avoiding.contains(&state.as_str()) || !seen.insert(state.clone()) {
+            continue;
+        }
+        queue.extend(edges[&state].iter().map(|(t, _)| t.clone()));
+    }
+    seen
+}
+
+/// Every invariant one table must meet. `success` states may only be
+/// entered with named evidence, and `unknown` states may only be left with
+/// named evidence or for `recovery_required`.
+fn check_table(
+    name: &str,
+    table: &Value,
+    states: &BTreeSet<String>,
+    success: &[&str],
+) -> Result<(), String> {
+    let members: &[&str] = if name == "graph_node" {
+        &["initial", "terminal", "unknown", "edges"]
+    } else {
+        &["initial", "terminal", "edges"]
+    };
+    exact_keys(table, members, name)?;
+    let edges = edges(table)?;
+    let listed: BTreeSet<String> = edges.keys().cloned().collect();
+    if &listed != states {
+        return Err(format!(
+            "{name} states {listed:?} differ from the decoder's {states:?}"
+        ));
+    }
+    let terminal: BTreeSet<String> = table["terminal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    let unknown: BTreeSet<String> = table
+        .get("unknown")
+        .map(|v| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let initial = table["initial"].as_str().unwrap();
+    for (from, targets) in &edges {
+        let mut seen = BTreeSet::new();
+        for (to, evidence) in targets {
+            if !states.contains(to) {
+                return Err(format!("{name} {from} -> {to}: unknown state"));
+            }
+            if to == from {
+                return Err(format!("{name} {from} -> {to}: self transition"));
+            }
+            if !seen.insert(to) {
+                return Err(format!("{name} {from} -> {to}: duplicate edge"));
+            }
+            if let Some(evidence) = evidence
+                && !EVIDENCE.contains(&evidence.as_str())
+            {
+                return Err(format!(
+                    "{name} {from} -> {to}: unknown evidence {evidence}"
+                ));
+            }
+            if success.contains(&to.as_str()) && evidence.is_none() {
+                return Err(format!("{name} {from} -> {to}: success without evidence"));
+            }
+            if unknown.contains(from) && to != "recovery_required" && evidence.is_none() {
+                return Err(format!(
+                    "{name} {from} -> {to}: unknown resolved without evidence"
+                ));
+            }
+        }
+        if terminal.contains(from) != targets.is_empty() {
+            return Err(format!("{name} {from}: terminal iff no outgoing edge"));
+        }
+    }
+    for state in &unknown {
+        if terminal.contains(state) {
+            return Err(format!("{name} {state}: an unknown state is terminal"));
+        }
+    }
+    let from_initial = reachable(&edges, initial, &[]);
+    for state in states {
+        if state != initial && !from_initial.contains(state) {
+            return Err(format!("{name} {state}: unreachable from {initial}"));
+        }
+        if !terminal.contains(state) && reachable(&edges, state, &[]).is_disjoint(&terminal) {
+            return Err(format!("{name} {state}: cannot reach a terminal state"));
+        }
+    }
+    if name == "graph_node" {
+        // No redispatch without fresh admission: once dispatching, the only
+        // way back to dispatching runs through `admitted`, and every edge
+        // into `admitted` other than the first admission requires it.
+        if reachable(&edges, "dispatching", &["admitted"]).contains("dispatching") {
+            return Err("graph_node: dispatching recurs without fresh admission".into());
+        }
+        for (from, targets) in &edges {
+            for (to, evidence) in targets {
+                if to == "admitted"
+                    && from != initial
+                    && evidence.as_deref() != Some("fresh_admission")
+                {
+                    return Err(format!(
+                        "graph_node {from} -> admitted without fresh admission"
+                    ));
+                }
+                if to == "dispatching" && from != "reserved" {
+                    return Err(format!(
+                        "graph_node {from} -> dispatching bypasses reservation"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check(doc: &Value) -> Result<(), String> {
+    exact_keys(
+        doc,
+        &[
+            "profile",
+            "status",
+            "owning_issue",
+            "decision",
+            "projections",
+            "native_ids",
+            "transitions",
+        ],
+        "profile",
+    )?;
+    if doc["profile"] != json!(PROFILE) || doc["status"] != json!("experimental") {
+        return Err("profile name or status changed".into());
+    }
+    let projections = &doc["projections"];
+    exact_keys(projections, &["task", "lane"], "projections")?;
+    for (role, kind, record, extra) in [
+        ("task", "graph", RecordKind::Graph, None),
+        (
+            "lane",
+            "graph_node",
+            RecordKind::GraphNode,
+            Some("task_member"),
+        ),
+    ] {
+        let entry = &projections[role];
+        let mut members = vec!["schema", "record_kind", "prefix", "state_member"];
+        members.extend(extra);
+        exact_keys(entry, &members, role)?;
+        let schema = format!("psyche.{kind}.v1");
+        if entry["schema"] != json!(schema)
+            || entry["record_kind"] != json!(kind)
+            || entry["prefix"] != json!(record.prefix())
+            || entry["state_member"] != json!("state")
+            || SchemaVersion::parse(&schema).is_err()
+        {
+            return Err(format!("{role} does not project onto {schema}"));
+        }
+    }
+    if projections["lane"]["task_member"] != json!("graph_id") {
+        return Err("lane does not name its task through graph_id".into());
+    }
+    let native = &doc["native_ids"];
+    exact_keys(
+        native,
+        &[
+            "max_bytes",
+            "must_not_parse_as_psyche_id",
+            "replaces_psyche_id",
+            "owner",
+        ],
+        "native_ids",
+    )?;
+    if native["max_bytes"] != json!(255)
+        || native["must_not_parse_as_psyche_id"] != json!(true)
+        || native["replaces_psyche_id"] != json!(false)
+    {
+        return Err("native IDs may replace or impersonate Psyche IDs".into());
+    }
+    let transitions = &doc["transitions"];
+    exact_keys(transitions, &["graph", "graph_node"], "transitions")?;
+    check_table(
+        "graph",
+        &transitions["graph"],
+        &schema_states("graph"),
+        &["completed"],
+    )?;
+    check_table(
+        "graph_node",
+        &transitions["graph_node"],
+        &schema_states("graph_node"),
+        &["verified", "adopted"],
+    )
+}
+
+#[test]
+fn the_profile_meets_every_invariant() {
+    assert_eq!(check(&profile()), Ok(()));
+}
+
+#[test]
+fn every_listed_state_decodes_in_its_projected_kind() {
+    let doc = profile();
+    for (kind, vector) in [
+        ("graph", "psyche.graph.v1.json"),
+        ("graph_node", "psyche.graph_node.v1.json"),
+    ] {
+        let bytes = std::fs::read(
+            repo()
+                .join("crates/psyche-core/tests/fixtures/vectors")
+                .join(vector),
+        )
+        .unwrap();
+        let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+        for state in keys(&doc["transitions"][kind]["edges"]) {
+            value["state"] = json!(state);
+            let mutated = serde_json::to_vec(&value).unwrap();
+            assert!(decode_document(&mutated).is_ok(), "{kind} state {state}");
+        }
+    }
+}
+
+#[test]
+fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
+    for native in ["build-task:42", "lane/7", "task_01J00000000000000000000001"] {
+        assert!(RecordId::parse_any(native).is_err(), "{native}");
+    }
+    // A string that does parse as a Psyche ID cannot be a native ID.
+    assert!(RecordId::parse_any("grf_01J00000000000000000000001").is_ok());
+}
+
+/// Each edit below is plausible and each must be refused with the named
+/// invariant, so the checker cannot silently pass a weakened table.
+#[test]
+fn weakened_tables_are_refused() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 12] = [
+        ("dispatching recurs without fresh admission", |d| {
+            d["transitions"]["graph_node"]["edges"]["adoption_unknown"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to": "dispatching", "requires_evidence": "reconciliation"}));
+        }),
+        ("-> admitted without fresh admission", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][0] =
+                json!({"to": "admitted"});
+        }),
+        ("bypasses reservation", |d| {
+            d["transitions"]["graph_node"]["edges"]["ready"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to": "dispatching"}));
+        }),
+        ("success without evidence", |d| {
+            d["transitions"]["graph_node"]["edges"]["awaiting_verification"][0] =
+                json!({"to": "verified"});
+        }),
+        ("unknown resolved without evidence", |d| {
+            d["transitions"]["graph_node"]["edges"]["termination_unknown"][0] =
+                json!({"to": "cancelled"});
+        }),
+        ("success without evidence", |d| {
+            d["transitions"]["graph_node"]["edges"]["adoption_unknown"][0] =
+                json!({"to": "adopted"});
+        }),
+        ("terminal iff no outgoing edge", |d| {
+            d["transitions"]["graph"]["edges"]["completed"] = json!([{"to": "running"}]);
+        }),
+        ("differ from the decoder", |d| {
+            d["transitions"]["graph"]["edges"]["paused"] = json!([]);
+        }),
+        ("unknown evidence", |d| {
+            d["transitions"]["graph"]["edges"]["cancelling"][0] =
+                json!({"to": "cancelled", "requires_evidence": "operator_says_so"});
+        }),
+        ("cannot reach a terminal state", |d| {
+            // Two waiting states that only lead to each other.
+            d["transitions"]["graph"]["edges"]["waiting_approval"] =
+                json!([{"to": "waiting_evidence"}]);
+            d["transitions"]["graph"]["edges"]["waiting_evidence"] =
+                json!([{"to": "waiting_approval"}]);
+        }),
+        ("may replace or impersonate", |d| {
+            d["native_ids"]["replaces_psyche_id"] = json!(true);
+        }),
+        ("does not project onto", |d| {
+            d["projections"]["lane"]["prefix"] = json!("lan_");
+        }),
+    ];
+    for (expected, edit) in cases {
+        let mut doc = profile();
+        edit(&mut doc);
+        let error = check(&doc).expect_err(expected);
+        assert!(error.contains(expected), "{expected}: got {error}");
+    }
+}
