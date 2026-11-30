@@ -12,8 +12,10 @@ Property runs set `PROPTEST_CASES` and `PROPTEST_RNG_SEED`; CI fixes them to
 store state after each operation. Crash tests inject named before/after-commit
 points, kill a writer, reopen the database, and observe only committed state.
 The C-S6 matrix covers immutable correlation, durable return, durable fence,
-fault injection, restart, and a no-redispatch decision unless a fence makes a
-new dispatch eligible.
+fault injection, restart, and a no-redispatch decision. A fence resolves the
+ambiguity of its own attempt only. A new dispatch also needs a fresh admission
+that names a new request and attempt for the same work
+([#12 ADR 3](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)).
 
 The full-request digest suite constructs digests only through
 `AdoptionRequest::new`, forces both owners to recompute them, and retains a
@@ -41,7 +43,9 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
   negative: unknown or adopted dispositions never masquerade as proof.
 - C-S6 positive: immutable correlation yields durable return or durable fence;
   negative: faults, restart, unresolved state, and no-redispatch without fence
-  remain blocked.
+  remain blocked. A fence, its replay and its restart only resolve the old
+  attempt. They never admit a new one, and neither does a stale or mismatched
+  correlation.
 - C-S7 positive: cursor pages are ordered and restart-stable; negative: gaps,
   duplicates, drift, and before/after-page faults are rejected.
 - C-S8 positive: typed terminal authority persists before use; negative: raw
@@ -56,3 +60,52 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
   cannot claim success.
 - C-S12 positive: known denials preserve the canonical structured error;
   negative: unknown enums/kinds/majors quarantine rather than dispatch.
+
+## Canonical document vectors
+
+The canonical vector suite, `crates/psyche-core/tests/canonical_vectors.rs`,
+pins one document for each of the sixteen registered schema kinds under
+`crates/psyche-core/tests/fixtures/vectors/`: the fifteen durable record kinds
+and the error envelope. Each `psyche.<kind>.v1.json` file is byte-for-byte the
+RFC 8785 output of `canonical_bytes` for a typed synthetic document, with no
+trailing newline, and its SHA-256 is a literal in the test. The suite fails
+when a file, a typed construction, the encoder, or a literal drifts, when a
+kind has no file, and when the directory holds a file no kind claims. Beyond
+the drift checks it has three acceptance controls and four denials. The
+acceptance controls show that a non-canonical spelling (for surface_event's
+free-form content, also respelled numbers) and a trailing newline decode and re-encode to the pinned bytes and
+digest, and that a one-byte value change still decodes but no longer carries
+the pinned digest. The denials cover an unknown field, an unknown major, an
+unknown schema name, and a duplicate key. The vectors are experimental inputs
+to #11, not a published artifact or store-acceptable records, and the suite is
+not a G2 matrix row. The directory README gives the one regeneration command;
+a default test run never writes a file, and a regenerating run that creates
+or changes a file always fails.
+
+## Intent schema parity
+
+`crates/psyche-core/tests/intent_schema.rs` compares the experimental `schemas/psyche.intent.v1.schema.json` with `decode_document` on one corpus derived from the pinned intent vector. Each case pins the decoder's exact error and the schema's verdict. Positive: the vector keeps its bytes and digest, and every accepted case and its canonical re-encoding pass both. Negative: unknown members, missing members, unsupported majors, wrong ID prefixes, malformed ULIDs, digests and timestamps, bound violations and malformed input fail both. An exhaustive single-character sweep over the IDs, the digest and `created_at` requires that the schema never rejects a value the decoder accepts. Parser-only rules fail only the decoder and must be listed in `docs/protocol/INTENT-SCHEMA.md`. The test is offline: the validator refuses every URL load. It is not a G2 matrix row.
+
+`crates/psyche-core/tests/record_schemas/` applies the same checks, through the shared harness `crates/psyche-core/tests/schema_parity/mod.rs`, to each other #50 kind that has a schema, one module per kind. Each kind also pins its cross-member rules, nested closed objects and enum vocabularies. Parser-only rules must be listed in `docs/protocol/RECORD-SCHEMAS.md`. Run it with `cargo test --locked -p psyche-core --test record_schemas`.
+
+A consumer can verify an offline copy with the generated `SHA256SUMS` index and a standard SHA-256 tool. The suite checks every entry against the exact fixture bytes. [Offline verification](../crates/psyche-core/tests/fixtures/vectors/README.md#verify-an-offline-copy)
+
+## First Build profile prerelease kit
+
+`crates/psyche-test-support/tests/first_build_profile.rs` checks each of the
+80 generated cases in `profiles/first-build-profile/denials.json` against
+`decode_document`. It covers unknown and older majors and an unknown field
+for every selected kind, global shape, schema, enum and unsafe-integer
+rejections, and reordered or re-spaced spellings that must re-encode to the
+pinned vector. It then runs the `verify-profile` runner end to end on
+assembled kits. The intact kit passes. Tampered, missing, extra or linked
+members, re-pinned non-canonical vectors, older and newer profile majors,
+unknown profiles, widened manifest fields, undispositioned kinds,
+mismatched provenance, a laundered denial and an identity canonicalization
+case are each refused with their own code. The workflow
+`.github/workflows/first-build-profile.yml` builds the kit on five native
+targets and runs its consumer smoke. That smoke includes the ADR 4 binding
+dispositions and the network-isolated receipt-replay restart witness on
+Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
+
+The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)

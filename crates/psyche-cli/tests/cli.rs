@@ -12,13 +12,7 @@ use predicates::str::contains;
 // The exit codes are asserted against the constants the binaries return, not
 // against literals: a test carrying its own copy of `3` would keep passing
 // through a renumbering that broke every unit file in the field.
-use psyche_cli::{EXIT_CONFIG, EXIT_UNAVAILABLE};
-// Split out rather than folded into the line above: its only use is inside a
-// `#[cfg(unix)]` test, so on Windows the import is dead and `-D warnings` — which
-// CI sets workflow-wide — promotes that to a hard error in both the clippy and
-// the test job. Latent on Unix, which is why it survived until a cross-check.
-#[cfg(unix)]
-use psyche_cli::EXIT_CHECK_FAILED;
+use psyche_cli::{EXIT_CHECK_FAILED, EXIT_CONFIG, EXIT_UNAVAILABLE, EXIT_USAGE};
 
 /// A 30-byte stand-in for a credential parked in an extension table. Long and
 /// distinctive so a partial echo is still detectable by the window scan below.
@@ -951,4 +945,206 @@ fn doctor_output_is_not_a_config_debug_dump() {
     // `Extensions`' redacting Debug renders "<N key(s) redacted>"; seeing it
     // means something rendered the struct rather than named fields.
     assert!(!combined.contains("redacted"), "{combined}");
+}
+
+#[test]
+fn verification_handoff_reopens_projected_registration_and_effective_history() {
+    use psyche_store::Store;
+    use psyche_store::receipt_verification::{
+        VerificationDecision, VerificationEvidence, VerificationInput,
+    };
+    use serde_json::{Value, json};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = write_config(tmp.path()).unwrap();
+    let database = tmp.path().join("data").join("psyche.sqlite3");
+    let read = |args: &[&str]| -> Value {
+        let result = Command::cargo_bin("psyche")
+            .unwrap()
+            .arg("--config")
+            .arg(&config)
+            .arg("verification")
+            .args(args)
+            .assert()
+            .success();
+        let output = result.get_output();
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            for private in [
+                SECRETISH,
+                "principal:val",
+                "/workspace/project",
+                "private-receipt",
+                "private-binding",
+                "private-signature",
+            ] {
+                assert!(!text.contains(private));
+            }
+        }
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let mut input = VerificationInput {
+        request: include_bytes!("../../psyche-coven/tests/fixtures/execution-request-launch.json")
+            .to_vec(),
+        context: include_bytes!("../../../profiles/build-receipt-binding/golden/context.json")
+            .to_vec(),
+        allowed_signers: SECRETISH.as_bytes().to_vec(),
+    };
+    let mut store = Store::open(&database).unwrap();
+    let id = store.register_verification(&input).unwrap().verification_id;
+    input.context =
+        br#"{"task_id":"second-task","action_id":"second-action","outcome":"missing"}"#.to_vec();
+    let other_id = store.register_verification(&input).unwrap().verification_id;
+    drop(store);
+
+    let registered = read(&["show", &id]);
+    assert_eq!(registered["observation_count"], 0);
+    assert_eq!(registered["code"], "recovery_required");
+    assert_eq!(
+        read(&["history", &id]),
+        json!({
+            "registration": registered, "summary": registered, "observations": []
+        })
+    );
+
+    // The verifier accepts both inputs in isolation. The ledger quarantines the second
+    // decision because its receipt conflicts with the first authenticated original.
+    let mut store = Store::open(&database).unwrap();
+    let mut evidence = VerificationEvidence {
+        receipt: Some(b"private-receipt-one".to_vec()),
+        binding: Some(b"private-binding".to_vec()),
+        signature: Some(b"private-signature".to_vec()),
+    };
+    store
+        .append_verification(&id, &evidence, VerificationDecision::BindingVerified)
+        .unwrap();
+    evidence.receipt = Some(b"private-receipt-two".to_vec());
+    store
+        .append_verification(&id, &evidence, VerificationDecision::BindingVerified)
+        .unwrap();
+    drop(store);
+
+    let summary = read(&["show", &id]);
+    let history = read(&["history", &id]);
+    assert_eq!(history["registration"], registered);
+    assert_eq!(history["summary"], summary);
+    assert_eq!(summary["quarantine_count"], 1);
+    let observations = history["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(
+        observations[0],
+        json!({
+            "sequence": 1, "result": "verified", "code": "binding_verified",
+            "verifier_result": "verified", "verifier_code": "binding_verified",
+            "missing_evidence": [], "receipt_digest": summary["original_receipt_digest"],
+            "redispatch": false
+        })
+    );
+    assert_ne!(
+        observations[1]["receipt_digest"],
+        summary["original_receipt_digest"]
+    );
+    assert_eq!(observations[1]["sequence"], 2);
+    assert_eq!(observations[1]["result"], "quarantine");
+    assert_eq!(observations[1]["code"], "conflicting_evidence");
+    assert_eq!(observations[1]["verifier_result"], "verified");
+    assert_eq!(observations[1]["verifier_code"], "binding_verified");
+    assert_eq!(observations[1]["redispatch"], false);
+
+    let mut rows = [summary, read(&["show", &other_id])];
+    rows.sort_by(|a, b| {
+        a["verification_id"]
+            .as_str()
+            .cmp(&b["verification_id"].as_str())
+    });
+    let cursor = rows[0]["verification_id"].as_str().unwrap();
+    assert_eq!(
+        read(&["list"]),
+        json!({"entries": rows, "next_after": null})
+    );
+    assert_eq!(
+        read(&["list", "--limit", "1"]),
+        json!({"entries":[rows[0]], "next_after": cursor})
+    );
+    assert_eq!(
+        read(&["list", "--after", cursor, "--limit", "1"]),
+        json!({"entries":[rows[1]], "next_after": null})
+    );
+}
+
+#[test]
+fn verification_list_rejects_out_of_range_limits_before_accessing_state() {
+    for invalid in ["0", "101", "all"] {
+        Command::cargo_bin("psyche")
+            .unwrap()
+            .args(["verification", "list", "--limit", invalid])
+            .assert()
+            .code(i32::from(EXIT_USAGE))
+            .stdout("")
+            .stderr(contains("--limit"));
+    }
+}
+
+#[test]
+fn verification_handoff_before_first_submit_leaves_the_data_directory_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("absent");
+    let config = tmp.path().join("psyche.toml");
+    std::fs::write(&config, config_body(&data_dir)).unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("psyche")
+            .unwrap()
+            .arg("--config")
+            .arg(&config)
+            .arg("verification")
+            .args(args)
+            .assert()
+    };
+    let page = run(&["list"]).success();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&page.get_output().stdout).unwrap(),
+        serde_json::json!({"entries": [], "next_after": null})
+    );
+    let absent = format!("vfy_{}", "0".repeat(64));
+    for args in [
+        &["history", absent.as_str()][..],
+        &["list", "--after", "malformed"],
+    ] {
+        run(args).code(i32::from(EXIT_CHECK_FAILED)).stdout("");
+    }
+    assert!(!data_dir.exists());
+}
+
+#[test]
+fn verification_handoff_refuses_invalid_original_context_without_printing_a_report() {
+    use psyche_store::{Store, receipt_verification::VerificationInput};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = write_config(tmp.path()).unwrap();
+    let database = tmp.path().join("data").join("psyche.sqlite3");
+    let mut store = Store::open(&database).unwrap();
+    // The persistence layer can validate and seal these IDs, but this is not an admitted native outcome.
+    let input = VerificationInput {
+        request: include_bytes!("../../psyche-coven/tests/fixtures/execution-request-launch.json")
+            .to_vec(),
+        context: br#"{"task_id":"task","action_id":"action","outcome":"private-unknown-value"}"#
+            .to_vec(),
+        allowed_signers: SECRETISH.as_bytes().to_vec(),
+    };
+    let id = store.register_verification(&input).unwrap().verification_id;
+    drop(store);
+    for args in [&["list"][..], &["history", &id]] {
+        Command::cargo_bin("psyche")
+            .unwrap()
+            .env_remove("PSYCHE_LOG")
+            .arg("--config")
+            .arg(&config)
+            .arg("verification")
+            .args(args)
+            .assert()
+            .code(i32::from(EXIT_CHECK_FAILED))
+            .stdout("")
+            .stderr("invalid original Build context\n");
+    }
 }

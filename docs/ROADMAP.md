@@ -1,139 +1,52 @@
 # Psyche roadmap
 
-**Status:** active program
+[@BunsDev](https://github.com/BunsDev) owns the active program. This snapshot records the 29 November 2026 delivery state. Each milestone ends when its observable gate passes. [Roadmap control and handoff](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7081646023) · [Original phased plan](https://github.com/OpenCoven/psyche/blob/dcd932ee6a5235a838615e1fc21ad8a83efb0093/docs/ROADMAP.md)
 
-**Last reconciled:** 2026-11-20
+## Delivered foundation
 
-**Roadmap control:** [OpenCoven/psyche#9](https://github.com/OpenCoven/psyche/issues/9)
+The repository has a contributor entrypoint, eight-crate map, pinned toolchain, risk manifest, bootstrap and fast/full checks. The roadmap owner closed the readiness foundation after the crate map and squash verification landed. Contributors can run the local checks from the README. Historical G2 evidence remains tied to its original source and run. [Readiness closure](https://github.com/OpenCoven/psyche/issues/10#issuecomment-7117976476) · [Contributor commands](../README.md) · [Historical G2 evidence](G2-EVIDENCE.md) · [Current scope and attestation](G2-SCOPE-EVIDENCE.md)
 
-**Owner:** [@BunsDev](https://github.com/BunsDev)
+The experimental adapter-lifecycle v2 producer landed at `dcd932ee6a5235a838615e1fc21ad8a83efb0093`. Psyche Build PR #601 at `a400364dba0fa4f6e021bd591aa5afc1f0312b79` pins producer source `9bf09b9c42e53fc38a15c7824db4f38aadb67a41` and archive SHA-256 `411932cffa050e0c73f29dac57f7b7b6b12a14e434cf76d616cf9efe37eccda3`. The open consumer PR exercises the instrumented native handler, lost acknowledgement, restart and rollback. Merge, distribution, live product activation and stable profile support remain separate gates. [Merged producer](https://github.com/OpenCoven/psyche/pull/51) · [Exact Build pin](https://github.com/OpenCoven/psyche-build/blob/a400364dba0fa4f6e021bd591aa5afc1f0312b79/protocol-fixtures/psyche-lifecycle/v2/pin.json) · [Build canary](https://github.com/OpenCoven/psyche-build/pull/601)
 
-Psyche is graduating from a strong G2 contract foundation into OpenCoven's consumer-ready canonical orchestration protocol.
+The first Psyche-issued Build receipt-binding verifier landed in #59 at `31a36edec7a7e5897df8d7121e16420e87727e89`. #62 landed at `f07d513eef1c093b6b145cdde4560d8a4d235763` and provides experimental offline executables for five targets from source `557c579ed19f97e4177d4a6760e183eab1df11b2`. The five native jobs exercised signed verification and refusal cases. Build merged #606 at `dfd4b3cf2f06c7d415e647f778f007c6042fdbba`. Its canary pinned the macOS arm64 and Linux x64 archives and exercised ten offline observations on each native host. This canary uses test signer policy. Production signer provisioning, stable distribution and live Build activation still require owner decisions. [Merged verifier](https://github.com/OpenCoven/psyche/pull/59) · [Experimental kit](https://github.com/OpenCoven/psyche/pull/62) · [Artifact IDs and digest pins](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7158435048) · [Build kit canary](https://github.com/OpenCoven/psyche-build/pull/606)
 
-The roadmap is gate-driven. Target dates coordinate work; they never replace compatibility, security, recovery, or retained-evidence requirements.
+The contributor guide and ownership controls landed through #21 and #24. #58 delivered event-specific G2 verification. #25 qualified the separate delivery-readiness status and verified effective branch enforcement on an ordinary PR. [Blocked and eligible revisions](https://github.com/OpenCoven/psyche/pull/67) [Contributor guide](../CONTRIBUTING.md) · [#21](https://github.com/OpenCoven/psyche/issues/21) · [#24](https://github.com/OpenCoven/psyche/issues/24) · [#58](https://github.com/OpenCoven/psyche/issues/58) · [#25](https://github.com/OpenCoven/psyche/issues/25)
 
-## Baseline
+[#50](https://github.com/OpenCoven/psyche/pull/50) delivered canonical vectors for sixteen record kinds. [#70](https://github.com/OpenCoven/psyche/pull/70) delivered the experimental Draft 2020-12 intent schema at `7c2fffa74552f6228cffb7853cf30210d42b91ad`. [#71](https://github.com/OpenCoven/psyche/pull/71) delivered schemas for the other fifteen kinds at `d5d5ed7c3077d70114504192d1512580bfde07d8`. The combined corpus exercises 1,541 cases. The Rust decoder enforces parser and semantic rules beyond structural validation. [Intent validation boundaries](protocol/INTENT-SCHEMA.md) · [Record-schema qualification](protocol/RECORD-SCHEMAS.md) · [Delivered test results and G2 evidence](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7255767550)
 
-The immutable W2/G2 source and run are retained in the G2 evidence document. The items below describe that implementation. Issue #9 tracks subsequent delivery and exact candidate evidence. [G2 evidence](G2-EVIDENCE.md) · [Active delivery plan](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7035832051)
+## First executable task
 
-- canonical records, IDs, validation, serialization, digests, and structured denials;
-- append-only durable storage, migrations, quarantine, retention, and crash recovery;
-- typed Coven and bounded surface ports;
-- runtime and CLI composition;
-- deterministic property, conformance, migration, crash, restart, and evidence checks;
-- Linux, macOS, Windows, dependency-audit, secret, and npm CI surfaces.
+Prepare the [#11 publication decision](https://github.com/OpenCoven/psyche/issues/11) for BunsDev. The publication proposal delivered through #68 lists `identity_snapshot`, `intent` and `surface_event` as proposed stable-v1 targets. Start in a clean checkout with the README quick start. With the locked dependencies cached, run the producer corpus offline.
 
-The current foundation is not yet a consumer-ready protocol release. Stable schemas, immutable profile artifacts, downstream pins, compatibility policy, reference-client canaries, support windows, and release governance remain explicit work.
+```sh
+cargo test --offline --locked -p psyche-core --test intent_schema --test record_schemas -- --nocapture --test-threads=1
+```
 
-The bounded Telegram decision places its Rust adapter in Psyche. Real integration needs G4/Coven #1230, production child dispatch needs G6, and cutover needs the applicable G10. The stable consumer profile requires #12 ownership decisions and #11 immutable artifacts before #13 can qualify the reference client. [Telegram decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-6303089462)
+Run `cargo test --offline --locked -p psyche-test-support --test first_build_profile` for the shipped standalone verifier, including distinct parse, schema, decoder and raw-byte digest refusals. [Consumer test suite](../crates/psyche-test-support/tests/first_build_profile.rs)
 
-## Program outcomes
+Use the per-kind results and exact vector checksums to review the three proposed targets. Record which guarantees a downstream user can verify with the experimental kit, the outstanding Familiar binding and surface-event producer evidence, and which targets BunsDev selects or defers. The kit carries fourteen vectors and excludes `surface_effect` and `delivery` while ownership row 13 is held. Rows 5–7 still need released representations. Rows 11 and 13 require authenticated containment and receipt-binding evidence respectively. [Selection and exclusions in the delivered kit](protocol/PUBLICATION-SURFACE.md) · [Ownership decisions](PROTOCOL-OWNERSHIP.md)
 
-| Issue | Outcome | Priority | Phase |
-|---|---|---:|---:|
-| [#10](https://github.com/OpenCoven/psyche/issues/10) | Repository and agent-readiness foundation | P0 | 0 |
-| [#11](https://github.com/OpenCoven/psyche/issues/11) | Protocol v1 schemas, golden vectors, and conformance runner | P0 | 1 |
-| [#12](https://github.com/OpenCoven/psyche/issues/12) | Cross-repository ownership and compatibility | P0 | 0–1 |
-| [#13](https://github.com/OpenCoven/psyche/issues/13) | Psyche Build reference-client conformance | P1 | 2 |
-| [#14](https://github.com/OpenCoven/psyche/issues/14) | Security, release, support, and governance readiness | P1 | 0 and 4 |
+[#68](https://github.com/OpenCoven/psyche/pull/68) delivered the experimental kit and #75 verification-history integration at `1c643e9c5ddba1bf7f70a7069cfc5fc1a8e11e06`. The squash tree matches signed evidence child `5b0f78a4130a74b0ce5a8d726d7c0b0335f8e750`. The archive records the producer revision used to build it. Preserve that source pin when verifying a downloaded kit. Download the native archive for the host, verify the outer and inner digests against its independent pins, and extract it in a clean downstream checkout. For example, macOS artifact `15315287011` (target `aarch64-apple-darwin`) from producer `8171409485b1affb5024d6a71964a627154e844b` has outer ZIP SHA-256 `9506bd422daa0e20d89327df14997466aa09f85c9015554b165bb138b11998a5` and inner tar.gz SHA-256 `359bc6baf5d670a44a1580780636294e04095f938686b14cd530d1de6a9a6520`. From the extracted root, pass the pinned producer SHA as `SOURCE`, its target triple as `TARGET` and a file outside the kit as `RECORD`. To reproduce the accepted case, copy `vectors/psyche.intent.v1.json` to that file byte for byte.
 
-## Phase 0 — control and agent readiness
+```sh
+./bin/verify-profile . --source "$SOURCE" --target "$TARGET" --intent "$RECORD"
+```
 
-**Target:** Aug 26–Sep 8, 2026
+The exact intent vector exits 0 with `intent_verified`. Adding an unknown field exits 1 with `intent_schema_rejected`. Changing the first letter of `requested_outcome` from `R` to `r` leaves the structure valid and exits 1 with `intent_digest_mismatch`. All three verdicts preserve `redispatch: false`. Use the platform executable and matching archive from the same producer run. BunsDev owns the six publication decisions, including the serialized refusal vocabulary and whether to ship the experimental receipt verifier while row 13 is held. Stable publication and production signing require separate approval. [Owner decision queue](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7161453586) · [Offline consumer transcript and pins](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7257836870) · [Five native archives at producer `8171409`](https://github.com/OpenCoven/psyche/actions/runs/46274155999) · [Consumer instructions at that revision](https://github.com/OpenCoven/psyche/blob/8171409485b1affb5024d6a71964a627154e844b/profiles/first-build-profile/CONSUMER.md)
 
-**Owners:** #10, #12, and the minimum security floor in #14
+## Remaining milestones
 
-Deliver:
+| Owning issue | Prerequisite | Next deliverable | Observable exit criterion |
+|---|---|---|---|
+| [#12 ownership and compatibility](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214) | First-profile producer assignments and four owner decisions | Map each historical rebind guarantee to a current producer, version, canary and denial. Return held row 11 with authenticated containment evidence and row 13 with #59 verifier and downstream evidence for owner approval. | The owner accepts each supported row against executable evidence. Identity changes on unmapped routes stay blocked. Emergency and deprecation procedures earn support through rehearsal. |
+| [#11 protocol publication](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7119169484) | Approved producer rows from #12 | Select the consumer surface using the delivered experimental schemas and decoder corpus, qualify the pinned kit and its denials, and publish one immutable checksummed profile with version negotiation and rollback. [Publication proposal](https://github.com/OpenCoven/psyche/pull/60) · [Binding implementation](https://github.com/OpenCoven/psyche/pull/59) | Publish representations for ambiguity reconciliation and fencing, cancellation acknowledgement and unresolved outcomes, and result/artifact binding, or record the owner’s explicit decision revising that minimum. A downstream clean checkout pins one artifact set and verifies canonical bytes, provenance, both digests, denials, restart and downgrade without a Psyche source checkout. |
+| [#13 Build reference client](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7119170255) and [Build #253](https://github.com/OpenCoven/psyche-build/issues/253) | #11 prerelease verifier and profile, #12 binding policy | Review the open #601 lifecycle canary at its immutable pin and retain the merged #606 offline binding canary as the baseline. Qualify the authoritative native outcome and issuer provisioning, then exercise the reversible desktop adapter and persistence migration. | The native flow preserves protocol IDs alongside local IDs, rejects unsupported evidence, retains the original receipt, and demonstrates desktop restart/resume and rollback at recorded pins. |
+| [#18 typed Coven automation](https://github.com/OpenCoven/psyche/issues/18) | Coven #855 delivered the schema. Coven #857 and #858 own live authority, receipts and certification. Use the pinned profiles from [Familiar Contract #17](https://github.com/OpenCoven/familiar-contract/issues/17) and [Threads #29](https://github.com/OpenCoven/coven-threads/issues/29). [Upstream gates](https://github.com/OpenCoven/psyche/issues/18#issuecomment-7079100073) | Qualify the [#27 local adoption vectors](https://github.com/OpenCoven/psyche/pull/27) against the pinned producer packages, then exercise idempotent adoption and exact receipt correlation against the daemon. | Retain the signed authority and receipt bytes and verify them in the daemon across concurrent recovery and restart while preserving the original identity. |
+| [#19 process-attempt lifecycle](https://github.com/OpenCoven/psyche/issues/19) and [Coven #804](https://github.com/OpenCoven/coven/issues/804) | #12 fence decision and authenticated evidence from each resource owner | [#72](https://github.com/OpenCoven/psyche/pull/72) requires fresh admission after a fence in the test models. The [#20 consumer model](https://github.com/OpenCoven/psyche/pull/20) reopens the consumer journal and verifies one transition with zero dispatches. The graph-owning host still owes authenticated containment of surviving children and dispatched tools, plus exact replay after the issuer restarts. | The host issues a fence only after every acting resource is contained. Unknown attempts stay blocked and each new dispatch requires fresh admission. |
+| [#9 broader lifecycle](https://github.com/OpenCoven/psyche/issues/9) | Proven #11–#13 profile and relevant #18/#19 runtime evidence | Qualify lease issue/expiry/revocation/renewal, approvals and invalidation, action/receipt transitions, cancellation acknowledgement, artifact retention and cross-surface recovery. | Each consequential action has one durable identity across disconnect and restart, and each path yields correlated terminal evidence or an explicit unresolved outcome. |
+| [#14 governance and release](https://github.com/OpenCoven/psyche/issues/14) | Delivered contributor controls and enforced main checks, plus a pinned downstream reference flow for release rehearsal | At `f07d513`, [the settings readback](https://github.com/OpenCoven/psyche/issues/25#issuecomment-7160000378) found zero effective main rules, all three merge methods enabled and private reporting enabled. The subsequent enforcement exercise confirmed the selected policy. Use [#31](https://github.com/OpenCoven/psyche/pull/31) for installed-package and rollback evidence. Release owners retain the support policy, signed provenance, migration and emergency rehearsals. [Contributor controls](https://github.com/OpenCoven/psyche/issues/24) · [Delivery enforcement](https://github.com/OpenCoven/psyche/pull/67) | Required checks and private reporting work on the intended surfaces. A pinned client verifies signed metadata, checksums, SBOM and provenance, and a clean install and rollback pass on claimed platforms. |
 
-- root README, agent guide, contribution/security/license surfaces;
-- machine-readable repository role and risk manifest;
-- one bootstrap and fast/full verification interface;
-- active roadmap and ownership map;
-- protected/generated path policy;
-- initial cross-repository decision record;
-- minimum security reporting and ownership controls.
-
-**Exit gate:** a clean checkout can be understood and verified without private maintainer context, and no canonical ownership remains implicit.
-
-## Phase 1 — protocol v1 publication
-
-**Target:** Sep 9–Sep 29, 2026
-
-**Owners:** #11 and #12
-
-Deliver:
-
-- public record/schema inventory with stability classification;
-- versioned machine-readable schemas;
-- byte-exact canonical JSON and digest vectors;
-- positive, denial, ambiguity, restart, downgrade, and unknown-version fixtures;
-- standalone bounded conformance runner;
-- compatibility, migration, downgrade, deprecation, and rollback policy;
-- immutable, checksummed consumer profile artifacts.
-
-**Exit gate:** a downstream repository can pin one immutable artifact set and run conformance without copying internal Rust types or checking out Psyche source.
-
-## Phase 2 — Psyche Build reference client
-
-**Target:** Sep 30–Oct 20, 2026
-
-**Owners:** #13 and [OpenCoven/psyche-build#253](https://github.com/OpenCoven/psyche-build/issues/253)
-
-Deliver:
-
-- approved mapping of Psyche Build state to Psyche contracts;
-- immutable profile pin and digest verification;
-- positive and negative compatibility canaries;
-- protocol-owned IDs introduced alongside product-local IDs;
-- reversible adapter/persistence migrations;
-- desktop restart/resume reference flow.
-
-**Exit gate:** Psyche Build passes the pinned profile without making panes, worktrees, tmux, providers, Beads, GitHub, transports, or UI selections protocol identity.
-
-## Phase 3 — lifecycle completion
-
-**Target:** Oct 21–Nov 10, 2026
-
-Deliver executable lifecycle semantics for:
-
-- capability/lease issuance, expiry, revocation, and renewal;
-- approval request, resolution, invalidation, and audit correlation;
-- action/receipt pending, accepted, executing, succeeded, failed, unknown, and recovery-required states;
-- cancellation acknowledgement and unresolved outcomes;
-- retry/idempotency, ambiguity reconciliation, and fencing;
-- artifact/evidence correlation and retention;
-- cross-surface disconnect/restart/resume.
-
-**Exit gate:** consequential work has one durable identity and terminal/recovery path across restarts and adapters; no surface infers truth from activity alone.
-
-## Phase 4 — release candidate and governance
-
-**Target:** Nov 11–Nov 24, 2026
-
-**Owner:** #14
-
-Deliver:
-
-- protected owners and enforced required checks;
-- release/version/support policy;
-- packed clean-install verification;
-- checksums, SBOM, provenance, and signed immutable metadata;
-- downstream compatibility matrix and canary evidence;
-- migration, downgrade, rollback, deprecation, and emergency procedures;
-- one end-to-end OpenCoven reference flow.
-
-**Exit gate:** the release candidate is reproducible, supportable, reversible, and consumable by a pinned downstream client.
-
-## Critical path
-
-1. #10 makes the repository operable.
-2. #12 settles boundaries while #10 lands.
-3. #11 publishes stable consumer artifacts after #10/#12.
-4. #13 pins those artifacts in Psyche Build.
-5. lifecycle completion builds on the proven profile.
-6. #14 rehearses and publishes the release candidate.
-
-Minimum security work may run in parallel. Psyche Build mapping may begin before protocol publication, but no floating or invented profile may be treated as canonical.
+The Rust Telegram adapter belongs in Psyche. Interface and denial-vector planning can proceed. Actual integration needs G4/Coven #1230, production child dispatch needs G6, and cutover needs the applicable G10. [Telegram decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-6303089462) · [Producer assignments and remaining decisions](PROTOCOL-OWNERSHIP.md)
 
 ## Metrics
 
@@ -155,3 +68,11 @@ Minimum security work may run in parallel. Psyche Build mapping may begin before
 GitHub issues own public outcomes and acceptance gates. Pull requests own reviewable slices. Immutable artifacts and retained test/runtime evidence own completion claims.
 
 A child issue closes only when its evidence is linked. The roadmap issue closes only after a successor release/maintenance mechanism is explicit.
+
+## Checking the producer and consumer pins
+
+On main, verify the sixteen vectors from `crates/psyche-core/tests/fixtures/vectors/` with `shasum -a 256 -c SHA256SUMS`. The expected SHA-256 of the raw intent vector is `8ef6700f6d72a7666b57cc051342bc04491c47782f73950cc60fb2666071f5ed`. Use the generator documented in that directory for any fixture change and retain the protected-change evidence. [Delivered vector index](https://github.com/OpenCoven/psyche/blob/2ce5f807b52e6e15abf35b07406aa6620cb420c1/crates/psyche-core/tests/fixtures/vectors/SHA256SUMS) · [Protected-change attestation](G2-ATTESTATION-SCOPE.md#updating-the-protected-surface)
+
+PRs #28 and #60 closed after #68 delivered their work. The [publication inventory](protocol/PUBLICATION-INVENTORY.md) matches the final #28 revision `1985f24b92314c10b673e85204da71f4abecac05` byte for byte. The [publication surface](protocol/PUBLICATION-SURFACE.md) differs from the final #60 revision `f70630b79abfc2e68290092617a73faac7d18abd` in one row. That row includes the experimental ADR 4 receipt-binding component from #59 and keeps row 13 on hold. The earlier five-target run built producer `435dc53576d3674700bf6a063c4c01a4f5fcdf25`. The downstream transcript above exercises the later producer `8171409485b1affb5024d6a71964a627154e844b`. [Inventory PR](https://github.com/OpenCoven/psyche/pull/28) · [Publication surface PR](https://github.com/OpenCoven/psyche/pull/60) · [Earlier native run](https://github.com/OpenCoven/psyche/actions/runs/46243262068)
+
+For #13, follow the receipt binding from the schema and binding tests in #59 to the experimental kit delivered in #62 at `f07d513eef1c093b6b145cdde4560d8a4d235763`. Run `cargo test --locked -p psyche-test-support --test build_receipt_binding` on Psyche. The five producer jobs built macOS and Linux arm64/x64 and Windows x64 from `557c579ed19f97e4177d4a6760e183eab1df11b2`. Build’s canary at `c3ac7b715cabc848061bf65f5f47c2adfee4cc4b` pins the outer ZIP and inner archive digests for macOS arm64 and Linux x64 and exercises ten offline observations per host. Those fixtures landed in Build at `dfd4b3cf2f06c7d415e647f778f007c6042fdbba`. The Build owner controls adapter adoption, restart and rollback qualification, and live activation. Stable publication and production issuer provisioning require their own owner decisions. [Binding and fixtures](../profiles/build-receipt-binding/README.md) · [Kit verification](../profiles/build-receipt-binding/KIT.md) · [Five-target producer](https://github.com/OpenCoven/psyche/actions/runs/45585485992) · [Consumer pins](https://github.com/OpenCoven/psyche-build/blob/c3ac7b715cabc848061bf65f5f47c2adfee4cc4b/protocol-fixtures/psyche-receipt-binding/pin.json) · [Consumer run](https://github.com/OpenCoven/psyche-build/actions/runs/45585879454)
