@@ -225,16 +225,25 @@ pub(super) fn schema_present(db: &Connection) -> Result<bool, StoreError> {
     )?;
     let mut rows = stmt.query([])?;
     let mut count = 0;
+    let mut uses_crlf = None;
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
         let sql: String = row.get(1)?;
-        if !SCHEMA
+        let prefix = format!("CREATE TABLE {name} (");
+        let expected = SCHEMA
             .split_terminator(';')
             .map(str::trim)
-            .any(|s| s.starts_with(&format!("CREATE TABLE {name} (")) && s == sql)
+            .find(|definition| definition.starts_with(&prefix))
+            .ok_or(StoreError::DatabaseCorruption)?;
+        // Historical Windows checkouts embedded CRLF throughout all three definitions.
+        // Compare the stored bytes to the complete known form, including internal whitespace.
+        let crlf = sql != expected;
+        if (crlf && sql != expected.replace('\n', "\r\n"))
+            || uses_crlf.is_some_and(|previous| previous != crlf)
         {
             return Err(StoreError::DatabaseCorruption);
         }
+        uses_crlf = Some(crlf);
         count += 1;
     }
     match count {
