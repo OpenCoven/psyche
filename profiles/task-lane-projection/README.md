@@ -27,7 +27,7 @@ A Psyche ID is always the durable identity. Build may look one up by its native 
 
 ## Experimental transition table
 
-The table lists, for each graph state and each node state, the states it may move to. It is a proposal for owner review. No code path enforces it yet, `psyche-store` does not check graph or node transitions, and a stored `Transition` row is not validated against it. Each edge may name the evidence it requires from a closed list: `approval_response`, `cancellation_acknowledgement`, `coven_adoption`, `coven_non_adoption_proof`, `coven_terminal_state`, `evidence`, `fresh_admission`, `reconciliation`, `verdict` and `verified_nodes`. Coven owns the adoption, non-adoption and terminal facts (row 9). Psyche records them and does not invent them.
+The table lists, for each graph state and each node state, the states it may move to. It stays experimental. Since #87 item C, `psyche-core` compiles it as `contracts::transition_table` (held equal to this file by `the_compiled_table_equals_the_profile`), and `psyche-store` refuses new graph and node transitions that break it. Rows stored before then are only reported, by `Store::audit_transitions`. [Store enforcement](../../docs/SCHEMAS.md#task-and-lane-projection-row-5-experimental) Each edge may name the evidence it requires from a closed list: `approval_response`, `cancellation_acknowledgement`, `coven_adoption`, `coven_non_adoption_proof`, `coven_terminal_state`, `evidence`, `fresh_admission`, `reconciliation`, `verdict` and `verified_nodes`. Coven owns the adoption, non-adoption and terminal facts (row 9). Psyche records them and does not invent them.
 
 `crates/psyche-core/tests/task_lane_projection.rs` holds the table to these invariants and shows a refused edit for each one:
 
@@ -39,8 +39,7 @@ The table lists, for each graph state and each node state, the states it may mov
 
 ## What this does not settle
 
-- Whether the table becomes enforced, and where: in `psyche-store` transitions, in runtime admission, or only at a consumer.
 - Portable stale-correlation, ambiguity, crash and restart cases for `execution_binding`. Those wait on held row 11 (fencing) and deferred row 12 (termination acknowledgement and unresolved outcomes).
 - Build's adoption of the projection, which is a Build decision under #13.
 
-Rolling back is reverting the change that added this directory and its test. No record, vector, schema or stored row depends on it.
+Changing an edge means changing this file and `crates/psyche-core/src/contracts/transition_table.rs` together. No record, vector or schema depends on the table, and stored transitions keep their digests if it changes; a narrower table only makes `Store::audit_transitions` report more stored rows.

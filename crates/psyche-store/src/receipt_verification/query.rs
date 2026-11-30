@@ -124,7 +124,8 @@ fn read_snapshot<T>(
     if found > CURRENT_DATABASE_VERSION {
         return Err(StoreError::UnsupportedDatabaseVersion { found });
     }
-    migrations::validate_current_schema(&tx)?;
+    // A genuine older schema is read as it is; reading never upgrades.
+    migrations::validate_schema_at(&tx, found)?;
     let result = if schema_present(&tx)? {
         Some(read(&tx)?)
     } else {

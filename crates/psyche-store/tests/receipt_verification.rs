@@ -283,7 +283,10 @@ fn adjunct_is_optional_and_unknown_or_incomplete_schema_fails_closed() {
         .register_verification(&input())
         .unwrap()
         .verification_id;
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        psyche_store::CURRENT_DATABASE_VERSION
+    );
     store
         .append_verification(&id, &evidence(), Decision::BindingVerified)
         .unwrap();
@@ -451,14 +454,15 @@ fn handoff_queries_do_not_initialize_or_upgrade_storage() {
         )
         .unwrap();
     assert_eq!(objects, 0);
-    db.pragma_update(None, "user_version", 2).unwrap();
+    let future = psyche_store::CURRENT_DATABASE_VERSION + 1;
+    db.pragma_update(None, "user_version", future).unwrap();
     assert!(matches!(
         list(&path, None, 1),
-        Err(StoreError::UnsupportedDatabaseVersion { found: 2 })
+        Err(StoreError::UnsupportedDatabaseVersion { found }) if found == future
     ));
     assert!(matches!(
         history(&path, &unknown),
-        Err(StoreError::UnsupportedDatabaseVersion { found: 2 })
+        Err(StoreError::UnsupportedDatabaseVersion { found }) if found == future
     ));
     db.pragma_update(None, "user_version", 0).unwrap();
     assert!(matches!(
