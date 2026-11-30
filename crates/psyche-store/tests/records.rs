@@ -2625,3 +2625,32 @@ fn approval_response_and_consumption_ingest_round_trip_and_survive_prune() {
         1
     );
 }
+
+#[test]
+fn lease_and_revocation_ingest_round_trip_and_survive_prune() {
+    let (mut store, _dir) = test_store();
+    let core_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../psyche-core/tests/fixtures");
+    for (file, kind) in [
+        ("lease.json", SchemaKind::Lease),
+        ("lease-revocation.json", SchemaKind::LeaseRevocation),
+    ] {
+        let bytes = std::fs::read(core_fixtures.join(file)).unwrap();
+        let document = psyche_core::contracts::decode_document(&bytes).unwrap();
+        let id = document.persistable_record_id().unwrap().clone();
+        assert!(matches!(
+            store.ingest(&bytes).unwrap(),
+            IngestOutcome::Inserted
+        ));
+        store.ingest(&bytes).unwrap();
+        assert_eq!(store.count_records(kind).unwrap(), 1, "{file}");
+        assert_eq!(store.load(kind, &id).unwrap(), Some(document), "{file}");
+        assert_eq!(
+            store.load_canonical_bytes(kind, &id).unwrap(),
+            Some(bytes),
+            "{file}"
+        );
+    }
+    store.prune(at("2026-08-06T00:00:00Z")).unwrap();
+    assert_eq!(store.count_records(SchemaKind::Lease).unwrap(), 1);
+    assert_eq!(store.count_records(SchemaKind::LeaseRevocation).unwrap(), 1);
+}
