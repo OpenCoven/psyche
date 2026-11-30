@@ -1,9 +1,11 @@
 //! `psyche.surface_event.v1`, a `stable-v1` target in #60.
 
-use psyche_core::contracts::{ContractError, SchemaKind};
+use psyche_core::contracts::{ContractError, SchemaKind, decode_document};
 use serde_json::{Value, json};
 
-use crate::schema_parity::{Case, Expect, Kind, json_error, nested, replace_once};
+use crate::schema_parity::{
+    Case, Expect, Kind, MAX_DOCUMENT_BYTES, json_error, nested, replace_once,
+};
 
 const KIND: Kind = Kind {
     name: "surface_event",
@@ -110,6 +112,22 @@ fn corpus() -> Vec<Case> {
         ),
     ]);
     cases
+}
+
+#[test]
+fn event_content_reaches_the_exact_raw_document_limit() {
+    let overhead = KIND.with("content", json!({"text": ""})).len();
+    for (size, expected) in [
+        (MAX_DOCUMENT_BYTES, Ok(())),
+        (MAX_DOCUMENT_BYTES + 1, Err(ContractError::DocumentTooLarge)),
+    ] {
+        let text = "x".repeat(size - overhead);
+        let bytes = KIND.with("content", json!({"text": text}));
+        assert_eq!(bytes.len(), size);
+        assert!(KIND.schema_accepts(&bytes));
+
+        assert_eq!(decode_document(&bytes).map(|_| ()), expected);
+    }
 }
 
 parity_tests!(
