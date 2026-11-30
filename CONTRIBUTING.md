@@ -111,6 +111,10 @@ gh api --paginate repos/OpenCoven/psyche/commits/HEAD_SHA/statuses --jq '.[] | [
 
 GitHub requires the ten qualification checks (Rust and contributor commands on all three platforms, dependency audit, secret guard, and npm distribution on Node 20 and 22) plus the separate delivery-readiness status. The main ruleset requires an up-to-date PR, permits squash only, and has no administrator bypass. While BunsDev is the sole eligible CODEOWNER, GitHub requires zero formal approvals. Record affected-owner review for R2–R4 changes on the PR. Changes to workflows and status-writing permissions also require that review. [Observed blocked and eligible revisions](https://github.com/OpenCoven/psyche/pull/67) · [Owner decision](https://github.com/OpenCoven/psyche/issues/25#issuecomment-7159416225)
 
+### Hold the delivery lane
+
+Every merge to `main` makes the other open pull requests' G2 evidence stale, because each must be updated, qualified again and given a new evidence-only commit. Deliver one pull request at a time. Before you rebase a pull request for delivery, confirm that no other open pull request has the `g2-delivery-lane` label, then add it to yours. The `Delivery lane` status passes only on the one labelled pull request and fails on every other open pull request to `main`, naming the holder. Remove the label if you stop before merging; merging releases the lane. If two pull requests carry the label, both fail until one is removed. [Delivery lane](.github/workflows/delivery-lane.yml) · [#80](https://github.com/OpenCoven/psyche/issues/80)
+
 ### Deliver the qualified head
 
 Use GitHub’s **Squash and merge** when delivering a pull request to `main`. The G2 push verifier requires the previous tip of `main` to be the delivered commit’s only parent and the delivered tree to match the reviewed PR head.
