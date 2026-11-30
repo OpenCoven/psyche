@@ -284,6 +284,8 @@ pub(crate) fn kind_key(kind: SchemaKind) -> &'static str {
         SchemaKind::Delivery => "delivery",
         SchemaKind::ApprovalResponse => "approval_response",
         SchemaKind::ApprovalConsumption => "approval_consumption",
+        SchemaKind::Lease => "lease",
+        SchemaKind::LeaseRevocation => "lease_revocation",
         SchemaKind::Error => "error",
     }
 }
@@ -307,6 +309,8 @@ pub(crate) fn parse_kind_key(value: &str) -> Result<SchemaKind, StoreError> {
         "delivery" => Ok(SchemaKind::Delivery),
         "approval_response" => Ok(SchemaKind::ApprovalResponse),
         "approval_consumption" => Ok(SchemaKind::ApprovalConsumption),
+        "lease" => Ok(SchemaKind::Lease),
+        "lease_revocation" => Ok(SchemaKind::LeaseRevocation),
         "error" => Ok(SchemaKind::Error),
         _ => Err(StoreError::DatabaseCorruption),
     }
@@ -333,6 +337,8 @@ pub(crate) fn schema_kind_for_id(id: &RecordId) -> SchemaKind {
         RecordKind::Delivery => SchemaKind::Delivery,
         RecordKind::ApprovalResponse => SchemaKind::ApprovalResponse,
         RecordKind::ApprovalConsumption => SchemaKind::ApprovalConsumption,
+        RecordKind::Lease => SchemaKind::Lease,
+        RecordKind::LeaseRevocation => SchemaKind::LeaseRevocation,
     }
 }
 
