@@ -69,6 +69,33 @@ def observe(executable, config, command, expected, compatible):
                 f"expected schema refusal from {executable}, got {result.returncode}: {result.stderr}")
 
 
+def check_damaged(current, root, expected):
+    # Only mutate copies of the authenticated, populated CRLF checkpoint.
+    seed = root / "crlf-quarantined.sqlite3"
+    table = "receipt_verification_observations_v1"
+    changes = {
+        "mixed-tables": ("UPDATE sqlite_schema SET sql=replace(sql,char(13)||char(10),char(10)) WHERE name=?", (table,)),
+        "mixed-lines": ("UPDATE sqlite_schema SET sql=replace(sql,'('||char(13)||char(10),'('||char(10)) WHERE name=?", (table,)),
+        "altered-constraint": ("UPDATE sqlite_schema SET sql=replace(sql,'sequence > 0','sequence >= 0') WHERE name=?", (table,)),
+        "lost-observation": ("DELETE FROM receipt_verification_observations_v1 WHERE sequence=1", ()),
+        "changed-receipt": ("UPDATE receipt_verification_observations_v1 SET receipt=x'00' WHERE sequence=2", ()),
+    }
+    for name, (query, parameters) in changes.items():
+        config = restore(seed, root / name)
+        db = config.parent / "psyche.sqlite3"
+        with closing(sqlite3.connect(db)) as conn:
+            with conn:
+                conn.execute("PRAGMA writable_schema=ON")
+                require(conn.execute(query, parameters).rowcount == 1, "control did not modify one row")
+                conn.execute("PRAGMA writable_schema=OFF")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        before = db.read_bytes()
+        logical = logical_digest(db)
+        for command in ("show", "history"):
+            observe(current, config, command, expected, False)
+        require(db.read_bytes() == before and logical_digest(db) == logical, f"refusal modified {name}")
+
+
 def run(args):
     expected = json.loads((ROOT / "expected.json").read_bytes())
     earlier, current = args.earlier.resolve(), args.current.resolve()
@@ -119,6 +146,7 @@ def run(args):
             require(logical_digest(seed) == baseline, "rollback changed the separately retained store")
             formats[name] = {"source_sha256": pin, "logical_sha256": baseline, "earlier_exit": 0 if compatible else 5,
                              "current_exit": 0, "history": expected[state]}
+        check_damaged(current, root, expected["quarantined"])
     return formats
 
 
