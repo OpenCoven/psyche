@@ -1,0 +1,146 @@
+"""Manual Unix controls for issue 18. Requires an installed Coven CLI and curl."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def rows(home):
+    tables = (
+        "automation_command_adoptions", "automation_attempts", "request_adoptions",
+        "sessions", "executor_dispatches", "automation_receipts",
+    )
+    with closing(sqlite3.connect((home / "coven.sqlite3").as_uri() + "?mode=ro", uri=True)) as conn:
+        return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                for table in tables}
+
+
+def committed_command(home, key):
+    with closing(sqlite3.connect((home / "coven.sqlite3").as_uri() + "?mode=ro", uri=True)) as conn:
+        row = conn.execute(
+            "SELECT request_digest, response_json, adopted_at FROM automation_command_adoptions WHERE adoption_key = ?",
+            (key,),
+        ).fetchone()
+    require(row is not None, "committed command is missing")
+    return row
+
+
+def request(home, route, payload=None):
+    command = ["curl", "--disable", "--noproxy", "*", "--silent", "--show-error",
+               "--max-time", "10", "--unix-socket", str(home / "coven.sock"),
+               "--write-out", "\\n%{http_code}", "http://localhost/api/v1/" + route]
+    if payload is not None:
+        command.extend(["--header", "Content-Type: application/json", "--data-binary", "@-"])
+    result = subprocess.check_output(command, input=json.dumps(payload).encode() if payload is not None else None)
+    data, status = result.rsplit(b"\n", 1)
+    return int(status), json.loads(data)
+
+
+def drop_reply(home, payload):
+    # Keep the connection open until a separate reader observes the durable write.
+    # The requesting application never reads any response bytes.
+    body = json.dumps(payload).encode()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(10)
+        sock.connect(str(home / "coven.sock"))
+        sock.sendall(b"POST /api/v1/actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                     + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        deadline = time.monotonic() + 10
+        while rows(home)["automation_command_adoptions"] != 1:
+            require(time.monotonic() < deadline, "daemon did not commit before the deadline")
+            time.sleep(0.05)
+
+
+def paused_definition():
+    return {"action": "coven.automations.definition.create.v1", "adoptionKey": "psyche-18:control",
+            "definition": {"schemaVersion": 1, "id": "psyche-18-control", "name": "Restart control",
+                           "status": "PAUSED", "rrule": "FREQ=DAILY;BYHOUR=9", "timezone": "utc",
+                           "misfire": "latest", "overlap": "forbid", "timeoutMinutes": 1,
+                           "runtime": "coven-code", "prompt": "No execution requested."}}
+
+
+def probe(root, control):
+    home = root / "daemon"
+    user = root / "user"
+    home.mkdir(mode=0o700)
+    user.mkdir(mode=0o700)
+    env = {"HOME": str(user), "COVEN_HOME": str(home), "PATH": os.environ["PATH"]}
+
+    def daemon(action):
+        subprocess.run(["coven", "daemon", action], cwd=root, env=env, check=True,
+                       stdout=subprocess.PIPE, timeout=60)
+        if action != "stop":
+            info = (home / "coven.sock").stat()
+            require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600, "expected a private owner-local socket")
+            record = json.loads((home / "daemon.json").read_bytes())
+            require(Path(record["socket"]).resolve() == (home / "coven.sock").resolve(), "wrong daemon socket")
+            return record["pid"]
+
+    pid = daemon("start")
+    try:
+        baseline = rows(home)
+        require(not any(baseline.values()), "expected an unused daemon store")
+        status, catalog = request(home, "capabilities")
+        require(status == 200, "capability discovery failed")
+        automations = next(entry for entry in catalog["capabilities"] if entry["id"] == "coven.automations")
+        variants = [entry["variant"] for entry in automations["variantNegotiation"]["supported"]["actions"]]
+        report = {"control": control, "supportedActions": variants, "initialRows": baseline}
+        if control == "fixture-routing":
+            payload = json.loads((HERE / "request.json").read_bytes())
+            require(payload["profile"] == "draft.psyche.automation-invocation.fixture.1"
+                    and "projectRoot" not in payload, "expected the offline fixture")
+            status, response = request(home, "adopted-sessions", payload)
+            require((status, response["error"]["code"]) == (400, "invalid_request"), "recheck session route")
+            report["sessionResponse"] = [status, response["error"]["message"]]
+        else:
+            payload = paused_definition()
+            drop_reply(home, payload)
+            original = committed_command(home, payload["adoptionKey"])
+            require(daemon("restart") != pid, "daemon pid did not change")
+            if control == "lost-reply":
+                status, reply = request(home, "actions", payload)
+                result = reply["result"]
+                require(status == 200 and result["outcome"] == "replayed"
+                        and result["result"]["routine"]["id"] == payload["definition"]["id"]
+                        and result["revision"] == 1
+                        and result["replay"]["firstCommittedAt"] == original[2], "original definition was not recovered")
+                report["replay"] = [result["outcome"], result["revision"], result["eventRef"]]
+                payload["definition"]["id"] = "psyche-18-other-definition"
+                status, reply = request(home, "actions", payload)
+                require((status, reply["error"]["code"]) == (409, "ADOPTION_REPLAY_MISMATCH"), "expected conflict")
+                report["conflict"] = [status, reply["error"]["code"]]
+            else:
+                status, reply = request(home, "actions", {"action": "coven.automations.receipt.get.v1",
+                                                          "id": "receipt-psyche-18"})
+                require((status, reply["error"]["code"]) == (404, "NOT_FOUND"), "expected missing receipt")
+                report["receiptLookup"] = [status, reply["error"]["code"]]
+            require(committed_command(home, payload["adoptionKey"]) == original, "original command changed")
+        final = rows(home)
+        expected = dict(baseline)
+        expected["automation_command_adoptions"] = int(control != "fixture-routing")
+        require(final == expected, "unexpected durable row counts")
+        report["finalRows"] = final
+        return report
+    finally:
+        daemon("stop")
+
+
+if __name__ == "__main__":
+    for case in ("fixture-routing", "lost-reply", "missing-receipt"):
+        with tempfile.TemporaryDirectory(prefix="psy18-", dir="/tmp") as directory:
+            print(json.dumps(probe(Path(directory).resolve(), case), sort_keys=True), flush=True)
