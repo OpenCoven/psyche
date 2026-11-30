@@ -28,7 +28,10 @@ def require(condition, message):
 
 def configure(directory):
     directory.mkdir(mode=0o700)
-    config = directory / "psyche.toml"
+    return write_config(directory, directory / "psyche.toml")
+
+
+def write_config(directory, config):
     config.write_text('schema_version = "psyche.config.v1"\ndata_dir = ' + json.dumps(str(directory)) +
                       '\n[coven]\nrequired_api_version = "coven.daemon.v1"\nsocket = "unused"\n', encoding="utf-8")
     return config
@@ -47,6 +50,31 @@ def restore(source, directory):
     cfg = configure(directory)
     snapshot(source, directory / "psyche.sqlite3")
     return cfg
+
+
+def restore_for_reader(source, directory, reader, verification_id):
+    # Verify the selected installation and registration on a disposable copy. Publish the
+    # configuration last so an interrupted or refused restore never advertises an empty store.
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+        stage = Path(temp)
+        probe = restore(source, stage / "probe")
+        result = subprocess.run([str(reader), "--config", str(probe), "verification", "show", verification_id],
+                                capture_output=True, text=True, timeout=60)
+        require(result.returncode == 0, f"restoration refused by the selected reader (exit {result.returncode})")
+        require(json.loads(result.stdout)["verification_id"] == verification_id, "restored registration mismatch")
+        ready = stage / "ready.sqlite3"
+        snapshot(probe.parent / "psyche.sqlite3", ready)
+        config = write_config(directory, stage / "ready.toml")
+        directory.mkdir(mode=0o700)
+        db = directory / "psyche.sqlite3"
+        try:
+            ready.rename(db)
+            config.rename(directory / "psyche.toml")
+        except OSError:
+            db.unlink(missing_ok=True)
+            directory.rmdir()
+            raise
+    return directory / "psyche.toml"
 
 
 def logical_digest(path):
@@ -127,6 +155,16 @@ def run(args):
                     if not accepts:
                         require(db.read_bytes() == before, f"refusal modified {name}")
 
+            if not compatible:
+                refused = root / f"{name}-refused-restore"
+                try:
+                    restore_for_reader(seed, refused, earlier, expected[state]["summary"]["verification_id"])
+                except ValueError as error:
+                    require(str(error) == "restoration refused by the selected reader (exit 5)", "wrong restore refusal")
+                else:
+                    raise ValueError("incompatible backup was made available to the old reader")
+                require(not refused.exists(), "refused restore left a destination")
+
             # Save the pre-upgrade checkpoint only after the old installation opens it.
             # Preserve the incompatible store separately when rolling the installation back.
             prior_name = f"{args.earlier_format}-{state}"
@@ -138,7 +176,7 @@ def run(args):
             observe(earlier, prior, "show", expected[state], True)
             backup = root / f"{name}-backup.sqlite3"
             snapshot(prior_db, backup)
-            recovered = restore(backup, root / f"{name}-restore")
+            recovered = restore_for_reader(backup, root / f"{name}-restore", earlier, expected[state]["summary"]["verification_id"])
             for _ in range(2):
                 observe(earlier, recovered, "show", expected[state], True)
             require(logical_digest(recovered.parent / "psyche.sqlite3") == logical_digest(prior_db),
@@ -160,9 +198,12 @@ def main():
     recover = commands.add_parser("restore", help="restore a checkpoint into a fresh private directory")
     recover.add_argument("--checkpoint", type=Path, required=True)
     recover.add_argument("--into", type=Path, required=True)
+    recover.add_argument("--reader", required=True, type=Path, help="installed launcher intended for the rollback")
+    recover.add_argument("--verification-id", required=True, help="registration to reopen before publishing the copy")
     args = parser.parse_args()
     if args.command == "restore":
-        print(restore(args.checkpoint.resolve(strict=True), args.into.resolve()))
+        print(restore_for_reader(args.checkpoint.resolve(strict=True), args.into.resolve(),
+                                 args.reader.resolve(strict=True), args.verification_id))
     else:
         print(json.dumps(run(args), indent=2))
 

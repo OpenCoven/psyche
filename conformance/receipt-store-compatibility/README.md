@@ -17,11 +17,13 @@ The runner checks the uncompressed SHA-256 of each historical checkpoint and use
 Before upgrading, save a consistent checkpoint, record its hash and test the intended older launcher against a disposable restoration. Keep the post-upgrade store and its SQLite sidecars together. If the older reader refuses that store, use the repaired reader to inspect its later observations. To return to the earlier installation, restore its compatible pre-upgrade checkpoint into a new private directory. That checkpoint contains observations only through the backup time. The operator is responsible for reconciling later observations before resuming writes.
 
 ```sh
-python3 conformance/receipt-store-compatibility/replay.py restore --checkpoint "$before_upgrade" --into "$fresh_directory"
+python3 conformance/receipt-store-compatibility/replay.py restore --checkpoint "$before_upgrade" --into "$fresh_directory" --reader "$old_launcher" --verification-id "$verification_id"
 "$old_launcher" --config "$fresh_directory/psyche.toml" verification show "$verification_id"
 ```
 
-The command uses SQLite’s online backup API, including committed WAL frames. It requires a new destination directory and emits a local inspection configuration. Keep the preserved newer state available for reopening with the repaired reader. A compatible backup or a compatible reader is necessary for recovery.
+The command uses SQLite’s online backup API, including committed WAL frames. It checks the named registration through the selected installed reader on a disposable copy, then writes the restored database and its local inspection configuration into a new destination directory. A reader refusal leaves the requested destination uncreated. In the macOS rehearsal, the main SQLite file still contained one observation while the WAL held a second committed observation. The restore recovered both in LF and CRLF stores, including the original receipt and the subsequent denial. [WAL and refusal results](evidence/restore-rehearsal.json)
+
+Keep the preserved newer state available for reopening with the repaired reader. A compatible backup or a compatible reader is necessary for recovery.
 
 ## Fixture provenance
 
