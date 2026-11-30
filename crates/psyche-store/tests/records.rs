@@ -2590,33 +2590,80 @@ proptest::proptest! {
 fn approval_response_and_consumption_ingest_round_trip_and_survive_prune() {
     let (mut store, _dir) = test_store();
     let core_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../psyche-core/tests/fixtures");
-    for (file, kind) in [
-        ("approval-response.json", SchemaKind::ApprovalResponse),
-        ("approval-consumption.json", SchemaKind::ApprovalConsumption),
-    ] {
-        let bytes = std::fs::read(core_fixtures.join(file)).unwrap();
-        let document = psyche_core::contracts::decode_document(&bytes).unwrap();
-        let id = document.persistable_record_id().unwrap().clone();
-        assert!(matches!(
-            store.ingest(&bytes).unwrap(),
-            IngestOutcome::Inserted
-        ));
-        // Re-ingesting identical bytes is idempotent and appends nothing.
-        store.ingest(&bytes).unwrap();
-        assert_eq!(store.count_records(kind).unwrap(), 1, "{file}");
-        assert_eq!(store.load(kind, &id).unwrap(), Some(document), "{file}");
-        assert_eq!(
-            store.load_canonical_bytes(kind, &id).unwrap(),
-            Some(bytes),
-            "{file}"
-        );
-    }
+    let bytes = std::fs::read(core_fixtures.join("approval-response.json")).unwrap();
+    let document = psyche_core::contracts::decode_document(&bytes).unwrap();
+    let id = document.persistable_record_id().unwrap().clone();
+    assert!(matches!(
+        store.ingest(&bytes).unwrap(),
+        IngestOutcome::Inserted
+    ));
+    // Re-ingesting identical bytes is idempotent and appends nothing.
+    store.ingest(&bytes).unwrap();
+    assert_eq!(
+        store.count_records(SchemaKind::ApprovalResponse).unwrap(),
+        1
+    );
+    assert_eq!(
+        store.load(SchemaKind::ApprovalResponse, &id).unwrap(),
+        Some(document)
+    );
+    assert_eq!(
+        store
+            .load_canonical_bytes(SchemaKind::ApprovalResponse, &id)
+            .unwrap(),
+        Some(bytes)
+    );
+
+    // A consumption is written only through admission (#87), so the generic
+    // path refuses it and writes nothing.
+    let consumption = std::fs::read(core_fixtures.join("approval-consumption.json")).unwrap();
+    assert!(matches!(
+        store.ingest(&consumption),
+        Err(StoreError::AdmissionDenied {
+            kind: SchemaKind::ApprovalConsumption,
+            reason: psyche_store::AdmissionDenial::KindRequiresAdmission,
+            ..
+        })
+    ));
+    assert_eq!(
+        store
+            .count_records(SchemaKind::ApprovalConsumption)
+            .unwrap(),
+        0
+    );
+
+    // Admit the linked vector set so a consumption row is stored, then
+    // reload it canonically.
+    let vectors = core_fixtures.join("vectors");
+    store
+        .ingest(&std::fs::read(vectors.join("psyche.approval.v1.json")).unwrap())
+        .unwrap();
+    store
+        .ingest(&std::fs::read(vectors.join("psyche.approval_response.v1.json")).unwrap())
+        .unwrap();
+    let consumption = std::fs::read(vectors.join("psyche.approval_consumption.v1.json")).unwrap();
+    let CanonicalDocument::ApprovalConsumption(admitted) =
+        psyche_core::contracts::decode_document(&consumption).unwrap()
+    else {
+        panic!("not a consumption");
+    };
+    store.admit_approval_consumption(&admitted).unwrap();
+    assert_eq!(
+        store
+            .load_canonical_bytes(
+                SchemaKind::ApprovalConsumption,
+                &admitted.approval_consumption_id
+            )
+            .unwrap(),
+        Some(consumption)
+    );
+
     // Prune revalidates every stored row through the kind table, so a kind
     // missing from it would surface here as database corruption.
     store.prune(at("2026-08-06T00:00:00Z")).unwrap();
     assert_eq!(
         store.count_records(SchemaKind::ApprovalResponse).unwrap(),
-        1
+        2
     );
     assert_eq!(
         store
