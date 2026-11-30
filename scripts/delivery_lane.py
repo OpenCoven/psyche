@@ -170,9 +170,16 @@ def reconcile(holder, *, journal, creator_id):
             if not eligible(pulls, holder) or inventory(open_pulls()) != pulls:
                 raise LaneError("exact holder, label, unique SHA and stable inventory are required")
             _write(db, holder[1], "success", f"Delivery lane held by #{holder[0]}", creator_id)
-            if inventory(open_pulls()) != pulls:
-                _block(db, holder[1], "Pull inventory changed; reacquire the delivery lane", creator_id)
-                raise LaneError("pull inventory changed during grant")
-            return holder
+            confirmed = False
+            try:
+                confirmed = inventory(open_pulls()) == pulls
+                if not confirmed:
+                    raise LaneError("pull inventory changed during grant")
+                return holder
+            finally:
+                if not confirmed:
+                    # Record revocation intent before contacting GitHub again. A failed
+                    # read or uncertain revoke must block every subsequent transfer.
+                    _write(db, holder[1], "failure", "Unverified inventory; reacquire the delivery lane", creator_id)
     except (KeyError, TypeError, ValueError, sqlite3.Error, OSError, subprocess.SubprocessError) as exc:
         raise LaneError("unverified controller status or inventory") from exc

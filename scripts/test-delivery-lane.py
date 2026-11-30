@@ -130,6 +130,27 @@ class PublisherTests(unittest.TestCase):
             self.reconcile(1)
         self.assertFalse(self.green())
 
+    def test_unavailable_final_inventory_revokes_or_persists_revocation(self):
+        for stop in (None, "before", "after"):
+            with self.subTest(stop=stop):
+                self.journal = self.journal.with_name(f"final-{stop}.db")
+                lane.initialize_journal(self.journal)
+                self.statuses.clear()
+                self.writes.clear()
+                self.interrupt = (stop, 4)
+                with patch.object(lane, "open_pulls", side_effect=[self.pulls, self.pulls, OSError("unavailable")]):
+                    with self.assertRaises(lane.LaneError):
+                        self.reconcile(1)
+                if stop == "before":
+                    # Its late arrival is still possible, so restart cannot authorize a new holder.
+                    count = len(self.writes)
+                    with self.assertRaises(lane.LaneError):
+                        self.reconcile(1)
+                    self.assertEqual(len(self.writes), count)
+                else:
+                    self.assertFalse(self.green())
+                    self.assertIsNone(self.reconcile(None))
+
     def test_changed_inventory_before_grant_withholds(self):
         self.after_write = lambda state: self.pulls.clear()
         with self.assertRaises(lane.LaneError):

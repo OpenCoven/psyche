@@ -1,6 +1,8 @@
 """Exercise persisted controller transitions with an in-memory GitHub substitute."""
 from contextlib import closing
 import json
+import os
+import sys
 import subprocess
 import sqlite3
 import tempfile
@@ -65,6 +67,17 @@ class ControllerTests(unittest.TestCase):
             self.run_action("merge", A)
         self.assertEqual(self.writes, 0)
 
+    def test_failed_transfer_cannot_be_completed_by_a_later_merge(self):
+        self.run_action("transfer", A)
+        with patch.object(self, "publish", side_effect=[None, TimeoutError()]), self.assertRaises(TimeoutError):
+            self.run_action("transfer", B)
+        for prior in (A, B):
+            with self.assertRaises(c.Refusal):
+                self.run_action("merge", prior)
+        self.assertEqual(self.writes, 0)
+        self.run_action("transfer", B)
+        self.assertEqual(self.grant, B)
+
     def test_unknown_merge_freezes_transfers_and_restarts_without_resubmission(self):
         self.run_action("transfer", A)
         with self.assertRaises(TimeoutError):
@@ -118,6 +131,38 @@ class ControllerTests(unittest.TestCase):
         with patch.object(self, "publish", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             self.run_action("merge", A)
         self.assertEqual(self.writes, 0)
+
+
+@unittest.skipUnless(os.name == "posix", "the provisioned controller host uses POSIX locks")
+class ProcessLockTests(unittest.TestCase):
+    def test_entrypoint_holds_lock_through_reconciliation(self):
+        # A second process attempts the same OS lock while the real entrypoint is
+        # inside operate(), then after it returns.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            def competing_process():
+                code = ("import fcntl,sys; f=open(sys.argv[1]); "
+                        "fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)")
+                return subprocess.run([sys.executable, "-c", code, str(directory / "lock")],
+                                      capture_output=True, text=True)
+
+            def observe(*args):
+                attempt = competing_process()
+                self.assertNotEqual(attempt.returncode, 0)
+                self.assertIn("BlockingIOError", attempt.stderr)
+
+            with closing(sqlite3.connect(directory / "lane.sqlite3")):
+                pass
+            env = {"PSYCHE_DELIVERY_DIRECTORY": tmp, "PSYCHE_DELIVERY_APP_ID": "42",
+                   "PSYCHE_LANE_STATUS_CREATOR_ID": "17", "GH_TOKEN": "ghs_local_fixture"}
+            with patch.dict(os.environ, env), patch.object(sys, "argv", ["controller", "release"]), \
+                    patch.object(c, "verify_policy"), patch.object(c, "operate", side_effect=observe):
+                original = os.umask(0o077)
+                try:
+                    c.main()
+                finally:
+                    os.umask(original)
+            self.assertEqual(competing_process().returncode, 0)
 
 
 class PushTests(unittest.TestCase):

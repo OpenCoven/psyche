@@ -151,12 +151,15 @@ def operate(db, action, holder, reconcile, *, read_proposal=proposal, request=ap
     if action == "recover":
         raise Refusal("no pending merge")
     if action in ("transfer", "release"):
-        reconcile(None)
-        wanted = holder if action == "transfer" else (None, None)
+        # A failed or interrupted transfer must leave neither participant authorized.
         with db:
-            db.execute("UPDATE lane SET number=?,head=? WHERE id=1", wanted)
-        if action == "transfer" and reconcile(holder) != holder:
-            raise Refusal("publisher did not verify selected holder")
+            db.execute("UPDATE lane SET number=NULL,head=NULL WHERE id=1")
+        reconcile(None)
+        if action == "transfer":
+            if reconcile(holder) != holder:
+                raise Refusal("publisher did not verify selected holder")
+            with db:
+                db.execute("UPDATE lane SET number=?,head=? WHERE id=1", holder)
         return
     if action != "merge" or holder != (number, head) or reconcile(holder) != holder:
         raise Refusal("merge request does not hold the verified lane")
