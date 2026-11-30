@@ -165,6 +165,7 @@ pub(crate) mod strict_string_map {
     }
 }
 
+pub mod approval;
 pub mod build_receipt;
 pub mod error;
 pub mod execution;
@@ -174,6 +175,7 @@ pub mod identity;
 pub mod intent;
 pub mod surface;
 
+pub use approval::{ApprovalConsumption, ApprovalResponse};
 pub use error::ErrorEnvelope;
 pub use execution::ExecutionBinding;
 pub use foundation::{Addon, Approval, Budget, Delegation, Evidence, Recovery, Verdict};
@@ -291,7 +293,7 @@ pub enum ContractError {
     DocumentTooLarge,
 }
 
-/// The fifteen kinds of record this build persists, each identified by a
+/// The seventeen kinds of record this build persists, each identified by a
 /// stable four-character prefix baked into every [`crate::id::RecordId`] of
 /// that kind.
 ///
@@ -332,11 +334,15 @@ pub enum RecordKind {
     /// `del_` — a delivery record. Not to be confused with `dly_`, which this
     /// build never accepts.
     Delivery,
+    /// `aps_` — an append-only response to an approval request.
+    ApprovalResponse,
+    /// `apc_` — an append-only consumption of an approved response.
+    ApprovalConsumption,
 }
 
 impl RecordKind {
     /// Every [`RecordKind`] this build defines, in declaration order.
-    pub const ALL: [RecordKind; 15] = [
+    pub const ALL: [RecordKind; 17] = [
         RecordKind::IdentitySnapshot,
         RecordKind::Intent,
         RecordKind::Graph,
@@ -352,6 +358,8 @@ impl RecordKind {
         RecordKind::SurfaceEvent,
         RecordKind::SurfaceEffect,
         RecordKind::Delivery,
+        RecordKind::ApprovalResponse,
+        RecordKind::ApprovalConsumption,
     ];
 
     /// The stable four-character prefix every `RecordId` of this kind begins
@@ -373,11 +381,13 @@ impl RecordKind {
             RecordKind::SurfaceEvent => "sev_",
             RecordKind::SurfaceEffect => "sfx_",
             RecordKind::Delivery => "del_",
+            RecordKind::ApprovalResponse => "aps_",
+            RecordKind::ApprovalConsumption => "apc_",
         }
     }
 }
 
-/// The sixteen record/document shapes this build's schema registry knows
+/// The eighteen record/document shapes this build's schema registry knows
 /// about, one of which (`Error`) never round-trips through a `RecordKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -412,15 +422,19 @@ pub enum SchemaKind {
     SurfaceEffect,
     /// `psyche.delivery.vN`
     Delivery,
+    /// `psyche.approval_response.vN`
+    ApprovalResponse,
+    /// `psyche.approval_consumption.vN`
+    ApprovalConsumption,
     /// `psyche.error.vN` — an error document. Never a stored record, so it
     /// has no corresponding `RecordKind`.
     Error,
 }
 
 impl SchemaKind {
-    /// All sixteen kinds, in the order their canonical strings are listed in
+    /// All eighteen kinds, in the order their canonical strings are listed in
     /// the registry.
-    const ALL: [SchemaKind; 16] = [
+    const ALL: [SchemaKind; 18] = [
         SchemaKind::IdentitySnapshot,
         SchemaKind::Intent,
         SchemaKind::SurfaceEvent,
@@ -436,6 +450,8 @@ impl SchemaKind {
         SchemaKind::Addon,
         SchemaKind::SurfaceEffect,
         SchemaKind::Delivery,
+        SchemaKind::ApprovalResponse,
+        SchemaKind::ApprovalConsumption,
         SchemaKind::Error,
     ];
 
@@ -458,6 +474,8 @@ impl SchemaKind {
             SchemaKind::Addon => "addon",
             SchemaKind::SurfaceEffect => "surface_effect",
             SchemaKind::Delivery => "delivery",
+            SchemaKind::ApprovalResponse => "approval_response",
+            SchemaKind::ApprovalConsumption => "approval_consumption",
             SchemaKind::Error => "error",
         }
     }
@@ -491,6 +509,8 @@ impl SchemaKind {
             SchemaKind::Addon => Some(RecordKind::Addon),
             SchemaKind::SurfaceEffect => Some(RecordKind::SurfaceEffect),
             SchemaKind::Delivery => Some(RecordKind::Delivery),
+            SchemaKind::ApprovalResponse => Some(RecordKind::ApprovalResponse),
+            SchemaKind::ApprovalConsumption => Some(RecordKind::ApprovalConsumption),
             SchemaKind::Error => None,
         }
     }
@@ -518,7 +538,7 @@ const MAX_RETAINED_SCHEMA_VERSION_BYTES: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SchemaVersion {
-    /// Which of the sixteen registry kinds this version names.
+    /// Which of the eighteen registry kinds this version names.
     pub kind: SchemaKind,
     /// The major version declared. This build only accepts `1`.
     pub major: u16,
@@ -860,6 +880,10 @@ pub enum CanonicalDocument {
     SurfaceEffect(SurfaceEffect),
     /// Delivery.
     Delivery(Delivery),
+    /// Approval response.
+    ApprovalResponse(ApprovalResponse),
+    /// Approval consumption.
+    ApprovalConsumption(ApprovalConsumption),
     /// Non-persistable typed error envelope.
     Error(ErrorEnvelope),
 }
@@ -883,6 +907,8 @@ impl CanonicalDocument {
             Self::Addon(v) => v.validate(),
             Self::SurfaceEffect(v) => v.validate(),
             Self::Delivery(v) => v.validate(),
+            Self::ApprovalResponse(v) => v.validate(),
+            Self::ApprovalConsumption(v) => v.validate(),
             Self::Error(v) => v.validate(),
         }?;
         if crate::digest::canonical_bytes(self)?.len() > MAX_DOCUMENT_BYTES {
@@ -909,6 +935,8 @@ impl CanonicalDocument {
             Self::Addon(v) => v.schema_version(),
             Self::SurfaceEffect(v) => v.schema_version(),
             Self::Delivery(v) => v.schema_version(),
+            Self::ApprovalResponse(v) => v.schema_version(),
+            Self::ApprovalConsumption(v) => v.schema_version(),
             Self::Error(v) => v.schema_version,
         }
     }
@@ -931,6 +959,8 @@ impl CanonicalDocument {
             Self::Addon(v) => Some(v.record_id()),
             Self::SurfaceEffect(v) => Some(v.record_id()),
             Self::Delivery(v) => Some(v.record_id()),
+            Self::ApprovalResponse(v) => Some(v.record_id()),
+            Self::ApprovalConsumption(v) => Some(v.record_id()),
             Self::Error(_) => None,
         }
     }
@@ -967,6 +997,12 @@ pub fn decode_document(bytes: &[u8]) -> Result<CanonicalDocument, ContractError>
         SchemaKind::Addon => decode(value, CanonicalDocument::Addon, schema.kind)?,
         SchemaKind::SurfaceEffect => decode(value, CanonicalDocument::SurfaceEffect, schema.kind)?,
         SchemaKind::Delivery => decode(value, CanonicalDocument::Delivery, schema.kind)?,
+        SchemaKind::ApprovalResponse => {
+            decode(value, CanonicalDocument::ApprovalResponse, schema.kind)?
+        }
+        SchemaKind::ApprovalConsumption => {
+            decode(value, CanonicalDocument::ApprovalConsumption, schema.kind)?
+        }
         SchemaKind::Error => CanonicalDocument::Error(ErrorEnvelope::decode(value)?),
     };
     document.validate()?;
@@ -1301,6 +1337,13 @@ fn inspect_typed_enums(value: &Value, schema: SchemaKind) -> Result<(), Contract
             schema,
             "code",
         ),
+        SchemaKind::ApprovalResponse => inspect_enum(
+            value,
+            &["decision"],
+            &["approved", "denied", "expired", "withdrawn"],
+            schema,
+            "decision",
+        ),
         SchemaKind::IdentitySnapshot
         | SchemaKind::Intent
         | SchemaKind::SurfaceEvent
@@ -1311,7 +1354,8 @@ fn inspect_typed_enums(value: &Value, schema: SchemaKind) -> Result<(), Contract
         | SchemaKind::Verdict
         | SchemaKind::Recovery
         | SchemaKind::Addon
-        | SchemaKind::SurfaceEffect => Ok(()),
+        | SchemaKind::SurfaceEffect
+        | SchemaKind::ApprovalConsumption => Ok(()),
     }
 }
 
@@ -1572,8 +1616,8 @@ mod tests {
     }
 
     #[test]
-    fn record_kind_all_has_exactly_fifteen_entries() {
-        assert_eq!(RecordKind::ALL.len(), 15);
+    fn record_kind_all_has_exactly_seventeen_entries() {
+        assert_eq!(RecordKind::ALL.len(), 17);
     }
 
     #[test]
@@ -1591,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_accepts_exactly_the_sixteen_known_strings() {
+    fn schema_version_accepts_exactly_the_eighteen_known_strings() {
         for known in [
             "psyche.identity_snapshot.v1",
             "psyche.intent.v1",
@@ -1608,6 +1652,8 @@ mod tests {
             "psyche.addon.v1",
             "psyche.surface_effect.v1",
             "psyche.delivery.v1",
+            "psyche.approval_response.v1",
+            "psyche.approval_consumption.v1",
             "psyche.error.v1",
         ] {
             let parsed = SchemaVersion::parse(known).unwrap_or_else(|err| {

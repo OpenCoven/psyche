@@ -2585,3 +2585,43 @@ proptest::proptest! {
         proptest::prop_assert_eq!(before, after);
     }
 }
+
+#[test]
+fn approval_response_and_consumption_ingest_round_trip_and_survive_prune() {
+    let (mut store, _dir) = test_store();
+    let core_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../psyche-core/tests/fixtures");
+    for (file, kind) in [
+        ("approval-response.json", SchemaKind::ApprovalResponse),
+        ("approval-consumption.json", SchemaKind::ApprovalConsumption),
+    ] {
+        let bytes = std::fs::read(core_fixtures.join(file)).unwrap();
+        let document = psyche_core::contracts::decode_document(&bytes).unwrap();
+        let id = document.persistable_record_id().unwrap().clone();
+        assert!(matches!(
+            store.ingest(&bytes).unwrap(),
+            IngestOutcome::Inserted
+        ));
+        // Re-ingesting identical bytes is idempotent and appends nothing.
+        store.ingest(&bytes).unwrap();
+        assert_eq!(store.count_records(kind).unwrap(), 1, "{file}");
+        assert_eq!(store.load(kind, &id).unwrap(), Some(document), "{file}");
+        assert_eq!(
+            store.load_canonical_bytes(kind, &id).unwrap(),
+            Some(bytes),
+            "{file}"
+        );
+    }
+    // Prune revalidates every stored row through the kind table, so a kind
+    // missing from it would surface here as database corruption.
+    store.prune(at("2026-08-06T00:00:00Z")).unwrap();
+    assert_eq!(
+        store.count_records(SchemaKind::ApprovalResponse).unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .count_records(SchemaKind::ApprovalConsumption)
+            .unwrap(),
+        1
+    );
+}
