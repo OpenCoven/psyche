@@ -31,6 +31,28 @@ in this build.
 | `psyche stop` | **Nothing.** There is no daemon IPC in this build. Exits 4. |
 | `psyche status` | Reports that it could not observe a state, and why. |
 | `psyche doctor` | Runs local, credential-free environment checks. |
+| `psyche verification submit` | Registers the canonical request, independently observed Build context and operator-selected issuer policy. Prints a local verification ID. |
+| `psyche verification supply ID` | Runs the pinned experimental verifier against the registered inputs and candidate evidence. Prints the resulting decision and original receipt digest. |
+| `psyche verification show ID` | Reads the latest decision and original evidence digest from the local store in a fresh process. |
+| `psyche verification list [--limit N] [--after ID]` | Lists saved verifications in the configured store with their native context and current decision. |
+| `psyche verification history ID` | Shows the initial registration, ordered evidence observations, and the current summary with the retained original receipt digest. |
+
+The verification commands print JSON. A successful registration or lookup exits 0. Supplying evidence exits 0 for a verified binding and 5 for an unknown, denied or quarantined result. The native outcome comes from the original Build context. `original_result` and `original_receipt_digest` identify the first authenticated receipt, including an ambiguous receipt. Each disposition leaves dispatch disabled. The five-minute walkthrough includes a signed conflict, a lost acknowledgment, restart and a native handler witness. [Run the operator demo](../profiles/operator-demo/README.md)
+
+Give the next operator the path to the saved session's configuration. From a fresh shell with the `psyche` binary on PATH, list the saved requests, then use a returned `verification_id` to inspect its evidence history.
+
+```sh
+psyche --config "$config" verification list
+psyche --config "$config" verification history "$id"
+```
+
+List returns an `entries` array in verification-ID order. Each entry identifies the request, native task and operation, and includes the native outcome, current decision and retained receipt digest. The default page size is 20. Use `--limit` from 1 to 100 and pass the returned `next_after` value to `--after` for the next page. A null cursor marks the end. Each command reads a single consistent snapshot. A missing database or an initialized store with no saved verifications returns an empty list.
+
+History reports the initial `registration`, followed by `observations` in one-based sequence order and a final `summary`. In each observation, `verifier_code` records the verifier's decision and `code` records the effective decision after comparing it with any retained original. Use `missing_evidence` to identify missing inputs and `summary.original_receipt_digest` to identify the first authenticated receipt. An ambiguous native outcome can have an authenticated receipt and still require reconciliation. A missing verification ID or damaged selected history returns an error without a partial report.
+
+List and history open the configured database read-only. They work with saved sessions from the original operator walkthrough. SQLite may use WAL coordination files when reading an existing database. Inspection leaves the logical store unchanged and cannot dispatch an action. Reports contain correlation metadata and digests. The raw receipt bytes, binding, signature, and trusted signer policy remain private.
+
+`missing_evidence` lists the files the operator still needs to supply for the latest submission. On registration these are `receipt`, `binding` and `signature`. An empty receipt also counts as missing. A malformed binding or signature can be present and still fail verification.
 
 `psyche stop` is listed as unimplemented rather than quietly returning 0 because
 `psyche stop && deploy` would otherwise read "the old daemon is gone" when

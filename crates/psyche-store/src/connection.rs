@@ -28,10 +28,7 @@ pub(crate) enum DatabaseFileState {
 
 pub(crate) fn prepare(path: &Path) -> Result<(PathBuf, DatabaseFileState), StoreError> {
     validate_path(path)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = database_parent(path);
     prepare_data_dir(parent)?;
     let state = prepare_database_file(path)?;
     let open_path = database_open_path(path)?;
@@ -210,6 +207,40 @@ fn ensure_local_database_file(_path: &Path) -> Result<(), StoreError> {
 #[cfg(not(unix))]
 fn ensure_local_database_file(path: &Path) -> Result<(), StoreError> {
     ensure_local_filesystem(path)
+}
+
+/// Opens an existing private ledger without preparing storage, tightening permissions, or migrating.
+pub(crate) fn open_existing_reader(path: &Path) -> Result<Option<Connection>, StoreError> {
+    validate_path(path)?;
+    let parent = database_parent(path);
+    ensure_local_filesystem(parent)?;
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) => validate_parent_metadata(&metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::directory_operation(error)),
+    }
+    let path = database_open_path(path)?;
+    validate_sidecars(&path)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => validate_database_metadata(&metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            for sidecar in sqlite_sidecar_paths(&path) {
+                if existing_file_len(&sidecar)?.is_some() {
+                    return Err(StoreError::DatabaseCorruption);
+                }
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(StoreError::file_operation(error)),
+    }
+    ensure_local_database_file(&path)?;
+    // Reject future schemas without even asking SQLite to open a WAL read transaction.
+    if let Some(found) = file_user_version(&path)?
+        && found > crate::CURRENT_DATABASE_VERSION
+    {
+        return Err(StoreError::UnsupportedDatabaseVersion { found });
+    }
+    open_read_only(&path).map(Some)
 }
 
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, StoreError> {
@@ -668,11 +699,14 @@ fn prepare_database_file(path: &Path) -> Result<DatabaseFileState, StoreError> {
     Ok(state)
 }
 
-fn database_open_path(path: &Path) -> Result<PathBuf, StoreError> {
-    let parent = path
-        .parent()
+fn database_parent(path: &Path) -> &Path {
+    path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn database_open_path(path: &Path) -> Result<PathBuf, StoreError> {
+    let parent = database_parent(path);
     let parent = fs::canonicalize(parent).map_err(StoreError::directory_operation)?;
     let file_name = path.file_name().ok_or(StoreError::InvalidDatabasePath)?;
     Ok(parent.join(file_name))

@@ -10,21 +10,23 @@ Psyche Build is the first planned reference client; it is not the protocol owner
 
 ## Start here
 
-1. Read `README.md`.
+1. Read [README.md](README.md) for setup and [STATE.md](STATE.md) for the latest verified handoff.
 2. Read `docs/ROADMAP.md` and confirm the work has an owning issue.
 3. Read `docs/PROTOCOL-OWNERSHIP.md` before changing a cross-repository boundary.
 4. Read the scoped architecture/testing documents relevant to the change.
-5. Run `./scripts/agent-bootstrap`.
-6. Run `./scripts/agent-check fast` before editing and after each bounded slice.
-7. Run `./scripts/agent-check full` before requesting review.
+5. Look up the type, table or test in `docs/CODEMAP.md` before searching the tree.
+6. Run `./scripts/agent-bootstrap`.
+7. Run `./scripts/agent-check fast` before editing and after each bounded slice.
+8. Run `./scripts/agent-check full` before requesting review.
 
 ## Canonical documents
 
 - Architecture and dependency direction: `docs/ARCHITECTURE.md`
 - Protocol/schema inventory: `docs/SCHEMAS.md`
 - Deterministic evidence model: `docs/TESTING.md`
+- Code map, where each record, digest, lifecycle rule and its tests live: `docs/CODEMAP.md`
 - Historic G2 evidence: `docs/G2-EVIDENCE.md`
-- Current G2 scope policy and attestation status: `scripts/g2-attestation-scope.json`, `docs/G2-SCOPE-EVIDENCE.md`
+- Current G2 scope policy, what a protected change requires, and attestation status: `docs/G2-ATTESTATION-SCOPE.md`, `scripts/g2-attestation-scope.json`, `docs/G2-SCOPE-EVIDENCE.md`
 - CLI boundary: `docs/CLI.md`
 - Configuration: `docs/CONFIGURATION.md`
 - Program roadmap: `docs/ROADMAP.md`
@@ -101,7 +103,7 @@ The G2 scope defaults every unlisted path to protected. Its manifest lists the e
 
 ## Generated and evidence files
 
-`agent/manifest.yaml` lists the protected review surfaces, verification commands and required handoff evidence. No generated repository paths are currently declared. Do not edit generated artifacts manually. Use the documented generator or update the generator and artifact in the same PR.
+`agent/manifest.yaml` lists the protected review surfaces, verification commands and required handoff evidence. Its declared generated paths are the experimental canonical vector set and its `SHA256SUMS` index under `crates/psyche-core/tests/fixtures/vectors/`, regenerated only by the command in that directory's README, and the first Build profile's `profiles/first-build-profile/denials.json`, regenerated only by `make_denials.py` beside it. Do not edit generated artifacts manually. Use the documented generator or update the generator and artifact in the same PR.
 
 `docs/G2-EVIDENCE.md` is retained evidence tied to immutable commits and runs. It is not a mutable status dashboard. New evidence must identify source SHA, command, result, and immutable artifact/run.
 
