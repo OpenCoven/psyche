@@ -116,24 +116,25 @@ pub fn run_store_with_fault(path: &Path, fault_point: StoreFaultPoint) -> Result
     }
 }
 
-/// Admits one approval consumption through the production admission primitive
-/// inside an `IMMEDIATE` transaction, then aborts before commit.
+/// Admits one record of an admitted kind (approval consumption, lease or
+/// lease revocation) through the production admission primitive inside an
+/// `IMMEDIATE` transaction, then aborts before commit.
 ///
-/// The request and response it names must already be stored.
-pub fn run_admission_with_fault(path: &Path, consumption: &[u8]) -> Result<(), StoreError> {
-    let CanonicalDocument::ApprovalConsumption(consumption) =
-        psyche_core::contracts::decode_document(consumption)?
-    else {
-        return Err(StoreError::Contract(
-            psyche_core::contracts::ContractError::UnknownSchema,
-        ));
-    };
+/// The records it references must already be stored.
+pub fn run_admission_with_fault(path: &Path, document: &[u8]) -> Result<(), StoreError> {
+    let document = psyche_core::contracts::decode_document(document)?;
     let mut store = Store::open(path)?;
     let transaction = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::admission::admit_approval_consumption_in_transaction(&transaction, &consumption)?;
-    eprintln!("fault-ready:exit-after-admission-before-commit:consumption");
+    crate::admission::admit_document_in_transaction(&transaction, &document)?;
+    let label = match document {
+        CanonicalDocument::ApprovalConsumption(_) => "consumption",
+        CanonicalDocument::Lease(_) => "lease",
+        CanonicalDocument::LeaseRevocation(_) => "lease_revocation",
+        _ => "other",
+    };
+    eprintln!("fault-ready:exit-after-admission-before-commit:{label}");
     std::process::abort()
 }
 
