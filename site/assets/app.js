@@ -169,10 +169,13 @@
     }
   });
   // Browsers target the dialog itself for both backdrop clicks and clicks on its border.
+  // WebKit can report a tap on a fractional border at the preceding whole CSS pixel.
+  const beforeEdge = (point, edge) => point < (Number.isInteger(point) ? Math.floor(edge) : edge);
   const onBackdrop = (event) => {
     if (event.target !== dialog) return false;
     const { left, right, top, bottom } = dialog.getBoundingClientRect();
-    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    return beforeEdge(event.clientX, left) || event.clientX >= right ||
+      beforeEdge(event.clientY, top) || event.clientY >= bottom;
   };
   let pressedBackdrop = false;
   dialog.addEventListener('pointerdown', (event) => {
