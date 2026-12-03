@@ -43,3 +43,7 @@ The table lists, for each graph state and each node state, the states it may mov
 - Build's adoption of the projection, which is a Build decision under #13.
 
 Changing an edge means changing this file and `crates/psyche-core/src/contracts/transition_table.rs` together. No record, vector or schema depends on the table, and stored transitions keep their digests if it changes; a narrower table only makes `Store::audit_transitions` report more stored rows.
+
+## Store rollback
+
+Before enabling a writer that can add transition evidence, take and verify a consistent SQLite backup. A subsequent write can migrate the store from v1 to v2. Earlier readers refuse v2. To resume an earlier deployment, keep the newer store intact and restore the verified v1 backup to a separate location. The older snapshot contains history only through its backup point. Any later graph or lane transitions and their evidence remain in the preserved v2 store. Reopen that store with the compatible writer and audit the retained transitions before resuming from it. [Historical reader and restore procedure](../../conformance/receipt-store-compatibility/README.md)
