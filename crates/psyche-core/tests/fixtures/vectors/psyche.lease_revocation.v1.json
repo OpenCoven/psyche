@@ -1,0 +1,1 @@
+{"epoch":2,"lease_id":"lse_01J00000000000000000000002","lease_revocation_id":"lrv_01J00000000000000000000001","node_id":"nod_01J00000000000000000000002","reason":"authority_revoked","revoked_at":"2026-08-01T00:10:00Z","revoked_by_principal_id":"principal:synthetic-3","schema_version":"psyche.lease_revocation.v1"}

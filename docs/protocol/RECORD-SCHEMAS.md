@@ -70,7 +70,7 @@ The schemas describe each document in the encoding the decoder emits. `decode_do
 - **A unit enum variant as a one-member object.** `"state": {"running": null}` decodes as `"state": "running"`. Enum inspection looks only at strings, so this form also skips it. An unknown value in this form, such as `{"paused": null}`, is refused later, as a shape error and not as `UnknownEnumValue` (`..._unknown_as_single_key_object`).
 - **A closed object as a positional array.** `"provenance": ["home:synthetic-1", "resolver-synthetic-1"]` decodes as `familiar_home_id` and `resolver_version`, in the order the Rust type declares its fields. Where two members share a type, the array decodes in either order, with the values bound to whichever member sits at that position (`a_swapped_positional_array_binds_values_to_the_wrong_members`).
 
-The seven affected schemas reject both forms on purpose. Describing them would publish the Rust field order and serde's enum encoding as part of the contract. It would also mean rewriting each `if`/`then` condition, which compares a state with `const`: `{"not_requested": null}` takes the `else` branch. The canonical re-encoding of every such case is the ordinary form, which passes the schema. Each affected kind lists its cases in a decoder-only table, and `every_non_canonical_form_the_decoder_accepts_is_declared` searches every member of every accepted case for any form the decoder accepts that is not listed. The same search over the intent vector finds none (`intent_has_no_decoder_only_form`), so [INTENT-SCHEMA.md](INTENT-SCHEMA.md) needs no such table. Finding 9 below records the consequences for the #11 owner.
+The eight affected schemas reject both forms on purpose. Describing them would publish the Rust field order and serde's enum encoding as part of the contract. It would also mean rewriting each `if`/`then` condition, which compares a state with `const`: `{"not_requested": null}` takes the `else` branch. The canonical re-encoding of every such case is the ordinary form, which passes the schema. Each affected kind lists its cases in a decoder-only table, and `every_non_canonical_form_the_decoder_accepts_is_declared` searches every member of every accepted case for any form the decoder accepts that is not listed. The same search over the intent vector finds none (`intent_has_no_decoder_only_form`), so [INTENT-SCHEMA.md](INTENT-SCHEMA.md) needs no such table. Finding 9 below records the consequences for the #11 owner.
 
 ## Kinds
 
@@ -89,6 +89,8 @@ Kinds are ordered by #60's classification. "#11 minimum" names the kinds that ca
 | `approval` | `experimental` | none | [`psyche.approval.v1.schema.json`](../../schemas/psyche.approval.v1.schema.json) |
 | `approval_response` | `experimental`, outside #60 | none | [`psyche.approval_response.v1.schema.json`](../../schemas/psyche.approval_response.v1.schema.json) |
 | `approval_consumption` | `experimental`, outside #60 | none | [`psyche.approval_consumption.v1.schema.json`](../../schemas/psyche.approval_consumption.v1.schema.json) |
+| `lease` | `experimental`, outside #60 | none | [`psyche.lease.v1.schema.json`](../../schemas/psyche.lease.v1.schema.json) |
+| `lease_revocation` | `experimental`, outside #60 | none | [`psyche.lease_revocation.v1.schema.json`](../../schemas/psyche.lease_revocation.v1.schema.json) |
 | `evidence` | `experimental` | none | [`psyche.evidence.v1.schema.json`](../../schemas/psyche.evidence.v1.schema.json) |
 | `verdict` | `experimental` | none | [`psyche.verdict.v1.schema.json`](../../schemas/psyche.verdict.v1.schema.json) |
 | `addon` | `experimental` | none | [`psyche.addon.v1.schema.json`](../../schemas/psyche.addon.v1.schema.json) |
@@ -358,6 +360,56 @@ Experimental row 7 record added by the #11 owner decision of 30 November 2026. I
 <!-- parser-only-cases:approval_consumption:end -->
 
 **Decoder behaviour recorded:** every rejection after the version probe surfaces as `InvalidShape { ApprovalConsumption, "document" }`. Consume-once, the approved decision, the action digest match and the expiry window are cross-record rules no single document can state. `psyche_core::contracts::approval::verify_approval_consumption` checks them against the request, the response and every prior consumption, and `crates/psyche-core/tests/approval_records.rs` pins one refusal code for each.
+
+## `lease`
+
+Experimental row 6 record added by the #11 owner decision of 30 November 2026. It is not in the #60 selection or the first-profile kit.
+
+**States:** `lease_id` with `lse_`, `predecessor_lease_id` with `lse_`, `null` or absent, and `node_id` with `nod_`. `holder_principal_id` and `policy_revision` are 1–255 long. `epoch` is 1 to 2^53−1. `capability` is a reason code: lowercase ASCII words joined by single underscores, starting with a letter, at most 128 long. `scope_digest`, `issued_at` and `expires_at` use the shared rules.
+
+<!-- parser-only-cases:lease:start -->
+| Case | Decoder result | Why a structural schema cannot state it |
+|---|---|---|
+| `holder_principal_id_multibyte_over_255_bytes` | `InvalidShape { Lease, "document" }` | Byte bound. |
+| `policy_revision_multibyte_over_255_bytes` | `InvalidShape { Lease, "document" }` | Byte bound. |
+| `epoch_integral_fraction` | `InvalidShape { Lease, "document" }` | Integer spelling. |
+| `epoch_exponent` | `InvalidShape { Lease, "document" }` | Integer spelling. |
+| `issued_at_impossible_date` | `InvalidShape { Lease, "document" }` | Calendar. |
+| `issued_at_leap_second_off_boundary` | `InvalidShape { Lease, "document" }` | Calendar. |
+| `expires_at_impossible_date` | `InvalidShape { Lease, "document" }` | Calendar. |
+| `expires_at_leap_second_off_boundary` | `InvalidShape { Lease, "document" }` | Calendar. |
+| `predecessor_is_itself` | `InvalidShape { Lease, "document" }` | Compares two members. |
+| `expires_at_equals_issued_at` | `InvalidShape { Lease, "document" }` | Compares two instants. |
+| `expires_at_before_issued_at` | `InvalidShape { Lease, "document" }` | Compares two instants. |
+<!-- parser-only-cases:lease:end -->
+
+**Decoder behaviour recorded:** every rejection after the version probe surfaces as `InvalidShape { Lease, "document" }`. Within one record the decoder requires `expires_at` strictly after `issued_at` and a predecessor other than the lease itself. Stale epochs, supersession by a later lease for the node, revocation, a wider or different capability or scope, and renewal are cross-record rules in `verify_lease_presentation` and `verify_lease_renewal`.
+
+## `lease_revocation`
+
+Experimental row 6 record added by the #11 owner decision of 30 November 2026. It is not in the #60 selection or the first-profile kit.
+
+**States:** `lease_revocation_id` with `lrv_`, `lease_id` with `lse_` and `node_id` with `nod_`. `epoch` is 1 to 2^53−1. `reason` is one of `released`, `superseded`, `authority_revoked` and `policy_changed`. `revoked_by_principal_id` is 1–255 long. `revoked_at` uses the shared rule.
+
+<!-- parser-only-cases:lease_revocation:start -->
+| Case | Decoder result | Why a structural schema cannot state it |
+|---|---|---|
+| `epoch_integral_fraction` | `InvalidShape { LeaseRevocation, "document" }` | Integer spelling. |
+| `epoch_exponent` | `InvalidShape { LeaseRevocation, "document" }` | Integer spelling. |
+| `revoked_by_principal_id_multibyte_over_255_bytes` | `InvalidShape { LeaseRevocation, "document" }` | Byte bound. |
+| `revoked_at_impossible_date` | `InvalidShape { LeaseRevocation, "document" }` | Calendar. |
+| `revoked_at_leap_second_off_boundary` | `InvalidShape { LeaseRevocation, "document" }` | Calendar. |
+<!-- parser-only-cases:lease_revocation:end -->
+
+[Decoder-only cases](#decoder-only-cases): the decoder accepts these and the schema rejects them.
+
+<!-- decoder-only-cases:lease_revocation:start -->
+| Case | Form |
+|---|---|
+| `reason_as_single_key_object` | `{"authority_revoked": null}` |
+<!-- decoder-only-cases:lease_revocation:end -->
+
+**Decoder behaviour recorded:** an unknown `reason` string is refused as `UnknownEnumValue { LeaseRevocation, "reason" }` before decoding. Expiry is not a revocation reason, because an expired lease needs no record. `fenced` is not one either, because fencing is held row 11. A non-string `reason` and every other rejection surface as `InvalidShape { LeaseRevocation, "document" }`. The decoder does not check that the node and epoch match the revoked lease, and `verify_lease_presentation` refuses a lease named by any revocation, consistent or not.
 
 ## `evidence`
 

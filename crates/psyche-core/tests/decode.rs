@@ -280,6 +280,8 @@ fn recognized_registry_entries_never_report_unknown_or_unsupported() {
         "delivery",
         "approval_response",
         "approval_consumption",
+        "lease",
+        "lease_revocation",
         "error",
     ] {
         let bytes = format!(r#"{{"schema_version":"psyche.{schema}.v1"}}"#);
