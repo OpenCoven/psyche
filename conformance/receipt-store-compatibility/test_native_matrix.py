@@ -42,6 +42,32 @@ class ProvenanceTests(unittest.TestCase):
                         downloads.fetch(1, 2, "a" * 64, Path(tmp) / "archive", "b" * 40)
                     self.assertFalse((Path(tmp) / "archive").exists())
 
+    def test_retained_release_is_bound_to_original_tag_and_delivered_tree(self):
+        release = {"id": downloads.RELEASE_ID, "tag_name": downloads.RELEASE_TAG, "draft": False}
+        ref = {"object": {"type": "commit", "sha": "a" * 40}}
+        with patch.object(downloads, "get", side_effect=[release, ref]):
+            self.assertIs(downloads.retained_release("a" * 40), release)
+        for bad in ({"id": 0}, {"tag_name": "moved"}, {"draft": True}):
+            with self.subTest(bad=bad), patch.object(downloads, "get", return_value=release | bad):
+                with self.assertRaisesRegex(ValueError, "release identity"):
+                    downloads.retained_release("a" * 40)
+        with patch.object(downloads, "get", side_effect=[release, ref]):
+            with self.assertRaisesRegex(ValueError, "tag differs"):
+                downloads.retained_release("b" * 40)
+
+    def test_retained_assets_require_exact_metadata(self):
+        artifact, (asset, size) = next(iter(downloads.RELEASE_ASSETS.items()))
+        digest = "a" * 64
+        correct = {"id": asset, "name": f"{artifact}.zip", "size": size, "digest": "sha256:" + digest,
+                   "state": "uploaded"}
+        for bad in ({"id": 1}, {"name": "substitute.zip"}, {"size": size + 1}, {"digest": "sha256:" + "b" * 64},
+                    {"state": "new"}):
+            with self.subTest(bad=bad), patch.object(downloads, "get") as get:
+                with self.assertRaisesRegex(ValueError, "retained asset"):
+                    downloads.fetch(artifact, 1, digest, Path("unused"), "c" * 40,
+                                    {"assets": [correct | bad]})
+                get.assert_not_called()
+
     def test_rollback_input_and_delivered_tree_must_bind(self):
         pins = {"landed": "a" * 40, "package_source": "b" * 40, "previous": matrix.PREVIOUS,
                 "archive_sha256": "e" * 64, "artifact_id": 1, "producer_run": 2, "main_push_run": 3}
