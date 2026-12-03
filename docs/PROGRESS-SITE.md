@@ -15,7 +15,7 @@ A contributor arriving from AGENTS.md should be able to answer three questions f
 
 **Historical qualified snapshot — receipt reader compatibility (#88).** The Windows and Linux matrix and Cody’s replay cover head `a221c5e1`. At 05:37 UTC on 3 December 2026, main was `32814a62` and the PR had advanced to `13a61173`. At that observation the page would show the new head awaiting qualification. A subsequent refresh moves #88 to shipped after observing [the delivered squash](https://github.com/OpenCoven/psyche/commit/872b5259ae06c50936b1cb80df78c4a50c877443) and links the main-push result. [Candidate](https://github.com/OpenCoven/psyche/pull/88) · [Qualification](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7284019439)
 
-**Blocked — controller activation (#80).** BunsDev selected a dedicated Psyche-only App. The service operator, durable host, installation-token broker and pause window remain open. Once provisioned, verify withdrawal of the prior grant and refusal of a competing actor. [Owner decision](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7287720594)
+**Deferred by the owner (#80).** BunsDev chose to retain the current protected delivery process. The dedicated Psyche-only App is reserved for a future cutover. When activation resumes, BunsDev will choose the operator, durable host, token broker and pause window, then test stale-grant withdrawal and competing-actor refusal. [Owner decision](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7369700118)
 
 ## Refresh and failure behavior
 
