@@ -1,6 +1,7 @@
 //! Durable SQLite substrate for Psyche contracts.
 
 mod admission;
+pub mod automation;
 mod connection;
 mod error;
 mod execution_bindings;

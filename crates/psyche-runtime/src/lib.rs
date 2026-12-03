@@ -887,3 +887,7 @@ looks_like_a_secret = "{secretish}"
         assert_eq!(rt.state(), LifecycleState::Stopped);
     }
 }
+
+pub mod automation;
+
+mod snapshot;
