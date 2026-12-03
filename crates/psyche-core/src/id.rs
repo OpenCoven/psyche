@@ -33,7 +33,7 @@ fn is_canonical_ulid(suffix: &str) -> bool {
         && matches!(bytes[0], b'0'..=b'7')
 }
 
-/// A validated identifier for one of the seventeen [`RecordKind`]s.
+/// A validated identifier for one of the nineteen [`RecordKind`]s.
 ///
 /// The stored string always has the shape `<prefix><26-char canonical
 /// ULID>`, where `<prefix>` is exactly the four characters
@@ -66,7 +66,7 @@ impl RecordId {
     }
 
     /// Validates `value` as a `RecordId`, determining its kind from whichever
-    /// of the seventeen fixed prefixes it begins with.
+    /// of the nineteen fixed prefixes it begins with.
     ///
     /// This is what `TryFrom<String>` (and so `serde` deserialization) uses:
     /// a deserializer has no way to supply an expected kind, so it must
@@ -128,7 +128,7 @@ impl From<RecordId> for String {
 
 /// A validated identifier for an ephemeral request, distinct from every
 /// [`RecordKind`] — a `RequestId` is never a stored record, so it is not one
-/// of the seventeen kinds and carries its own fixed `req_` prefix instead of
+/// of the nineteen kinds and carries its own fixed `req_` prefix instead of
 /// [`RecordKind::prefix`].
 #[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn record_id_all_seventeen_prefixes_round_trip_through_parse_any() {
+    fn record_id_all_nineteen_prefixes_round_trip_through_parse_any() {
         // Every declared kind's canonical prefix + a valid ULID must both
         // parse under its own kind and be recovered by `kind()` — pins that
         // `RecordKind::ALL`, `RecordKind::prefix`, and `parse_any`'s lookup
