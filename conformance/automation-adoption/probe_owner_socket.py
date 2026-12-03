@@ -1,6 +1,6 @@
 """Manual Unix controls for issue 18. Requires an installed Coven CLI and curl."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -51,6 +51,29 @@ def request(home, route, payload=None):
     return int(status), json.loads(data)
 
 
+def verify_unread_success(sock):
+    # Peek through the status line only. The response stays in the socket, and
+    # acknowledgement headers and body never enter the caller.
+    deadline = time.monotonic() + 10
+    size = 1
+    while size <= 1024:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "daemon did not finish its HTTP status line")
+        sock.settimeout(remaining)
+        line = sock.recv(size, socket.MSG_PEEK)
+        require(line, "daemon closed before its HTTP status line")
+        if line.endswith(b"\r\n"):
+            fields = line[:-2].split(b" ", 2)
+            require(len(fields) == 3 and fields[0] in (b"HTTP/1.0", b"HTTP/1.1")
+                    and fields[1] == b"200", "recovery did not return HTTP 200")
+            return
+        if len(line) == size:
+            size += 1
+        else:
+            time.sleep(0.01)
+    raise RuntimeError("daemon HTTP status line exceeds the probe limit")
+
+
 def drop_reply(home, payload, committed=None):
     # First delivery waits for a separately observed commit. During recovery,
     # wait for the daemon to start its HTTP response before dropping the socket.
@@ -62,7 +85,7 @@ def drop_reply(home, payload, committed=None):
         sock.sendall(b"POST /api/v1/actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                      + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
         if committed is None:
-            require(sock.recv(1, socket.MSG_PEEK) == b"H", "daemon closed before starting its HTTP response")
+            verify_unread_success(sock)
             return
         deadline = time.monotonic() + 10
         while not committed():
@@ -176,6 +199,20 @@ def direct_run(home, daemon, pid, counter, interrupt_recovery):
             "workerDispatchCounts": [0, 1, len(effects())], "beforeRestartRows": before_restart, "finalRows": final}
 
 
+@contextmanager
+def running_daemon(daemon):
+    try:
+        yield daemon("start")
+    except BaseException as failure:
+        try:
+            daemon("stop")
+        except Exception as stop_error:
+            raise failure from stop_error
+        raise
+    else:
+        daemon("stop")
+
+
 def probe(root, control):
     home = root / "daemon"
     user = root / "user"
@@ -201,8 +238,7 @@ def probe(root, control):
             require(Path(record["socket"]).resolve() == (home / "coven.sock").resolve(), "wrong daemon socket")
             return record["pid"]
 
-    pid = daemon("start")
-    try:
+    with running_daemon(daemon) as pid:
         baseline = rows(home)
         require(not any(baseline.values()), "expected an unused daemon store")
         status, catalog = request(home, "capabilities")
@@ -249,8 +285,6 @@ def probe(root, control):
         require(final == expected, "unexpected durable row counts")
         report["finalRows"] = final
         return report
-    finally:
-        daemon("stop")
 
 
 if __name__ == "__main__":
