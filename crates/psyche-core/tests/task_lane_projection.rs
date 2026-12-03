@@ -493,7 +493,46 @@ fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
 #[test]
 fn weakened_tables_are_refused() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 27] = [
+    let cases: [(&str, Edit); 37] = [
+        ("self transition", |d| {
+            d["transitions"]["graph"]["edges"]["running"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to":"running"}));
+        }),
+        ("duplicate edge", |d| {
+            d["transitions"]["graph"]["edges"]["draft"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to":"admitted"}));
+        }),
+        ("unknown state", |d| {
+            d["transitions"]["graph"]["edges"]["draft"][0]["to"] = json!("other");
+        }),
+        ("unreachable from draft", |d| {
+            d["transitions"]["graph"]["edges"]["draft"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|edge| edge["to"] != "rejected");
+        }),
+        ("unknown member", |d| {
+            d["transitions"]["graph"]["edges"]["draft"][0]["extra"] = json!(true);
+        }),
+        ("profile name or status changed", |d| {
+            d["status"] = json!("stable");
+        }),
+        ("lane does not name its task", |d| {
+            d["projections"]["lane"]["task_member"] = json!("id");
+        }),
+        ("initial state changed", |d| {
+            d["transitions"]["graph"]["initial"] = json!("running");
+        }),
+        ("may replace or impersonate", |d| {
+            d["native_ids"]["max_bytes"] = json!(256);
+        }),
+        ("may replace or impersonate", |d| {
+            d["native_ids"]["must_not_parse_as_psyche_id"] = json!(false);
+        }),
         ("dispatching recurs without fresh admission", |d| {
             d["transitions"]["graph_node"]["edges"]["adoption_unknown"]
                 .as_array_mut()
