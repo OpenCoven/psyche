@@ -192,6 +192,29 @@ fn the_generic_paths_refuse_leases_and_revocations() {
 }
 
 #[test]
+fn a_fresh_epoch_preserves_the_unrevoked_lease_interval() {
+    let (mut store, _root, path) = store();
+    let original = first();
+    store.admit_lease(&original).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    let earlier = fresh(2, 2, "2026-09-01T09:30:00Z");
+    assert_eq!(
+        lease_denial(store.admit_lease(&earlier)),
+        AdmissionDenial::LeaseLiveOnNode
+    );
+    assert_eq!(count(&store, SchemaKind::Lease), 1);
+    assert!(store.audit_admission().unwrap().is_empty());
+
+    let next = fresh(2, 3, "2026-09-01T11:00:00Z");
+    assert_eq!(
+        store.admit_lease(&next).unwrap(),
+        AdmissionOutcome::Admitted
+    );
+}
+
+#[test]
 fn epochs_are_strictly_monotonic_per_node() {
     let (mut store, _root, _path) = store();
     let one = first();
