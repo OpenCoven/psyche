@@ -138,7 +138,10 @@ fn selection(kind: SchemaKind) -> (Class, Option<&'static [u8]>) {
         // Registered after this profile's selection was made (#11 decision of
         // 30 November 2026). They are not in `REGISTRY`, so this profile's
         // manifest is unchanged; admitting them is a separate owner decision.
-        SchemaKind::ApprovalResponse | SchemaKind::ApprovalConsumption => (Class::Excluded, None),
+        SchemaKind::ApprovalResponse
+        | SchemaKind::ApprovalConsumption
+        | SchemaKind::Lease
+        | SchemaKind::LeaseRevocation => (Class::Excluded, None),
     }
 }
 

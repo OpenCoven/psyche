@@ -872,7 +872,8 @@ class G2EvidenceCheckerTests(unittest.TestCase):
             source.replace("SchemaKind::ExecutionBinding => Some(RecordKind::Attempt)", "SchemaKind::ExecutionBinding => Some(RecordKind::Session)", 1),
             source.replace('RecordKind::Intent => "int_"', 'RecordKind::Intent => "att_"', 1),
             source.replace('            RecordKind::ApprovalConsumption => "apc_",\n', "", 1),
-            source.replace("        RecordKind::ApprovalConsumption,\n    ];", "    ];", 1),
+            source.replace("        RecordKind::LeaseRevocation,\n    ];", "    ];", 1),
+            source.replace('            RecordKind::Lease => "lse_",\n', "", 1),
         )
         for index, mutation in enumerate(mutations):
             with self.subTest(index=index):
