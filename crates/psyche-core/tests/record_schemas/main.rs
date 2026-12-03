@@ -79,6 +79,8 @@ mod graph;
 mod graph_node;
 mod identity_snapshot;
 mod intent_forms;
+mod lease;
+mod lease_revocation;
 mod recovery;
 mod surface_effect;
 mod surface_event;

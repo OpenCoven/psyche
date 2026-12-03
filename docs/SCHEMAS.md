@@ -8,7 +8,8 @@ The closed v1 registry is `psyche.identity_snapshot.v1`, `psyche.intent.v1`,
 `psyche.execution_binding.v1`, `psyche.evidence.v1`, `psyche.verdict.v1`,
 `psyche.recovery.v1`, `psyche.addon.v1`, `psyche.surface_effect.v1`,
 `psyche.delivery.v1`, `psyche.approval_response.v1`,
-`psyche.approval_consumption.v1`, and `psyche.error.v1`.
+`psyche.approval_consumption.v1`, `psyche.lease.v1`,
+`psyche.lease_revocation.v1`, and `psyche.error.v1`.
 
 Typed G2 records deny unknown fields. An unknown kind, unknown major version,
 or unknown enum value is a strict decode failure and becomes a quarantinable
@@ -19,7 +20,7 @@ claimed digest is recomputed before authority or persistence accepts it.
 
 ## Stored records and identity
 
-`RecordKind` has exactly seventeen identities. An execution binding is the one
+`RecordKind` has exactly nineteen identities. An execution binding is the one
 `Attempt` record with the `att_` prefix: `SchemaKind::ExecutionBinding ->
 RecordKind::Attempt -> att_`. There is no duplicate binding-named record kind.
 Delivery is authoritative at `del_`; the related delegation identity is the
@@ -80,6 +81,16 @@ boundary adapter.
 The #11 owner decision of 30 November 2026 gives row 7 an append-only, experimental representation. `psyche.approval.v1` stays the request, and its free-string `decision` is not authoritative. `psyche.approval_response.v1` (`aps_`) records one answer: the request and node it answers, the responder, a closed `decision` (`approved`, `denied`, `expired` or `withdrawn`), the digests of the approved action, its scope and the owning authority's evidence, and `responded_at`. `psyche.approval_consumption.v1` (`apc_`) records one use by one attempt: the response, the request, the `att_` attempt, the consumed action digest and `consumed_at`. A response correlates the owning authority's decision by digest and never replaces it. Neither record is in the first Build profile kit, and neither is a stable claim.
 
 No single document can state consume-once. `psyche_core::contracts::approval::verify_approval_consumption` checks a consumption against its request, its response and every consumption already recorded, and refuses with one reason code per rule: mismatched request, node or correlation, a decision other than `approved`, a response or consumption outside the request's expiry, a consumption before its response, a different action digest, and any prior consumption of the same response or request. The check is pure and grants nothing, and no refusal permits a retry or a redispatch. Persisting that rule at ingestion is a separate store change. [Record schema notes](protocol/RECORD-SCHEMAS.md)
+
+## Task and lane projection (row 5, experimental)
+
+The #11 owner decision of 30 November 2026 represents task and lane as named projections, not new kinds: a task is a `psyche.graph.v1` record (`grf_`) and a lane is a `psyche.graph_node.v1` record (`nod_`) whose `graph_id` names its task. Build's native task and lane IDs stay product-local (row 16), never parse as Psyche IDs and never replace them. `profiles/task-lane-projection/projection.v1.json` records this, together with an experimental graph and node transition table that no code enforces yet. `crates/psyche-core/tests/task_lane_projection.rs` ties the table to the decoder's state vocabularies and checks the permitted dispositions and their evidence. Planning carries no execution claim. Dispatch requires existing canonical evidence for one attempt on one lane. An indeterminate lane may enter unresolved recovery. Each other exit requires the named prior-attempt evidence. Recovering a lane to `proven_not_adopted` requires non-adoption proof for its previous attempt, after which a fresh attempt may be admitted. Recovery to `failed` requires a terminal fact for the previous attempt. Entering `adopted`, `verified` or `completed` also requires named evidence. Additional retained checks protect failure of a previously adopted lane, aggregate disposition or acknowledgement of every dispatched child, and completed reconciliation on the task’s current dispatched attempt. [Projection profile](../profiles/task-lane-projection/README.md)
+
+## Leases and revocations (row 6, experimental)
+
+The #11 owner decision of 30 November 2026 gives row 6 an append-only, experimental representation. `psyche.lease.v1` (`lse_`) grants one exact `capability` (a reason code) over one `scope_digest` on one `nod_` node to one holder, under a `policy_revision`, at an `epoch` of 1 or more, for `issued_at <= t < expires_at`. A renewal is a new lease that names its predecessor, keeps the holder, node, capability and scope, takes the next epoch and is issued inside the previous window. `psyche.lease_revocation.v1` (`lrv_`) revokes one lease at its epoch, for a closed `reason` (`released`, `superseded`, `authority_revoked` or `policy_changed`). No record is ever rewritten. Expiry needs no record, and fencing (held row 11) is not a revocation reason. Build's product lease generation stays local under row 16, and runtime access still goes to the resource owner. Neither kind is in the first Build profile kit, and neither is a stable claim. `recovery.lease_id` stays a bounded string in v1.
+
+`psyche_core::contracts::lease::verify_lease_presentation` checks what a holder presents, for example after a reconnect, against the lease, every lease recorded for the node and every revocation. Holder, node, revision, epoch, capability and scope must match exactly. Any later lease for the node makes the presentation stale, and any revocation naming the lease refuses it. `verify_lease_renewal` refuses a renewal that widens or changes the grant, skips an epoch, falls outside the previous window or renews a revoked lease. Both are pure, return one reason code per rule and grant nothing. Enforcing them at ingestion is a separate store change. [Record schema notes](protocol/RECORD-SCHEMAS.md)
 
 ## First Build profile
 
