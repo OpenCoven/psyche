@@ -13,6 +13,10 @@ A contributor arriving from AGENTS.md should be able to answer three questions f
 
 **Shipped — experimental native package qualification (#31).** Main contains squash `070f8c74`. Two unpublished package sets passed on five native hosts. The receipt identifies the candidate, twelve packages and offline replay command. The main-push receipt binds the delivered revision to the checks. [Squash](https://github.com/OpenCoven/psyche/commit/070f8c74357c1d78bfbcc59745034c1b48b028ec) · [Package receipt](https://github.com/OpenCoven/psyche/pull/31#issuecomment-7281733409) · [Main-push evidence](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7282366681)
 
+**Qualified — receipt reader compatibility (#88).** The Windows and Linux matrix and Cody’s replay cover head `a221c5e1`. Main advanced with #84. BunsDev must reconcile the candidate with main and qualify the resulting head before delivery. [Candidate](https://github.com/OpenCoven/psyche/pull/88) · [Qualification](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7284019439)
+
+**Blocked — controller activation (#80).** BunsDev owns the dedicated App and exclusive main-update restriction. After provisioning, transfer the lane and verify both withdrawal of the old grant and a live refusal for a competing actor. [Owner handoff](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7280198190)
+
 ## Refresh and failure behavior
 
 Refresh inputs together for each generated snapshot. Display the evidence link beside each claim. If the head changes, show “awaiting qualification” until a receipt matches. If a source cannot be read, mark its section “unavailable” and date any retained observation. If main advances or the scheduled refresh is missed, label the previous snapshot “stale” and keep its original timestamp. An empty result is meaningful only after a successful read. Keep private cleanup paths and recovery archives outside the public inputs.
