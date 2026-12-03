@@ -116,6 +116,15 @@ For #11, replay the signed Familiar Contract fixtures against the experimental P
 
 For surface events, run `cargo test --offline --locked -p psyche-core --test record_schemas surface_event -- --nocapture` to check the Psyche consumer, including malformed actor and locator values and the document byte limit. To qualify a supplying adapter, its owner must name the adapter revision and replay those inputs at its ingress. [Publication selection](protocol/PUBLICATION-SURFACE.md)
 
+## Rows 5–7 experimental representations
+
+These cover the #11 owner decision of 30 November 2026. None of them is a G2 matrix row, and none is in the first Build profile kit.
+
+- Row 7: `cargo test --locked -p psyche-core --test approval_records` decodes the approval response and consumption fixtures and refuses widened decisions, wrong prefixes, unknown members and other majors. It then runs `verify_approval_consumption`. Positive: one first consumption of an approved, unexpired response for the approved action, including at the expiry boundary. Negative: one refusal code per rule, including consume-once against a replay, a second attempt and a prior consumption through another response.
+- Row 6: `cargo test --locked -p psyche-core --test lease_records` decodes the lease and revocation fixtures and refuses a zero epoch, a self-predecessor, an empty window and an unknown or `fenced` revocation reason. Positive: an exact presentation inside the window, and a renewal at the next epoch. Negative: a stale, wider or different presentation after reconnect, a superseded or revoked lease, and a renewal that widens the grant, skips an epoch or falls outside the previous window.
+- Row 5: `cargo test --locked -p psyche-core --test task_lane_projection` checks the task and lane projection and its experimental transition table against the decoder's vocabularies. It checks that dispatch binds the lane to its canonical attempt, recovery preserves the prior attempt’s disposition, renewed admission requires a fresh attempt, both unknown states remain protected, and success requires named evidence. Negative controls exercise missing or mismatched disposition evidence, required retained checks for terminal outcomes and reconciliation, and weakened projection rules.
+- `crates/psyche-store/tests/records.rs` ingests, reloads, re-ingests and prunes each new kind.
+
 ## Owner-local authenticated event replay
 
 Run the following from the Psyche repository root. The CLI tests start fresh processes against private test homes, perform live admission with the paired test issuer, verify the independent host result and receipt and then exercise event pagination, bad correlation, revocation, expiry, explicit reset and read-only rollback behavior. The schema test checks the installed golden and rejects changed event fields. The query unit test exercises strict JSON wire types.
