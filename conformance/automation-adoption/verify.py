@@ -251,20 +251,20 @@ def adopt(path, raw, verified, now=NOW, lose_reply=False, hold=None):
     key = (request["producer"], request["invocationKey"])
     with transaction(path, "IMMEDIATE") as db:
         row = db.execute("SELECT request, result FROM executions WHERE producer=? AND invocation_key=?", key).fetchone()
-        if row:
-            if row[0] != raw:
-                raise KeyConflict("request-bytes-conflict")
-            return decode(row[1])
-        prior = db.execute(
-            "SELECT invocation_key FROM executions WHERE producer=? AND run_id=? AND attempt_id=?",
-            (key[0], source["runId"], source["attemptId"]),
-        ).fetchone()
-        if prior:
-            raise KeyConflict("attempt-already-adopted")
-        # Existing deliveries use their retained bytes and conflict diagnostics.
+        if row and row[0] != raw:
+            raise KeyConflict("request-bytes-conflict")
+        if not row:
+            prior = db.execute(
+                "SELECT invocation_key FROM executions WHERE producer=? AND run_id=? AND attempt_id=?",
+                (key[0], source["runId"], source["attemptId"]),
+            ).fetchone()
+            if prior:
+                raise KeyConflict("attempt-already-adopted")
         request_digest = digest(raw)
         if request_digest != verified["requestSha256"]:
             raise Denied("request-digest-mismatch")
+        if row:
+            return decode(row[1])
         if hold:
             hold()
         inserted = db.execute(
@@ -406,6 +406,19 @@ class Vectors(unittest.TestCase):
             self.refused(KeyConflict, "request-bytes-conflict", "", self.adoption, raw)
         self.assertEqual(lookup(self.path, "coven:fixture", "psyche-adoption-001"), self.expected)
         self.assertEqual(self.count(), 1)
+
+    def test_retained_request_with_a_different_current_pin_is_lookup_only(self):
+        original = self.spliced(b'"result:001"', b'"result:002"')
+        historical = self.adoption(original, dict(self.verified, requestSha256=digest(original)))
+        key = historical["producer"], historical["invocationKey"]
+        executions = self.rows("SELECT * FROM executions")
+        events = self.rows("SELECT * FROM observations")
+
+        self.refused(Denied, "request-digest-mismatch", "", self.adoption, original)
+        self.refused(KeyConflict, "request-bytes-conflict", "", self.adoption, self.wire)
+        self.assertEqual(lookup(self.path, *key), historical)
+        self.assertEqual(self.rows("SELECT * FROM executions"), executions)
+        self.assertEqual(self.rows("SELECT * FROM observations"), events)
 
     def test_one_adopted_attempt_cannot_fork_by_changing_keys(self):
         self.adoption()
