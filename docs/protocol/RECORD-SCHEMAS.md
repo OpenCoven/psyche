@@ -70,7 +70,7 @@ The schemas describe each document in the encoding the decoder emits. `decode_do
 - **A unit enum variant as a one-member object.** `"state": {"running": null}` decodes as `"state": "running"`. Enum inspection looks only at strings, so this form also skips it. An unknown value in this form, such as `{"paused": null}`, is refused later, as a shape error and not as `UnknownEnumValue` (`..._unknown_as_single_key_object`).
 - **A closed object as a positional array.** `"provenance": ["home:synthetic-1", "resolver-synthetic-1"]` decodes as `familiar_home_id` and `resolver_version`, in the order the Rust type declares its fields. Where two members share a type, the array decodes in either order, with the values bound to whichever member sits at that position (`a_swapped_positional_array_binds_values_to_the_wrong_members`).
 
-The six affected schemas reject both forms on purpose. Describing them would publish the Rust field order and serde's enum encoding as part of the contract. It would also mean rewriting each `if`/`then` condition, which compares a state with `const`: `{"not_requested": null}` takes the `else` branch. The canonical re-encoding of every such case is the ordinary form, which passes the schema. Each affected kind lists its cases in a decoder-only table, and `every_non_canonical_form_the_decoder_accepts_is_declared` searches every member of every accepted case for any form the decoder accepts that is not listed. The same search over the intent vector finds none (`intent_has_no_decoder_only_form`), so [INTENT-SCHEMA.md](INTENT-SCHEMA.md) needs no such table. Finding 9 below records the consequences for the #11 owner.
+The seven affected schemas reject both forms on purpose. Describing them would publish the Rust field order and serde's enum encoding as part of the contract. It would also mean rewriting each `if`/`then` condition, which compares a state with `const`: `{"not_requested": null}` takes the `else` branch. The canonical re-encoding of every such case is the ordinary form, which passes the schema. Each affected kind lists its cases in a decoder-only table, and `every_non_canonical_form_the_decoder_accepts_is_declared` searches every member of every accepted case for any form the decoder accepts that is not listed. The same search over the intent vector finds none (`intent_has_no_decoder_only_form`), so [INTENT-SCHEMA.md](INTENT-SCHEMA.md) needs no such table. Finding 9 below records the consequences for the #11 owner.
 
 ## Kinds
 
@@ -87,6 +87,8 @@ Kinds are ordered by #60's classification. "#11 minimum" names the kinds that ca
 | `delegation` | `experimental` | none | [`psyche.delegation.v1.schema.json`](../../schemas/psyche.delegation.v1.schema.json) |
 | `budget` | `experimental` | none | [`psyche.budget.v1.schema.json`](../../schemas/psyche.budget.v1.schema.json) |
 | `approval` | `experimental` | none | [`psyche.approval.v1.schema.json`](../../schemas/psyche.approval.v1.schema.json) |
+| `approval_response` | `experimental`, outside #60 | none | [`psyche.approval_response.v1.schema.json`](../../schemas/psyche.approval_response.v1.schema.json) |
+| `approval_consumption` | `experimental`, outside #60 | none | [`psyche.approval_consumption.v1.schema.json`](../../schemas/psyche.approval_consumption.v1.schema.json) |
 | `evidence` | `experimental` | none | [`psyche.evidence.v1.schema.json`](../../schemas/psyche.evidence.v1.schema.json) |
 | `verdict` | `experimental` | none | [`psyche.verdict.v1.schema.json`](../../schemas/psyche.verdict.v1.schema.json) |
 | `addon` | `experimental` | none | [`psyche.addon.v1.schema.json`](../../schemas/psyche.addon.v1.schema.json) |
@@ -317,6 +319,45 @@ Kinds are ordered by #60's classification. "#11 minimum" names the kinds that ca
 <!-- parser-only-cases:approval:end -->
 
 **Decoder behaviour recorded:** every rejection after the version probe surfaces as `InvalidShape { Approval, "document" }`. `decision` is free text, not an enum (`decision_free_text`), and an `expires_at` in the past decodes (`expires_at_in_the_past`): expiry is not checked at decode time. #60's row 7 lists what an approval does not yet carry.
+
+## `approval_response`
+
+Experimental row 7 record added by the #11 owner decision of 30 November 2026. It is not in the #60 selection or the first-profile kit.
+
+**States:** `approval_response_id` with `aps_`, `approval_id` with `apr_` and `node_id` with `nod_`. `responder_principal_id` is 1–255 long. `decision` is one of `approved`, `denied`, `expired` and `withdrawn`. `approved_action_digest`, `scope_digest`, `authority_evidence_digest` and `responded_at` use the shared rules.
+
+<!-- parser-only-cases:approval_response:start -->
+| Case | Decoder result | Why a structural schema cannot state it |
+|---|---|---|
+| `responder_principal_id_multibyte_over_255_bytes` | `InvalidShape { ApprovalResponse, "document" }` | Byte bound. |
+| `responded_at_impossible_date` | `InvalidShape { ApprovalResponse, "document" }` | Calendar. |
+| `responded_at_leap_second_off_boundary` | `InvalidShape { ApprovalResponse, "document" }` | Calendar. |
+<!-- parser-only-cases:approval_response:end -->
+
+[Decoder-only cases](#decoder-only-cases): the decoder accepts these and the schema rejects them.
+
+<!-- decoder-only-cases:approval_response:start -->
+| Case | Form |
+|---|---|
+| `decision_as_single_key_object` | `{"approved": null}` |
+<!-- decoder-only-cases:approval_response:end -->
+
+**Decoder behaviour recorded:** an unknown `decision` string, including a widened, uppercase or empty one, is refused as `UnknownEnumValue { ApprovalResponse, "decision" }` before decoding, which `Store::ingest` quarantines. A non-string `decision` and every other rejection surface as `InvalidShape { ApprovalResponse, "document" }`. The decoder does not compare `responded_at` with the request's `expires_at` or check that `node_id` matches the request: those are cross-record rules in `verify_approval_consumption`.
+
+## `approval_consumption`
+
+Experimental row 7 record added by the #11 owner decision of 30 November 2026. It is not in the #60 selection or the first-profile kit.
+
+**States:** `approval_consumption_id` with `apc_`, `approval_response_id` with `aps_`, `approval_id` with `apr_` and `attempt_id` with `att_`. `consumed_action_digest` and `consumed_at` use the shared rules.
+
+<!-- parser-only-cases:approval_consumption:start -->
+| Case | Decoder result | Why a structural schema cannot state it |
+|---|---|---|
+| `consumed_at_impossible_date` | `InvalidShape { ApprovalConsumption, "document" }` | Calendar. |
+| `consumed_at_leap_second_off_boundary` | `InvalidShape { ApprovalConsumption, "document" }` | Calendar. |
+<!-- parser-only-cases:approval_consumption:end -->
+
+**Decoder behaviour recorded:** every rejection after the version probe surfaces as `InvalidShape { ApprovalConsumption, "document" }`. Consume-once, the approved decision, the action digest match and the expiry window are cross-record rules no single document can state. `psyche_core::contracts::approval::verify_approval_consumption` checks them against the request, the response and every prior consumption, and `crates/psyche-core/tests/approval_records.rs` pins one refusal code for each.
 
 ## `evidence`
 

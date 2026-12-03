@@ -7,7 +7,8 @@ The closed v1 registry is `psyche.identity_snapshot.v1`, `psyche.intent.v1`,
 `psyche.delegation.v1`, `psyche.budget.v1`, `psyche.approval.v1`,
 `psyche.execution_binding.v1`, `psyche.evidence.v1`, `psyche.verdict.v1`,
 `psyche.recovery.v1`, `psyche.addon.v1`, `psyche.surface_effect.v1`,
-`psyche.delivery.v1`, and `psyche.error.v1`.
+`psyche.delivery.v1`, `psyche.approval_response.v1`,
+`psyche.approval_consumption.v1`, and `psyche.error.v1`.
 
 Typed G2 records deny unknown fields. An unknown kind, unknown major version,
 or unknown enum value is a strict decode failure and becomes a quarantinable
@@ -18,7 +19,7 @@ claimed digest is recomputed before authority or persistence accepts it.
 
 ## Stored records and identity
 
-`RecordKind` has exactly fifteen identities. An execution binding is the one
+`RecordKind` has exactly seventeen identities. An execution binding is the one
 `Attempt` record with the `att_` prefix: `SchemaKind::ExecutionBinding ->
 RecordKind::Attempt -> att_`. There is no duplicate binding-named record kind.
 Delivery is authoritative at `del_`; the related delegation identity is the
@@ -73,6 +74,12 @@ boundary adapter.
 ## Experimental JSON Schema
 
 `psyche.intent.v1` was the first kind with a JSON Schema: `schemas/psyche.intent.v1.schema.json` (Draft 2020-12, experimental, unpublished, #11). It describes what `decode_document` accepts and does not replace it. `crates/psyche-core/tests/intent_schema.rs` runs one corpus, derived from the pinned #50 vector, through both, and fails if the schema rejects a document the decoder accepts. Rules only the decoder enforces, such as duplicate keys, nesting depth, number overflow, UTF-8 byte bounds, calendar validity and the 1 MiB limits, are listed with their cases in [the intent schema notes](protocol/INTENT-SCHEMA.md). [The record schema notes](protocol/RECORD-SCHEMAS.md) cover the other kinds the same way, with `crates/psyche-core/tests/record_schemas/`, and list which kinds have a schema.
+
+## Approval responses and consumption (row 7, experimental)
+
+The #11 owner decision of 30 November 2026 gives row 7 an append-only, experimental representation. `psyche.approval.v1` stays the request, and its free-string `decision` is not authoritative. `psyche.approval_response.v1` (`aps_`) records one answer: the request and node it answers, the responder, a closed `decision` (`approved`, `denied`, `expired` or `withdrawn`), the digests of the approved action, its scope and the owning authority's evidence, and `responded_at`. `psyche.approval_consumption.v1` (`apc_`) records one use by one attempt: the response, the request, the `att_` attempt, the consumed action digest and `consumed_at`. A response correlates the owning authority's decision by digest and never replaces it. Neither record is in the first Build profile kit, and neither is a stable claim.
+
+No single document can state consume-once. `psyche_core::contracts::approval::verify_approval_consumption` checks a consumption against its request, its response and every consumption already recorded, and refuses with one reason code per rule: mismatched request, node or correlation, a decision other than `approved`, a response or consumption outside the request's expiry, a consumption before its response, a different action digest, and any prior consumption of the same response or request. The check is pure and grants nothing, and no refusal permits a retry or a redispatch. Persisting that rule at ingestion is a separate store change. [Record schema notes](protocol/RECORD-SCHEMAS.md)
 
 ## First Build profile
 

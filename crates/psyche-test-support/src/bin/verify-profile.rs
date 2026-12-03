@@ -135,6 +135,10 @@ fn selection(kind: SchemaKind) -> (Class, Option<&'static [u8]>) {
         SchemaKind::Addon => (Class::Experimental, vector!("addon")),
         SchemaKind::Error => (Class::Experimental, vector!("error")),
         SchemaKind::SurfaceEffect | SchemaKind::Delivery => (Class::Excluded, None),
+        // Registered after this profile's selection was made (#11 decision of
+        // 30 November 2026). They are not in `REGISTRY`, so this profile's
+        // manifest is unchanged; admitting them is a separate owner decision.
+        SchemaKind::ApprovalResponse | SchemaKind::ApprovalConsumption => (Class::Excluded, None),
     }
 }
 
