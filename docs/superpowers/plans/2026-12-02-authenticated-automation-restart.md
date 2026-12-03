@@ -1,0 +1,27 @@
+# Implement authenticated restart across Coven and Psyche
+
+The approved design is the shared acceptance contract for the two branches. Deliver one producer PR under Coven #1879 and one consumer PR under Psyche #93. Keep the existing #83 evidence change independently deliverable. [Trust contract](../specs/2026-12-02-automation-restart-design.md)
+
+## Common wire format
+
+Use a strict, opt-in v1 profile for owner-local delivery. A transport packet contains `invocation`, `executionBinding` and `request`. The signed invocation covers `profile` (`coven.psyche.invocation.v1`), `audience` (`psyche.automation.v1`), `producerInstance`, `invocationKey`, `automationId`, `automationRevision`, `definitionDigest`, `occurrenceId`, `occurrenceFenceGeneration`, `runId`, `attemptId`, `attemptNumber`, `bindingDigest` and `requestDigest`. Use the existing Coven integrity and authentication object formats. The invocation domain is `opencoven:coven-psyche-invocation:v1`, followed by NUL and canonical JSON without integrity or authentication. Sign the raw 32-byte SHA-256 of that preimage. Use the existing binding and receipt domains unchanged. Carry the binding digest from its authenticated integrity record. Request and result digests cover the complete canonical request and result bytes.
+
+The read-only request is exactly `{"operation":"sha256","text":"…"}`, with at most 4096 bytes of UTF-8 text. The result binds `profile` (`psyche.automation.result.v1`), `producerInstance`, `invocationKey`, `attemptId`, `executionId`, `requestDigest` and `outputDigest`. Use lowercase `sha256:<64 hex>` for these bridge digest fields. `definitionDigest` retains the original Coven binding representation. The output is SHA-256 of the UTF-8 text. A receipt packet contains the original invocation packet, `result`, `baseReceipt` and `receiptEvidence`. Verification recomputes and cross-checks every digest using its defining profile. Both repositories must consume the same synthetic vector before their first integration run.
+
+## Producer under Coven #1879
+
+1. Extend the capability/profile negotiation and typed automation action under `crates/coven-cli/src/automations/contract/`. Bind the exact bounded request to the authorized definition revision. Reject unknown fields, incompatible peers and fresh dispatch without current producer-owned authority. Coordinate edits to the runner with the open mission PR.
+2. Reuse the dispatch-authority key, canonical encoder and existing terminal proof in `automations/trusted_authority.rs`. Build invocation correlation from the authoritative stored attempt and binding. Return an existing invocation for exact replay. A caller must have no way to request an arbitrary signature on a payload or promote a familiar-only attempt into a Psyche attempt.
+3. Expose the bounded exchange through owner-local dispatch, lookup and settlement. Validate the result against the durable invocation, execution, request and expected digest before committing the base receipt and the existing terminal sidecar. Use the entitled operational projection. Keep public and redacted reads unchanged.
+4. Run the focused authorized lifecycle and negative tests, then the exact repository PR gate. Publish the commands for provisioning a disposable controller, exporting its public key separately, activating the read-only action, reading the verified outcome and recovering across restart.
+
+## Consumer under Psyche #93
+
+1. Add explicit owner provisioning of the producer key and metadata. Strictly decode the same versioned packet and verify the signature domain, digest, key identity, producer, audience, grant and validity. Prioritize tests for unknown key, wrong key role, revoked key, changed request, changed scope, wrong attempt and swapped binding.
+2. Use a versioned SQLite adjunct for immutable original association, durable reservation, result and terminal evidence. Both producer-key and producer-attempt uniqueness must hold across processes. Test exact and divergent races, restart before and after each commit, missing results, changed attempt and preservation of the original.
+3. Add a narrowly scoped normal operator/runtime entry point for adoption, read-only execution, lookup and verification. No user-supplied executable or generic worker path is part of this slice. Validate the persisted invocation, base receipt, sidecar, digest-bound result and pinned producer offline after restart. Return structured indeterminate or denial when evidence is missing or conflicting.
+4. Run bootstrap, fast, focused, full and the G2 candidate/evidence-child gates. Update the code map, compatibility and agent-facing instructions for the shipped entry point. Include migration failure, optional enablement, rollback and the exact binary provenance.
+
+## Paired qualification
+
+Install both candidates in disposable homes and provision only the producer's public identity into Psyche through a separate operator step. Instrument the actual effect entry at the host. Drop the first acknowledgement after durable adoption, restart, redeliver the original attempt and verify both returned identities, the producer receipt and counts 0 → 1 → 1. Repeat with altered correlation and withheld result. Check that ambiguous outcomes cause no new execution. Retain signed heads, exact commands and sanitized output on #18, with a link from #9. Keep release and publication outside these implementation PRs.
