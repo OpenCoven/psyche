@@ -115,3 +115,14 @@ The external intent regression `runner_checks_external_intent_at_the_correct_lay
 For #11, replay the signed Familiar Contract fixtures against the experimental Psyche identity snapshot. The same snapshot passes the Draft 2020-12 schema and typed Rust decoder. A separately verified direct-session binding names the same familiar, principal and revision but a different execution target. The correlation check must refuse that substitution. The guide identifies the snapshot fields that still need resolver evidence. [Offline prerequisites and command](../profiles/identity-snapshot-proof/README.md)
 
 For surface events, run `cargo test --offline --locked -p psyche-core --test record_schemas surface_event -- --nocapture` to check the Psyche consumer, including malformed actor and locator values and the document byte limit. To qualify a supplying adapter, its owner must name the adapter revision and replay those inputs at its ingress. [Publication selection](protocol/PUBLICATION-SURFACE.md)
+
+## Owner-local authenticated event replay
+
+Run the following from the Psyche repository root. The CLI tests start fresh processes against private test homes, perform live admission with the paired test issuer, verify the independent host result and receipt and then exercise event pagination, bad correlation, revocation, expiry, explicit reset and read-only rollback behavior. The schema test checks the installed golden and rejects changed event fields. The query unit test exercises strict JSON wire types.
+
+```sh
+cargo test --locked -p psyche-cli --test automation -p psyche-coven --test automation
+cargo test --locked -p psyche-runtime event_queries_require_closed
+```
+
+For an installed pair, run `python3 -IB profiles/authenticated-automation/qualify_installed.py --coven "$COVEN_BIN" --psyche "$PSYCHE_BIN" --evidence-dir "$NEW_PROOF_DIR"` with a new evidence directory. This exercises the original digest protocol and preserves closed-store backups, the signed receipt and the independent public pin. For event qualification, use the public receipt’s packet and execution ID, verify the host’s advertised `eventProfile`, and invoke the documented events command with a null cursor and a limit of one. Reopen a new process with each returned cursor, repeat a page, verify all three kind/sequence pairs, and explicitly reset after crossing an epoch. Compare the original lookup, verified receipt and host count before and after. The scenario matrix records the installed subscriber and older-reader checks. [Wire fields and operator command](../profiles/authenticated-automation/README.md#read-the-authenticated-event-stream) · [Scenario evidence](../conformance/automation-adoption/SCENARIOS.md#owner-local-event-replay-evidence)

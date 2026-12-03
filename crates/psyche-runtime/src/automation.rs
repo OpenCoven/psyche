@@ -1,4 +1,5 @@
 //! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
+mod events;
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
 use psyche_coven::automation::{self as wire, Challenge, Packet, Permit, Terminal, Trust};
@@ -15,6 +16,8 @@ pub enum Operation<'a> {
     Adopt(&'a Path),
     /// Inspect only the original association, host observation and any retained receipt.
     Lookup(&'a Path),
+    /// Inspect a bounded event page for the existing authenticated execution.
+    Events(&'a Path, &'a Path),
     /// Verify and retain a terminal receipt with its exact host result.
     Verify(&'a Path),
     /// Count entries at the host independently of results.
@@ -51,6 +54,18 @@ pub enum Error {
     /// The producer closed or failed the bounded interactive exchange.
     #[error("live_authorization_unavailable")]
     Exchange,
+    /// Event query shape, size or numeric bounds were invalid.
+    #[error("invalid_event_request")]
+    EventRequest,
+    /// The requested event profile is unsupported.
+    #[error("unsupported_event_profile")]
+    EventProfile,
+    /// Resume requires explicit replay after the cursor epoch expired.
+    #[error("cursor_expired")]
+    CursorExpired,
+    /// The requested sequence exceeds the known committed stream.
+    #[error("cursor_ahead")]
+    CursorAhead,
     /// Host evidence could not be decoded safely.
     #[error("invalid_host_evidence")]
     Host,
@@ -83,6 +98,13 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).map_err(|_| Error::Host)
 }
 
+enum Action<'a> {
+    Adopt(Option<LiveExchange>),
+    Lookup,
+    Verify(&'a Terminal),
+    Events(events::Query),
+}
+
 fn dispatch(
     dir: &Path,
     trust: &Trust,
@@ -94,35 +116,43 @@ fn dispatch(
             .map_err(|_| Error::Input)
     };
     match op {
-        Operation::Adopt(raw) | Operation::Lookup(raw) => {
+        Operation::Adopt(raw) | Operation::Lookup(raw) | Operation::Events(raw, _) => {
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            process(
-                dir,
-                trust,
-                &packet,
-                None,
-                matches!(op, Operation::Adopt(_)),
-                exchange,
-            )
+            let action = match op {
+                Operation::Events(_, query) => {
+                    let bytes = crate::snapshot::read(query, events::MAX_QUERY_BYTES)
+                        .map_err(|_| Error::EventRequest)?;
+                    Action::Events(events::Query::parse(&bytes)?)
+                }
+                Operation::Adopt(_) => Action::Adopt(exchange),
+                _ => Action::Lookup,
+            };
+            process(dir, trust, &packet, action)
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            process(dir, trust, &terminal.packet, Some(&terminal), false, None)
+            process(dir, trust, &terminal.packet, Action::Verify(&terminal))
         }
         Operation::HostCount => Ok(
-            json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"count":store::host_count(dir)?}),
+            json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"eventProfile":events::PAGE,"count":store::host_count(dir)?}),
         ),
     }
 }
 
-fn process(
-    dir: &Path,
-    trust: &Trust,
-    packet: &Packet,
-    terminal: Option<&Terminal>,
-    adopt: bool,
-    exchange: Option<LiveExchange>,
-) -> Result<Value, Error> {
+fn process(dir: &Path, trust: &Trust, packet: &Packet, action: Action<'_>) -> Result<Value, Error> {
+    let terminal = match &action {
+        Action::Verify(t) => Some(*t),
+        _ => None,
+    };
+    let event_page = |query: &events::Query, id: &str, high| {
+        let day = OffsetDateTime::now_utc().unix_timestamp().div_euclid(86400);
+        query.page(
+            packet,
+            id,
+            high,
+            u64::try_from(day).map_err(|_| Error::Host)?,
+        )
+    };
     let bytes = packet.bytes()?;
     let pin = packet.pin_bytes()?;
     let (producer, invocation, attempt) = packet.identity()?;
@@ -135,11 +165,13 @@ fn process(
     };
     let reservation = match store::lookup(dir, &assoc)? {
         Some(existing) => existing,
-        None if !adopt => return Err(Error::Missing),
+        None if !matches!(action, Action::Adopt(_)) => return Err(Error::Missing),
         None if !trust.allow_fresh => return Err(Error::Disabled),
         None if !packet.fresh(OffsetDateTime::now_utc()) => return Err(wire::Error::Expired.into()),
         None => {
-            let exchange = exchange.ok_or(Error::Live)?;
+            let Action::Adopt(Some(exchange)) = action else {
+                return Err(Error::Live);
+            };
             let challenge = Challenge::new()?;
             let raw = exchange(challenge.nonce())?;
             let permit = challenge.answer(packet, &raw, OffsetDateTime::now_utc())?;
@@ -160,7 +192,16 @@ fn process(
     }
     let raw = match store::host_result(dir, id, &assoc) {
         Ok(Some(raw)) => raw,
-        Ok(None) | Err(store::Error::Storage) => return Ok(uncertain(&reservation)),
+        Ok(None) if matches!(action, Action::Events(_)) && reservation.receipt.is_some() => {
+            return Err(Error::Host);
+        }
+        Ok(None) => match &action {
+            Action::Events(query) => return event_page(query, id, events::Committed::Reservation),
+            _ => return Ok(uncertain(&reservation)),
+        },
+        Err(store::Error::Storage) if !matches!(action, Action::Events(_)) => {
+            return Ok(uncertain(&reservation));
+        }
         Err(e) => return Err(e.into()),
     };
     let result = strict_json(&raw).map_err(|_| Error::Host)?;
@@ -180,6 +221,17 @@ fn process(
         verified.check_host(&result)?;
         report["status"] = json!("verified");
         report["receiptId"] = json!(verified.receipt_id()?);
+    }
+    if let Action::Events(query) = &action {
+        return event_page(
+            query,
+            id,
+            if original.is_some() {
+                events::Committed::VerifiedReceipt
+            } else {
+                events::Committed::HostResult
+            },
+        );
     }
     if let Some(verified) = terminal {
         store::retain(dir, &assoc, id, &verified.bytes()?)?;
