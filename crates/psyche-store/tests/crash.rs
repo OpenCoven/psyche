@@ -324,17 +324,35 @@ fn killed_transition_append_leaves_the_lane_unadopted_and_appendable_once() {
     };
     binding.revision = 1;
     binding.previous_revision_digest = None;
+    let mut initial = binding.clone();
+    initial.adoption_state = psyche_core::contracts::execution::AdoptionState::NotSubmitted;
+    initial.cancellation_state = psyche_core::contracts::execution::CancellationState::NotRequested;
+    initial.termination_request = None;
+    initial.termination_reason_code = None;
+    initial.cancellation_acknowledgement = None;
+    initial.cancellation_unresolved = None;
+    initial.terminal_state = None;
     store
-        .insert(&CanonicalDocument::ExecutionBinding(binding))
+        .insert(&CanonicalDocument::ExecutionBinding(initial.clone()))
         .unwrap();
     let states = ["proposed", "admitted", "ready", "reserved", "dispatching"];
     for (index, state) in states.iter().enumerate() {
         let version = u64::try_from(index).unwrap() + 1;
         let from = index.checked_sub(1).map(|previous| states[previous]);
-        store
-            .append_transition(&step(version, from, state))
-            .unwrap();
+        let mut transition = step(version, from, state);
+        if *state == "dispatching" {
+            transition = transition.with_evidence(cited.clone()).unwrap();
+        }
+        store.append_transition(&transition).unwrap();
     }
+    binding = initial.clone();
+    binding.adoption_state = psyche_core::contracts::execution::AdoptionState::Adopted;
+    binding.revision = 2;
+    binding.previous_revision_digest = Some(digest(&initial).unwrap());
+    binding.revision_created_at = initial.revision_created_at + time::Duration::seconds(1);
+    store
+        .insert(&CanonicalDocument::ExecutionBinding(binding))
+        .unwrap();
     drop(store);
 
     let adopted = step(6, Some("dispatching"), "adopted")

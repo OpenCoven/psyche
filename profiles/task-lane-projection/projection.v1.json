@@ -189,7 +189,8 @@
         ],
         "reserved": [
           {
-            "to": "dispatching"
+            "to": "dispatching",
+            "requires_evidence": "dispatch_attempt"
           },
           {
             "to": "ready"

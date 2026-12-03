@@ -22,6 +22,8 @@ pub enum TransitionEvidence {
     CovenNonAdoptionProof,
     /// Coven reported a terminal state for the node's attempt.
     CovenTerminalState,
+    /// A node binds its exclusive, unsubmitted attempt before dispatch.
+    DispatchAttempt,
     /// Evidence was recorded for the graph.
     Evidence,
     /// A new, not yet submitted attempt was admitted for the node.
@@ -36,12 +38,13 @@ pub enum TransitionEvidence {
 
 impl TransitionEvidence {
     /// Every evidence name, in declaration order.
-    pub const ALL: [TransitionEvidence; 10] = [
+    pub const ALL: [TransitionEvidence; 11] = [
         TransitionEvidence::ApprovalResponse,
         TransitionEvidence::CancellationAcknowledgement,
         TransitionEvidence::CovenAdoption,
         TransitionEvidence::CovenNonAdoptionProof,
         TransitionEvidence::CovenTerminalState,
+        TransitionEvidence::DispatchAttempt,
         TransitionEvidence::Evidence,
         TransitionEvidence::FreshAdmission,
         TransitionEvidence::Reconciliation,
@@ -57,6 +60,7 @@ impl TransitionEvidence {
             Self::CovenAdoption => "coven_adoption",
             Self::CovenNonAdoptionProof => "coven_non_adoption_proof",
             Self::CovenTerminalState => "coven_terminal_state",
+            Self::DispatchAttempt => "dispatch_attempt",
             Self::Evidence => "evidence",
             Self::FreshAdmission => "fresh_admission",
             Self::Reconciliation => "reconciliation",
@@ -136,7 +140,7 @@ pub const NODE_EDGES: [TransitionEdge; 51] = [
     edge("ready", "reserved", None),
     edge("ready", "blocked", None),
     edge("ready", "cancelled", None),
-    edge("reserved", "dispatching", None),
+    edge("reserved", "dispatching", Some(E::DispatchAttempt)),
     edge("reserved", "ready", None),
     edge("reserved", "cancelled", None),
     edge("dispatching", "adopted", Some(E::CovenAdoption)),

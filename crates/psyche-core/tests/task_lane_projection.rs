@@ -17,12 +17,13 @@ const PROFILE: &str = "psyche.experimental.task-lane-projection.v1";
 
 /// The closed evidence vocabulary an edge may require. Adding a name is a
 /// reviewed change to this list and to the profile README.
-const EVIDENCE: [&str; 10] = [
+const EVIDENCE: [&str; 11] = [
     "approval_response",
     "cancellation_acknowledgement",
     "coven_adoption",
     "coven_non_adoption_proof",
     "coven_terminal_state",
+    "dispatch_attempt",
     "evidence",
     "fresh_admission",
     "reconciliation",
@@ -94,8 +95,9 @@ fn edges(table: &Value) -> Result<Edges, String> {
             if !object.keys().all(|k| k == "to" || k == "requires_evidence") {
                 return Err(format!("{from} edge has an unknown member"));
             }
-            let to = object["to"]
-                .as_str()
+            let to = object
+                .get("to")
+                .and_then(Value::as_str)
                 .ok_or(format!("{from} edge has no target"))?;
             let evidence = match object.get("requires_evidence") {
                 None => None,
@@ -121,6 +123,36 @@ fn reachable(edges: &Edges, from: &str, avoiding: &[&str]) -> BTreeSet<String> {
     seen
 }
 
+fn exact_state_list(value: &Value, expected: &[&str]) -> bool {
+    value.as_array().is_some_and(|listed| {
+        listed.len() == expected.len()
+            && expected
+                .iter()
+                .all(|state| listed.iter().any(|v| v.as_str() == Some(*state)))
+    })
+}
+
+/// Verify all exits and their evidence for an authority-sensitive state.
+fn check_dispositions(
+    name: &str,
+    edges: &Edges,
+    state: &str,
+    expected: &[(&str, Option<&str>)],
+) -> Result<(), String> {
+    let actual = &edges[state];
+    let matches = actual.len() == expected.len()
+        && expected.iter().all(|(target, evidence)| {
+            actual
+                .iter()
+                .any(|(to, required)| to == target && required.as_deref() == *evidence)
+        });
+    if matches {
+        Ok(())
+    } else {
+        Err(format!("{name} {state} disposition or evidence changed"))
+    }
+}
+
 /// Every invariant one table must meet. `success` states may only be
 /// entered with named evidence, and `unknown` states may only be left with
 /// named evidence or for `recovery_required`.
@@ -143,30 +175,33 @@ fn check_table(
             "{name} states {listed:?} differ from the decoder's {states:?}"
         ));
     }
-    let terminal: BTreeSet<String> = table["terminal"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    let unknown = ["adoption_unknown", "termination_unknown"];
-    if name == "graph_node" {
-        let correct = table["unknown"].as_array().is_some_and(|listed| {
-            listed.len() == unknown.len()
-                && unknown
-                    .iter()
-                    .all(|state| listed.iter().any(|v| v.as_str() == Some(*state)))
-        });
-        if !correct {
-            return Err("graph_node: both indeterminate states must be listed exactly once".into());
-        }
+    let (initial, final_states): (&str, &[&str]) = if name == "graph_node" {
+        (
+            "proposed",
+            &["rejected", "skipped", "failed", "verified", "cancelled"],
+        )
+    } else {
+        ("draft", &["rejected", "completed", "failed", "cancelled"])
+    };
+    if table["initial"].as_str() != Some(initial) {
+        return Err(format!("{name}: initial state changed"));
     }
-    let initial = table["initial"].as_str().unwrap();
+    if !exact_state_list(&table["terminal"], final_states) {
+        return Err(format!("{name}: terminal states changed"));
+    }
+    let terminal: BTreeSet<String> = final_states.iter().map(|s| (*s).to_owned()).collect();
+    let unknown = ["adoption_unknown", "termination_unknown"];
+    if name == "graph_node" && !exact_state_list(&table["unknown"], &unknown) {
+        return Err("graph_node: both indeterminate states must be listed exactly once".into());
+    }
     for (from, targets) in &edges {
         let mut seen = BTreeSet::new();
         for (to, evidence) in targets {
             if !states.contains(to) {
                 return Err(format!("{name} {from} -> {to}: unknown state"));
+            }
+            if to == initial {
+                return Err(format!("{name}: initial state cannot be re-entered"));
             }
             if to == from {
                 return Err(format!("{name} {from} -> {to}: self transition"));
@@ -183,6 +218,15 @@ fn check_table(
             }
             if success.contains(&to.as_str()) && evidence.is_none() {
                 return Err(format!("{name} {from} -> {to}: success without evidence"));
+            }
+            let required_success = match (name, to.as_str()) {
+                ("graph", "completed") => Some("verified_nodes"),
+                ("graph_node", "adopted") => Some("coven_adoption"),
+                ("graph_node", "verified") => Some("verdict"),
+                _ => None,
+            };
+            if required_success.is_some() && required_success != evidence.as_deref() {
+                return Err(format!("{name} {from} -> {to}: wrong success evidence"));
             }
             if name == "graph_node"
                 && unknown.contains(&from.as_str())
@@ -250,8 +294,79 @@ fn check_table(
                         "graph_node {from} -> dispatching bypasses reservation"
                     ));
                 }
+                if to == "dispatching" && evidence.as_deref() != Some("dispatch_attempt") {
+                    return Err("graph_node: dispatch requires its canonical attempt".into());
+                }
             }
         }
+        check_dispositions(
+            name,
+            &edges,
+            "dispatching",
+            &[
+                ("adopted", Some("coven_adoption")),
+                ("adoption_unknown", None),
+                ("proven_not_adopted", Some("coven_non_adoption_proof")),
+            ],
+        )?;
+        check_dispositions(
+            name,
+            &edges,
+            "cancelling",
+            &[
+                ("cancelled", Some("cancellation_acknowledgement")),
+                ("termination_unknown", None),
+            ],
+        )?;
+        check_dispositions(
+            name,
+            &edges,
+            "adoption_unknown",
+            &[
+                ("adopted", Some("coven_adoption")),
+                ("proven_not_adopted", Some("coven_non_adoption_proof")),
+                ("recovery_required", None),
+            ],
+        )?;
+        check_dispositions(
+            name,
+            &edges,
+            "termination_unknown",
+            &[
+                ("cancelled", Some("cancellation_acknowledgement")),
+                ("recovery_required", None),
+            ],
+        )?;
+        check_dispositions(
+            name,
+            &edges,
+            "recovery_required",
+            &[
+                ("proven_not_adopted", Some("coven_non_adoption_proof")),
+                ("failed", Some("coven_terminal_state")),
+                ("cancelled", Some("cancellation_acknowledgement")),
+            ],
+        )?;
+    } else {
+        check_dispositions(
+            name,
+            &edges,
+            "recovery_required",
+            &[
+                ("running", Some("reconciliation")),
+                ("failed", None),
+                ("cancelled", Some("cancellation_acknowledgement")),
+            ],
+        )?;
+        check_dispositions(
+            name,
+            &edges,
+            "cancelling",
+            &[
+                ("cancelled", Some("cancellation_acknowledgement")),
+                ("recovery_required", None),
+            ],
+        )?;
     }
     Ok(())
 }
@@ -312,6 +427,9 @@ fn check(doc: &Value) -> Result<(), String> {
         ],
         "native_ids",
     )?;
+    if native["owner"] != json!("row 16 (Psyche Build, product-local)") {
+        return Err("native ID owner changed".into());
+    }
     if native["max_bytes"] != json!(255)
         || native["must_not_parse_as_psyche_id"] != json!(true)
         || native["replaces_psyche_id"] != json!(false)
@@ -375,7 +493,7 @@ fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
 #[test]
 fn weakened_tables_are_refused() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 15] = [
+    let cases: [(&str, Edit); 27] = [
         ("dispatching recurs without fresh admission", |d| {
             d["transitions"]["graph_node"]["edges"]["adoption_unknown"]
                 .as_array_mut()
@@ -397,6 +515,65 @@ fn weakened_tables_are_refused() {
         ("prior terminal evidence", |d| {
             d["transitions"]["graph_node"]["edges"]["recovery_required"][1] =
                 json!({"to": "failed"});
+        }),
+        ("recovery_required disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to": "running"}));
+        }),
+        ("recovery_required disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][2] =
+                json!({"to": "cancelled"});
+        }),
+        ("wrong success evidence", |d| {
+            d["transitions"]["graph_node"]["edges"]["adoption_unknown"][0] =
+                json!({"to": "adopted", "requires_evidence": "evidence"});
+        }),
+        ("termination_unknown disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["termination_unknown"][0] =
+                json!({"to": "cancelled", "requires_evidence": "evidence"});
+        }),
+        ("dispatch requires its canonical attempt", |d| {
+            d["transitions"]["graph_node"]["edges"]["reserved"][0] = json!({"to": "dispatching"});
+        }),
+        ("dispatching disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["dispatching"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to":"running"}));
+        }),
+        ("cancelling disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["cancelling"][0]["requires_evidence"] =
+                json!("evidence");
+        }),
+        ("graph recovery_required disposition", |d| {
+            d["transitions"]["graph"]["edges"]["recovery_required"][0]["requires_evidence"] =
+                json!("evidence");
+        }),
+        ("initial state cannot be re-entered", |d| {
+            d["transitions"]["graph"]["edges"]["running"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to":"draft"}));
+        }),
+        ("native ID owner", |d| {
+            d["native_ids"]["owner"] = json!("transport");
+        }),
+        ("wrong success evidence", |d| {
+            let edge = d["transitions"]["graph"]["edges"]["running"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|edge| edge["to"] == "completed")
+                .unwrap();
+            edge["requires_evidence"] = json!("verdict");
+        }),
+        ("terminal states changed", |d| {
+            d["transitions"]["graph_node"]["terminal"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|terminal| terminal != "failed");
         }),
         ("bypasses reservation", |d| {
             d["transitions"]["graph_node"]["edges"]["ready"]
@@ -448,6 +625,40 @@ fn weakened_tables_are_refused() {
     }
 }
 
+#[test]
+fn node_recovery_needs_a_proven_old_disposition_before_fresh_admission() {
+    let doc = profile();
+    let edges = edges(&doc["transitions"]["graph_node"]).unwrap();
+    assert!(!reachable(&edges, "recovery_required", &["proven_not_adopted"]).contains("admitted"));
+    assert!(edges["recovery_required"].contains(&(
+        "proven_not_adopted".to_owned(),
+        Some("coven_non_adoption_proof".to_owned())
+    )));
+    assert!(
+        edges["recovery_required"]
+            .contains(&("failed".to_owned(), Some("coven_terminal_state".to_owned())))
+    );
+}
+
+#[test]
+fn the_two_indeterminate_states_are_required() {
+    let mut doc = profile();
+    doc["transitions"]["graph_node"]["unknown"] = json!(["adoption_unknown"]);
+    let error = check(&doc).expect_err("both indeterminate states must be covered");
+    assert!(error.contains("indeterminate states"));
+}
+
+#[test]
+fn dispatch_names_the_attempt_and_planning_does_not_claim_one() {
+    let doc = profile();
+    let edges = edges(&doc["transitions"]["graph_node"]).unwrap();
+    assert!(edges["reserved"].contains(&(
+        "dispatching".to_owned(),
+        Some("dispatch_attempt".to_owned())
+    )));
+    assert!(edges["proposed"].contains(&("admitted".to_owned(), None)));
+}
+
 /// The compiled table that `psyche-store` enforces equals the profile, edge
 /// for edge and evidence for evidence (#87 item C).
 #[test]
@@ -494,27 +705,4 @@ fn the_compiled_table_equals_the_profile() {
         TransitionEvidence::ALL.map(TransitionEvidence::as_str),
         EVIDENCE
     );
-}
-
-#[test]
-fn node_recovery_needs_a_proven_old_disposition_before_fresh_admission() {
-    let doc = profile();
-    let edges = edges(&doc["transitions"]["graph_node"]).unwrap();
-    assert!(!reachable(&edges, "recovery_required", &["proven_not_adopted"]).contains("admitted"));
-    assert!(edges["recovery_required"].contains(&(
-        "proven_not_adopted".to_owned(),
-        Some("coven_non_adoption_proof".to_owned())
-    )));
-    assert!(
-        edges["recovery_required"]
-            .contains(&("failed".to_owned(), Some("coven_terminal_state".to_owned())))
-    );
-}
-
-#[test]
-fn the_two_indeterminate_states_are_required() {
-    let mut doc = profile();
-    doc["transitions"]["graph_node"]["unknown"] = json!(["adoption_unknown"]);
-    let error = check(&doc).expect_err("both indeterminate states must be covered");
-    assert!(error.contains("indeterminate states"));
 }

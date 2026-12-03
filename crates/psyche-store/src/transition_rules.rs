@@ -7,8 +7,10 @@
 //! apply to new writes only; `Store::audit_transitions` reports stored
 //! history that breaks the structural rules and repairs nothing.
 
+use std::collections::HashSet;
+
 use psyche_core::contracts::approval::ApprovalDecision;
-use psyche_core::contracts::execution::{AdoptionState, CancellationState};
+use psyche_core::contracts::execution::{AdoptionState, CancellationState, ExecutionBinding};
 use psyche_core::contracts::transition_table::{
     TransitionEvidence, initial_state, transition_edge,
 };
@@ -96,6 +98,7 @@ const fn cited_kind(evidence: TransitionEvidence) -> Option<SchemaKind> {
         | TransitionEvidence::CovenNonAdoptionProof
         | TransitionEvidence::CovenTerminalState
         | TransitionEvidence::CancellationAcknowledgement
+        | TransitionEvidence::DispatchAttempt
         | TransitionEvidence::FreshAdmission => Some(SchemaKind::Evidence),
     }
 }
@@ -108,6 +111,7 @@ const fn attempt_backed(evidence: TransitionEvidence) -> bool {
             | TransitionEvidence::CovenNonAdoptionProof
             | TransitionEvidence::CovenTerminalState
             | TransitionEvidence::CancellationAcknowledgement
+            | TransitionEvidence::DispatchAttempt
             | TransitionEvidence::FreshAdmission
     )
 }
@@ -235,7 +239,26 @@ fn check_evidence(
         }
         (CanonicalDocument::Evidence(_), TransitionEvidence::Evidence) => Ok(Ok(())),
         (CanonicalDocument::Evidence(record), evidence) => {
-            check_attempt(connection, history, evidence, &record.attempt_id)
+            if transition.kind == SchemaKind::Graph
+                && evidence == TransitionEvidence::CancellationAcknowledgement
+            {
+                let lane_history =
+                    authenticated_history(connection, SchemaKind::GraphNode, &record.node_id)?;
+                let attempts = node_attempts(connection, &lane_history)?;
+                if attempts.unbound_dispatch
+                    || attempts.current.as_ref() != Some(&record.attempt_id)
+                    || !attempts.dispatched.contains(&record.attempt_id)
+                {
+                    return deny(TransitionDenial::EvidenceScope);
+                }
+            }
+            check_attempt(
+                connection,
+                transition,
+                history,
+                evidence,
+                &record.attempt_id,
+            )
         }
         _ => Err(StoreError::DatabaseCorruption),
     }
@@ -281,6 +304,7 @@ fn graph_attempt(
         };
         if evidence.attempt_id == *attempt_id
             && node_in_graph(connection, &evidence.node_id, graph_id)?.is_ok()
+            && !claimed_by_another_lane(connection, &evidence.node_id, attempt_id)?
         {
             return Ok(Ok(()));
         }
@@ -288,83 +312,182 @@ fn graph_attempt(
     deny(TransitionDenial::EvidenceScope)
 }
 
-/// The attempts a node's history has cited, and the one it currently runs:
-/// the attempt of its latest fresh admission, or else of its first
-/// attempt-backed edge.
+/// Authenticated evidence from a lane. A response or later observation never
+/// establishes which attempt an earlier dispatch actually used.
+#[derive(Default)]
+struct LaneAttempts {
+    current: Option<RecordId>,
+    claimed: HashSet<RecordId>,
+    dispatched: HashSet<RecordId>,
+    non_adoptions: HashSet<RecordId>,
+    unbound_dispatch: bool,
+}
+
 fn node_attempts(
     connection: &Connection,
     history: &[Transition],
-) -> Result<(Vec<RecordId>, Option<RecordId>), StoreError> {
-    let mut cited = Vec::new();
-    let mut current = None;
-    for (index, transition) in history.iter().enumerate().skip(1) {
-        let (Some(evidence), Some(id)) = (
-            edge_evidence(transition, &history[index - 1]),
-            &transition.evidence_record_id,
-        ) else {
+) -> Result<LaneAttempts, StoreError> {
+    let mut attempts = LaneAttempts {
+        unbound_dispatch: history
+            .first()
+            .is_some_and(|item| item.to_state == "dispatching"),
+        ..LaneAttempts::default()
+    };
+    for pair in history.windows(2) {
+        let (previous, transition) = (&pair[0], &pair[1]);
+        let requirement = edge_evidence(transition, previous);
+        if transition.to_state == "dispatching"
+            && (requirement != Some(TransitionEvidence::DispatchAttempt)
+                || transition.evidence_record_id.is_none())
+        {
+            attempts.unbound_dispatch = true;
+        }
+        let Some(requirement) = requirement else {
             continue;
         };
-        if !attempt_backed(evidence) {
+        if !attempt_backed(requirement) {
             continue;
         }
+        let Some(id) = &transition.evidence_record_id else {
+            // A historical v1 transition has no evidence column. Retain that
+            // fact rather than introducing an identity after the effect.
+            continue;
+        };
         let Some(CanonicalDocument::Evidence(record)) =
             records::load_document(connection, SchemaKind::Evidence, id)?
         else {
             return Err(StoreError::DatabaseCorruption);
         };
-        if evidence == TransitionEvidence::FreshAdmission || current.is_none() {
-            current = Some(record.attempt_id.clone());
+        if record.node_id != transition.record_id {
+            return Err(StoreError::DatabaseCorruption);
         }
-        cited.push(record.attempt_id);
+        let id = record.attempt_id;
+        if matches!(
+            requirement,
+            TransitionEvidence::FreshAdmission | TransitionEvidence::DispatchAttempt
+        ) {
+            attempts.current = Some(id.clone());
+        }
+        if requirement == TransitionEvidence::DispatchAttempt {
+            attempts.dispatched.insert(id.clone());
+        }
+        if requirement == TransitionEvidence::CovenNonAdoptionProof {
+            attempts.non_adoptions.insert(id.clone());
+        }
+        attempts.claimed.insert(id);
     }
-    Ok((cited, current))
+    Ok(attempts)
+}
+
+fn claimed_by_another_lane(
+    connection: &Connection,
+    lane: &RecordId,
+    attempt: &RecordId,
+) -> Result<bool, StoreError> {
+    // append_transition holds the immediate writer transaction for this query
+    // and the subsequent insert. Concurrent writers cannot claim the same attempt.
+    let mut stmt = connection.prepare("SELECT DISTINCT record_id FROM transitions WHERE kind = ?1 AND record_id <> ?2 AND evidence_record_id IS NOT NULL")?;
+    let owners = stmt.query_map(
+        params![records::kind_key(SchemaKind::GraphNode), lane.as_str()],
+        |row| row.get::<_, String>(0),
+    )?;
+    for owner in owners {
+        let id = RecordId::parse_any(&owner?).map_err(|_| StoreError::DatabaseCorruption)?;
+        let history = authenticated_history(connection, SchemaKind::GraphNode, &id)?;
+        if node_attempts(connection, &history)?
+            .claimed
+            .contains(attempt)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn proven_non_adoption(history: &[ExecutionBinding]) -> bool {
+    history
+        .last()
+        .is_some_and(|latest| latest.adoption_state == AdoptionState::ProvenNotAdopted)
+        && history
+            .iter()
+            .all(|revision| revision.adoption_state != AdoptionState::Adopted)
+}
+
+fn check_claim(
+    connection: &Connection,
+    lane: &RecordId,
+    attempts: &LaneAttempts,
+    evidence: TransitionEvidence,
+    id: &RecordId,
+) -> Checked<()> {
+    let already_used = if evidence == TransitionEvidence::FreshAdmission {
+        attempts.claimed.contains(id)
+    } else {
+        attempts.dispatched.contains(id)
+    };
+    if already_used || claimed_by_another_lane(connection, lane, id)? {
+        return deny(TransitionDenial::AttemptNotFresh);
+    }
+    for old in &attempts.non_adoptions {
+        if !proven_non_adoption(&execution_bindings::revisions(connection, old)?) {
+            return deny(TransitionDenial::EvidenceUnsatisfied);
+        }
+    }
+    Ok(Ok(()))
 }
 
 fn check_attempt(
     connection: &Connection,
+    transition: &Transition,
     history: &[Transition],
     evidence: TransitionEvidence,
     attempt_id: &RecordId,
 ) -> Checked<()> {
-    let (cited, current) = node_attempts(connection, history)?;
-    // Indeterminate or recovering lanes cannot use a later record to invent the
-    // identity of the attempt whose disposition is being proved.
-    if current.is_none()
-        && history.last().is_some_and(|last| {
-            last.kind == SchemaKind::GraphNode
-                && matches!(
-                    last.to_state.as_str(),
-                    "adoption_unknown" | "termination_unknown" | "recovery_required"
-                )
-        })
-    {
-        return deny(TransitionDenial::EvidenceScope);
-    }
-    if evidence == TransitionEvidence::FreshAdmission {
-        if cited.contains(attempt_id) {
-            return deny(TransitionDenial::AttemptNotFresh);
+    if transition.kind == SchemaKind::GraphNode {
+        let attempts = node_attempts(connection, history)?;
+        let first_dispatch =
+            evidence == TransitionEvidence::DispatchAttempt && attempts.current.is_none();
+        if attempts.unbound_dispatch || (!first_dispatch && attempts.current.is_none()) {
+            return deny(TransitionDenial::EvidenceScope);
         }
-    } else if current
-        .as_ref()
-        .is_some_and(|current| current != attempt_id)
-    {
-        return deny(TransitionDenial::EvidenceScope);
+        if evidence != TransitionEvidence::FreshAdmission
+            && attempts.current.as_ref().is_some_and(|id| id != attempt_id)
+        {
+            return deny(TransitionDenial::EvidenceScope);
+        }
+        if matches!(
+            evidence,
+            TransitionEvidence::FreshAdmission | TransitionEvidence::DispatchAttempt
+        ) && let Err(reason) = check_claim(
+            connection,
+            &transition.record_id,
+            &attempts,
+            evidence,
+            attempt_id,
+        )? {
+            return Ok(Err(reason));
+        }
     }
-    let Some(binding) = execution_bindings::revisions(connection, attempt_id)?.pop() else {
+    let revisions = execution_bindings::revisions(connection, attempt_id)?;
+    let Some(binding) = revisions.last() else {
         return Ok(Err(AdmissionDenial::ReferenceMissing));
     };
     satisfied(match evidence {
         TransitionEvidence::CovenAdoption => binding.adoption_state == AdoptionState::Adopted,
-        TransitionEvidence::CovenNonAdoptionProof => {
-            binding.adoption_state == AdoptionState::ProvenNotAdopted
-        }
+        TransitionEvidence::CovenNonAdoptionProof => proven_non_adoption(&revisions),
         TransitionEvidence::CovenTerminalState => binding.terminal_state.is_some(),
         TransitionEvidence::CancellationAcknowledgement => matches!(
             binding.cancellation_state,
             CancellationState::AcknowledgedTerminated
                 | CancellationState::AcknowledgedAlreadyTerminal
         ),
-        TransitionEvidence::FreshAdmission => binding.adoption_state == AdoptionState::NotSubmitted,
+        TransitionEvidence::DispatchAttempt | TransitionEvidence::FreshAdmission => {
+            revisions.iter().all(|revision| {
+                revision.adoption_state == AdoptionState::NotSubmitted
+                    && revision.cancellation_state == CancellationState::NotRequested
+                    && revision.terminal_state.is_none()
+            })
+        }
         _ => false,
     })
 }
