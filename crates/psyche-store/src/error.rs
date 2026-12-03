@@ -69,6 +69,17 @@ pub enum StoreError {
         /// Conflicting one-based record version.
         record_version: u64,
     },
+    /// Admission refused a record whose write carries authority. Nothing
+    /// was written, and the refusal permits no retry or redispatch.
+    #[error("record admission was denied: {}", reason.as_str())]
+    AdmissionDenied {
+        /// Schema kind of the refused record.
+        kind: SchemaKind,
+        /// Identity of the refused record.
+        record_id: RecordId,
+        /// The closed refusal code.
+        reason: crate::AdmissionDenial,
+    },
     /// A quarantine identifier did not use the strict `qua_` ULID shape.
     #[error("quarantine identifier is invalid")]
     InvalidQuarantineId,
