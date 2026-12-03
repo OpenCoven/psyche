@@ -100,15 +100,20 @@ def native(key, repair):
             "Rust compiler host differs from the runner")
 
 
+def check_archive_path(name):
+    parts = name.rstrip("/").split("/")
+    require(all(re.fullmatch(r"[a-zA-Z0-9_.-]+", s) and s not in (".", "..") for s in parts),
+            "unexpected archive path")
+
+
 def unpack(archive, expected, dest):
     require(digest(archive) == expected, "package archive digest differs")
     with zipfile.ZipFile(archive) as z:
-        names = z.namelist()
+        # ZipInfo.filename can normalize separators on the host. Validate the original member names.
+        names = [member.orig_filename for member in z.infolist()]
         require(len(names) == len(set(names)), "duplicate archive member")
         for name in names:
-            parts = name.rstrip("/").split("/")
-            require(all(re.fullmatch(r"[a-zA-Z0-9_.-]+", s) and s not in (".", "..") for s in parts),
-                    "unexpected archive path")
+            check_archive_path(name)
         z.extractall(dest)
 
 
