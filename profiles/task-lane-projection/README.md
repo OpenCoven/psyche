@@ -33,7 +33,7 @@ The table lists, for each graph state and each node state, the states it may mov
 
 - The state lists equal the decoder's vocabularies (11 graph states and 22 node states), and every listed state decodes in its kind.
 - Terminal states have no outgoing edge, and every other state has one. Every state is reachable from `draft` or `proposed`, and every non-terminal state can reach a terminal one. There are no self-transitions or duplicate edges.
-- **No redispatch without fresh admission.** Once a lane is `dispatching`, it can only reach `dispatching` again through `admitted`. Every edge into `admitted` after the first requires `fresh_admission`, and only `reserved` leads to `dispatching`.
+- **No redispatch without fresh admission.** Once a lane is `dispatching`, it can only reach `dispatching` again through `admitted`. After the first admission, only a lane with authenticated non-adoption proof for its prior attempt may re-enter `admitted`, and each admission requires a fresh attempt. A lane in recovery may enter `failed` only with validated terminal evidence for its prior attempt. An uncertain or unattributable attempt stays blocked. Only `reserved` leads to `dispatching`.
 - **Unknown never becomes success silently.** Leaving `adoption_unknown` or `termination_unknown` for any state other than `recovery_required` requires named evidence, and neither unknown state is terminal. Entering `adopted`, `verified` or the graph's `completed` always requires evidence.
 - Every evidence name is from the closed list.
 

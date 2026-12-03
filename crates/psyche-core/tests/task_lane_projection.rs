@@ -149,16 +149,18 @@ fn check_table(
         .iter()
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
-    let unknown: BTreeSet<String> = table
-        .get("unknown")
-        .map(|v| {
-            v.as_array()
-                .unwrap()
-                .iter()
-                .map(|s| s.as_str().unwrap().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let unknown = ["adoption_unknown", "termination_unknown"];
+    if name == "graph_node" {
+        let correct = table["unknown"].as_array().is_some_and(|listed| {
+            listed.len() == unknown.len()
+                && unknown
+                    .iter()
+                    .all(|state| listed.iter().any(|v| v.as_str() == Some(*state)))
+        });
+        if !correct {
+            return Err("graph_node: both indeterminate states must be listed exactly once".into());
+        }
+    }
     let initial = table["initial"].as_str().unwrap();
     for (from, targets) in &edges {
         let mut seen = BTreeSet::new();
@@ -182,7 +184,11 @@ fn check_table(
             if success.contains(&to.as_str()) && evidence.is_none() {
                 return Err(format!("{name} {from} -> {to}: success without evidence"));
             }
-            if unknown.contains(from) && to != "recovery_required" && evidence.is_none() {
+            if name == "graph_node"
+                && unknown.contains(&from.as_str())
+                && to != "recovery_required"
+                && evidence.is_none()
+            {
                 return Err(format!(
                     "{name} {from} -> {to}: unknown resolved without evidence"
                 ));
@@ -192,8 +198,8 @@ fn check_table(
             return Err(format!("{name} {from}: terminal iff no outgoing edge"));
         }
     }
-    for state in &unknown {
-        if terminal.contains(state) {
+    for state in unknown {
+        if name == "graph_node" && terminal.contains(state) {
             return Err(format!("{name} {state}: an unknown state is terminal"));
         }
     }
@@ -222,6 +228,22 @@ fn check_table(
                     return Err(format!(
                         "graph_node {from} -> admitted without fresh admission"
                     ));
+                }
+                if to == "admitted" && from != initial && from != "proven_not_adopted" {
+                    return Err(format!("graph_node {from}: prior non-adoption is required"));
+                }
+                if to == "proven_not_adopted"
+                    && evidence.as_deref() != Some("coven_non_adoption_proof")
+                {
+                    return Err(format!(
+                        "graph_node {from}: prior non-adoption evidence is required"
+                    ));
+                }
+                if from == "recovery_required"
+                    && to == "failed"
+                    && evidence.as_deref() != Some("coven_terminal_state")
+                {
+                    return Err("graph_node recovery requires prior terminal evidence".into());
                 }
                 if to == "dispatching" && from != "reserved" {
                     return Err(format!(
@@ -353,7 +375,7 @@ fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
 #[test]
 fn weakened_tables_are_refused() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 12] = [
+    let cases: [(&str, Edit); 15] = [
         ("dispatching recurs without fresh admission", |d| {
             d["transitions"]["graph_node"]["edges"]["adoption_unknown"]
                 .as_array_mut()
@@ -361,8 +383,20 @@ fn weakened_tables_are_refused() {
                 .push(json!({"to": "dispatching", "requires_evidence": "reconciliation"}));
         }),
         ("-> admitted without fresh admission", |d| {
-            d["transitions"]["graph_node"]["edges"]["recovery_required"][0] =
+            d["transitions"]["graph_node"]["edges"]["proven_not_adopted"][0] =
                 json!({"to": "admitted"});
+        }),
+        ("prior non-adoption is required", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][0] =
+                json!({"to": "admitted", "requires_evidence": "fresh_admission"});
+        }),
+        ("prior non-adoption evidence is required", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][0] =
+                json!({"to": "proven_not_adopted", "requires_evidence": "evidence"});
+        }),
+        ("prior terminal evidence", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][1] =
+                json!({"to": "failed"});
         }),
         ("bypasses reservation", |d| {
             d["transitions"]["graph_node"]["edges"]["ready"]
@@ -412,4 +446,27 @@ fn weakened_tables_are_refused() {
         let error = check(&doc).expect_err(expected);
         assert!(error.contains(expected), "{expected}: got {error}");
     }
+}
+
+#[test]
+fn node_recovery_needs_a_proven_old_disposition_before_fresh_admission() {
+    let doc = profile();
+    let edges = edges(&doc["transitions"]["graph_node"]).unwrap();
+    assert!(!reachable(&edges, "recovery_required", &["proven_not_adopted"]).contains("admitted"));
+    assert!(edges["recovery_required"].contains(&(
+        "proven_not_adopted".to_owned(),
+        Some("coven_non_adoption_proof".to_owned())
+    )));
+    assert!(
+        edges["recovery_required"]
+            .contains(&("failed".to_owned(), Some("coven_terminal_state".to_owned())))
+    );
+}
+
+#[test]
+fn the_two_indeterminate_states_are_required() {
+    let mut doc = profile();
+    doc["transitions"]["graph_node"]["unknown"] = json!(["adoption_unknown"]);
+    let error = check(&doc).expect_err("both indeterminate states must be covered");
+    assert!(error.contains("indeterminate states"));
 }

@@ -332,11 +332,12 @@
         ],
         "recovery_required": [
           {
-            "to": "admitted",
-            "requires_evidence": "fresh_admission"
+            "to": "proven_not_adopted",
+            "requires_evidence": "coven_non_adoption_proof"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "requires_evidence": "coven_terminal_state"
           },
           {
             "to": "cancelled",
