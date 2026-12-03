@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod automation;
 mod verification;
 
 use clap::{Parser, Subcommand};
@@ -56,6 +57,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Adopt or verify one owner-local authenticated Coven automation.
+    Automation {
+        #[command(subcommand)]
+        command: automation::Command,
+    },
     /// Submit and inspect experimental Build receipt verification requests.
     Verification {
         #[command(subcommand)]
@@ -180,6 +186,7 @@ async fn main() -> ExitCode {
     tracing::debug!(path = %path.display(), "configuration loaded");
 
     match command {
+        Command::Automation { command } => automation::run(&config, command),
         Command::Verification { command } => verification::run(&config, command),
         // Returned by the match above, which is the only way `command` is
         // bound. Exhaustiveness still demands the arm; `unreachable!` is the

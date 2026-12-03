@@ -10,6 +10,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+time.workspace = true
+sha2.workspace = true
 psyche-config = { workspace = true }
 psyche-core = { workspace = true }
 psyche-coven = { workspace = true }
