@@ -327,6 +327,19 @@ fn check_attempt(
     attempt_id: &RecordId,
 ) -> Checked<()> {
     let (cited, current) = node_attempts(connection, history)?;
+    // Indeterminate or recovering lanes cannot use a later record to invent the
+    // identity of the attempt whose disposition is being proved.
+    if current.is_none()
+        && history.last().is_some_and(|last| {
+            last.kind == SchemaKind::GraphNode
+                && matches!(
+                    last.to_state.as_str(),
+                    "adoption_unknown" | "termination_unknown" | "recovery_required"
+                )
+        })
+    {
+        return deny(TransitionDenial::EvidenceScope);
+    }
     if evidence == TransitionEvidence::FreshAdmission {
         if cited.contains(attempt_id) {
             return deny(TransitionDenial::AttemptNotFresh);

@@ -188,8 +188,12 @@ pub const NODE_EDGES: [TransitionEdge; 51] = [
         Some(E::CancellationAcknowledgement),
     ),
     edge("termination_unknown", "recovery_required", None),
-    edge("recovery_required", "admitted", Some(E::FreshAdmission)),
-    edge("recovery_required", "failed", None),
+    edge(
+        "recovery_required",
+        "proven_not_adopted",
+        Some(E::CovenNonAdoptionProof),
+    ),
+    edge("recovery_required", "failed", Some(E::CovenTerminalState)),
     edge(
         "recovery_required",
         "cancelled",

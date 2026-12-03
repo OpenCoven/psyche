@@ -607,11 +607,11 @@ fn fresh_admission_needs_an_unused_unsubmitted_attempt_and_moves_the_lane_to_it(
     adopted.adoption_state = AdoptionState::Adopted;
     put(&mut store, CanonicalDocument::ExecutionBinding(adopted));
     advance(&mut store, &node_id(11), "adopted", Some(evd(33)));
-    // Attempt 23 is used now, so it cannot be freshly admitted again.
+    // Recovery must first establish the old disposition.
     walk(&mut store, &node_id(11), &["recovery_required"]);
     assert_eq!(
         refused(&mut store, &node_id(11), "admitted", Some(evd(33))),
-        rule(TransitionDenial::AttemptNotFresh)
+        rule(TransitionDenial::EdgeUnlisted)
     );
 }
 
@@ -1021,4 +1021,125 @@ fn denial_codes_are_closed_and_distinct() {
     let unique: std::collections::BTreeSet<_> = codes.iter().collect();
     assert_eq!(unique.len(), codes.len());
     assert!(codes.iter().all(|code| code.starts_with("transition_")));
+}
+
+#[test]
+fn an_unattributable_attempt_stays_blocked_in_recovery() {
+    let (mut store, _root, _path) = seeded();
+    let lane = node_id(11);
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(21, AdoptionState::ProvenNotAdopted)),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::Evidence(evidence(31, 11, 21)),
+    );
+    walk(&mut store, &lane, &TO_DISPATCHING);
+    walk(&mut store, &lane, &["adoption_unknown"]);
+    assert_eq!(
+        refused(&mut store, &lane, "proven_not_adopted", Some(evd(31))),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    walk(&mut store, &lane, &["recovery_required"]);
+    assert_eq!(
+        refused(&mut store, &lane, "proven_not_adopted", Some(evd(31))),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    assert_eq!(
+        refused(&mut store, &lane, "admitted", Some(evd(31))),
+        rule(TransitionDenial::EdgeUnlisted)
+    );
+}
+
+#[test]
+fn node_recovery_requires_the_current_attempts_terminal_evidence_to_fail() {
+    let (mut store, _root, _path) = seeded();
+    let lane = node_id(11);
+    let current = binding(21, AdoptionState::Adopted);
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(current.clone()),
+    );
+    let mut other = binding(22, AdoptionState::Adopted);
+    other.terminal_state = Some("failed".to_owned());
+    put(&mut store, CanonicalDocument::ExecutionBinding(other));
+    for (n, attempt) in [(31, 21), (32, 22)] {
+        put(
+            &mut store,
+            CanonicalDocument::Evidence(evidence(n, 11, attempt)),
+        );
+    }
+    walk(&mut store, &lane, &TO_DISPATCHING);
+    advance(&mut store, &lane, "adopted", Some(evd(31)));
+    walk(&mut store, &lane, &["recovery_required"]);
+    assert_eq!(
+        refused(&mut store, &lane, "failed", None),
+        rule(TransitionDenial::EvidenceMissing)
+    );
+    assert_eq!(
+        refused(&mut store, &lane, "failed", Some(evd(32))),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    assert_eq!(
+        refused(&mut store, &lane, "failed", Some(evd(31))),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    let mut terminal = next_revision(&current);
+    terminal.terminal_state = Some("failed".to_owned());
+    put(&mut store, CanonicalDocument::ExecutionBinding(terminal));
+    advance(&mut store, &lane, "failed", Some(evd(31)));
+}
+
+#[test]
+fn recovery_proves_the_bound_previous_attempt_before_admitting_a_fresh_one() {
+    let (mut store, _root, path) = seeded();
+    let lane = node_id(11);
+    let prior = binding(22, AdoptionState::NotSubmitted);
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(21, AdoptionState::ProvenNotAdopted)),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(prior.clone()),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(23, AdoptionState::NotSubmitted)),
+    );
+    for (n, attempt) in [(31, 21), (32, 22), (33, 23)] {
+        put(
+            &mut store,
+            CanonicalDocument::Evidence(evidence(n, 11, attempt)),
+        );
+    }
+    walk(&mut store, &lane, &TO_DISPATCHING);
+    advance(&mut store, &lane, "proven_not_adopted", Some(evd(31)));
+    advance(&mut store, &lane, "admitted", Some(evd(32)));
+    walk(&mut store, &lane, &TO_DISPATCHING[2..]);
+    walk(
+        &mut store,
+        &lane,
+        &["adoption_unknown", "recovery_required"],
+    );
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        refused(&mut store, &lane, "proven_not_adopted", Some(evd(31))),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    assert_eq!(
+        refused(&mut store, &lane, "proven_not_adopted", Some(evd(32))),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    let mut resolved = next_revision(&prior);
+    resolved.adoption_state = AdoptionState::ProvenNotAdopted;
+    put(&mut store, CanonicalDocument::ExecutionBinding(resolved));
+    advance(&mut store, &lane, "proven_not_adopted", Some(evd(32)));
+    assert_eq!(
+        refused(&mut store, &lane, "admitted", Some(evd(32))),
+        rule(TransitionDenial::AttemptNotFresh)
+    );
+    advance(&mut store, &lane, "admitted", Some(evd(33)));
 }
