@@ -281,6 +281,7 @@ class Home:
                 adoptionKey="create:digest:canary",
             )
         )
+        return definition
 
     def unread(self, payload):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
