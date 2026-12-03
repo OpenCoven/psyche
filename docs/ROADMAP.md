@@ -4,6 +4,16 @@
 
 BunsDev owns the incoming Build adapter selection under #11 and #13. Qualifying a selected adapter requires observing its valid event and malformed and oversized refusals at ingress. #27 delivered the local adoption fixtures. Coven #857 and #858 own authenticated daemon restart, redelivery and the correlated receipt. [Build decision](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7274164746) · [Adoption fixtures](https://github.com/OpenCoven/psyche/pull/27)
 
+## Progress site milestones
+
+| Milestone | Depends on | Proposed owner | Acceptance |
+|---|---|---|---|
+| Documentation preview | Linked handoff and queue evidence | Nova | Starting at AGENTS.md, a fresh reader finds one delivery and its proof, one qualified head, and one blocker with its owner and next test. |
+| Generated site | Accepted preview and field mapping | Nova | A local build renders the three sections from pinned inputs. A changed head invalidates qualification and an unavailable ledger produces an explicit unknown state. |
+| Publication | Reviewed generator and BunsDev’s hosting decision | BunsDev | At the approved URL, verify the displayed source revision, refresh time, and receipt links. Rehearse restoring the preceding published snapshot. |
+
+The [progress site plan](PROGRESS-SITE.md) defines the first page and its inputs. The milestone for publication requires a separate decision on hosting and deployment.
+
 ## Delivered foundation
 
 The repository has a contributor entrypoint, eight-crate map, pinned toolchain, risk manifest, bootstrap and fast/full checks. The roadmap owner closed the readiness foundation after the crate map and squash verification landed. Contributors can run the local checks from the README. Historical G2 evidence remains tied to its original source and run. [Readiness closure](https://github.com/OpenCoven/psyche/issues/10#issuecomment-7117976476) · [Contributor commands](../README.md) · [Historical G2 evidence](G2-EVIDENCE.md) · [Current scope and attestation](G2-SCOPE-EVIDENCE.md)
@@ -20,7 +30,7 @@ The contributor guide and ownership controls landed through #21 and #24. #58 del
 
 On 30 November 2026, #82 delivered the inactive merge controller at `61f1d3185b724bb6e31003498562a90c7518c46c`. BunsDev owns the dedicated App and main-update restriction, verification that stale grants are withdrawn, and a live alternate-actor refusal under #80. [Controller activation](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7280198190)
 
-Nova coordinates #31 under #14. Qualify both unpublished package sets on five native hosts and verify the protected delivery on main. #79 then uses those delivered launchers to test historical LF and CRLF stores, damaged-store refusal and compatible restore. Consult the ledger for current ownership and the #14 thread for the exact artifact and package digests. [Delivery ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173) · [Package evidence](https://github.com/OpenCoven/psyche/issues/14) · [Receipt-store qualification](https://github.com/OpenCoven/psyche/issues/79)
+PR #31 delivered the experimental package qualification at `070f8c74357c1d78bfbcc59745034c1b48b028ec`. Both package sets passed on five native hosts. For #79, draft #88 qualified reader compatibility and restoration on head `a221c5e1b1ad84b84ed3b684641a3f56e7cc8c2f`. BunsDev owns protected review and scheduling. Use the live ledger for subsequent changes. [Delivered commit](https://github.com/OpenCoven/psyche/commit/070f8c74357c1d78bfbcc59745034c1b48b028ec) · [Package receipt](https://github.com/OpenCoven/psyche/pull/31#issuecomment-7281733409) · [Reader tests](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7284019439) · [Live ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173)
 
 From an extracted native package replay archive, follow the [two-set installation and rollback instructions](../STATE.md#start-here). Verify the installed binary digests, the wrong-integrity refusal and the retained receipt across restart and downgrade.
 

@@ -2,7 +2,7 @@
 
 On 30 November 2026, #82 delivered the inactive merge controller at `61f1d3185b724bb6e31003498562a90c7518c46c`. BunsDev owns the dedicated App and main-update restriction, verification that stale grants are withdrawn, and a live alternate-actor refusal under #80. [Controller activation](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7280198190)
 
-Nova coordinates #31 under #14. Qualify both unpublished package sets on five native hosts and verify the protected delivery on main. #79 then uses those delivered launchers to test historical LF and CRLF stores, damaged-store refusal and compatible restore. Consult the ledger for current ownership and the #14 thread for the exact artifact and package digests. [Delivery ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173) · [Package evidence](https://github.com/OpenCoven/psyche/issues/14) · [Receipt-store qualification](https://github.com/OpenCoven/psyche/issues/79)
+PR #31 delivered the experimental package qualification at `070f8c74357c1d78bfbcc59745034c1b48b028ec`. Both package sets passed on five native hosts. For #79, draft #88 qualified reader compatibility and restoration on head `a221c5e1b1ad84b84ed3b684641a3f56e7cc8c2f`. BunsDev owns protected review and scheduling. Use the live ledger for subsequent changes. [Delivered commit](https://github.com/OpenCoven/psyche/commit/070f8c74357c1d78bfbcc59745034c1b48b028ec) · [Package receipt](https://github.com/OpenCoven/psyche/pull/31#issuecomment-7281733409) · [Reader tests](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7284019439) · [Live ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173)
 
 ## Start here
 

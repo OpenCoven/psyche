@@ -1,0 +1,18 @@
+# Repository progress site plan
+
+A contributor arriving from AGENTS.md should be able to answer three questions from one page. STATE.md supplies the verified handoff, the roadmap orders milestones, and the existing issue ledger supplies live owners and next actions. The page can be reviewed in Markdown before a generator or host is chosen. [Handoff](../STATE.md) · [Milestones](ROADMAP.md#progress-site-milestones) · [Live ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173)
+
+| Page section | Fields and authoritative source |
+|---|---|
+| What shipped? | Take the outcome and scope from STATE.md. Verify the PR’s squash SHA on main and link the owning issue’s acceptance receipt and main-push run. |
+| What is qualified and awaiting action? | Read PR title, number, draft state and exact head from GitHub. Match the owning issue’s test receipt and check runs to that head. Take the pending decision and owner from #9. |
+| What is blocked, and who owns the next step? | Read the dependency, owner and next test from #9. Link the owning thread for its decision and the roadmap for its milestone. |
+| Snapshot header | Show the observed main SHA and UTC time of the last successful refresh. Link that revision and the source ledger comment. |
+
+## Worked example for the preview
+
+**Shipped — experimental native package qualification (#31).** Main contains squash `070f8c74`. Two unpublished package sets passed on five native hosts. The receipt identifies the candidate, twelve packages and offline replay command. The main-push receipt binds the delivered revision to the checks. [Squash](https://github.com/OpenCoven/psyche/commit/070f8c74357c1d78bfbcc59745034c1b48b028ec) · [Package receipt](https://github.com/OpenCoven/psyche/pull/31#issuecomment-7281733409) · [Main-push evidence](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7282366681)
+
+## Refresh and failure behavior
+
+Refresh inputs together for each generated snapshot. Display the evidence link beside each claim. If the head changes, show “awaiting qualification” until a receipt matches. If a source cannot be read, mark its section “unavailable” and date any retained observation. If main advances or the scheduled refresh is missed, label the previous snapshot “stale” and keep its original timestamp. An empty result is meaningful only after a successful read. Keep private cleanup paths and recovery archives outside the public inputs.
