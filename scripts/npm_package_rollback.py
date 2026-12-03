@@ -60,6 +60,14 @@ def store_digest(db):
         return digest("\n".join(conn.iterdump()).encode())
 
 
+def checkpoint_state(db):
+    # Committed WAL writes can leave the database file unchanged. A logical SQL dump
+    # includes those writes but omits user_version, so check all three values.
+    with read_db(db) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    return {"file_sha256": digest(db.read_bytes()), "user_version": version, "logical_sha256": store_digest(db)}
+
+
 def backup(db, destination):
     # Copy a consistent SQLite snapshot including committed WAL contents.
     with read_db(db) as source, sqlite3.connect(destination) as target:
@@ -153,24 +161,24 @@ def qualify_migration(previous, current, seed_dir, work, metadata):
     cfg = config_at(work / "migrated")
     hashes = metadata["database_sha256"]
     db = restore_checkpoint(seed_dir, "migrated-quarantined", hashes, cfg, 2)
-    baseline = store_digest(db)
+    baseline = checkpoint_state(db)
     refused = invoke(previous, cfg, "show", vid)
     require(refused.returncode == 5 and not refused.stdout and
             refused.stderr.strip() == "unsupported database version 2; maximum supported version is 1",
             "the v1 reader must refuse the migrated checkpoint with the schema-version error")
-    require(digest(db.read_bytes()) == hashes["migrated-quarantined"] and store_digest(db) == baseline,
-            "the v1 refusal changed the migrated checkpoint")
+    require(checkpoint_state(db) == baseline, "the v1 refusal changed the migrated checkpoint")
 
     restored_cfg = config_at(work / "restored-v1")
     restored = restore_checkpoint(seed_dir, "verified", hashes, restored_cfg, 1)
+    restored_state = checkpoint_state(restored)
     require(run(previous, restored_cfg, "show", vid) == metadata["verified"],
             "restoring the pre-migration backup lost the original receipt")
-    require(digest(restored.read_bytes()) == hashes["verified"], "the old reader rewrote the restored backup")
+    require(checkpoint_state(restored) == restored_state, "the old reader rewrote the restored backup")
     require(run(current, cfg, "show", vid) == metadata["quarantined"], "the v2 reader lost quarantined evidence")
     check_history(run(current, cfg, "history", vid), 2)
-    require(store_digest(db) == baseline, "reopening the migrated checkpoint changed its evidence")
+    require(checkpoint_state(db) == baseline, "reopening the migrated checkpoint changed its evidence")
     return {"old_reader_exit": refused.returncode, "restored_backup": "verified",
-            "restored_sha256": hashes["verified"], "quarantined_logical_sha256": baseline,
+            "restored_sha256": hashes["verified"], "quarantined_logical_sha256": baseline["logical_sha256"],
             "redispatch": metadata["quarantined"]["redispatch"]}
 
 
