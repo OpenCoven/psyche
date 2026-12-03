@@ -15,7 +15,7 @@ A contributor arriving from AGENTS.md should be able to answer three questions f
 
 **Qualified — receipt reader compatibility (#88).** The Windows and Linux matrix and Cody’s replay cover head `a221c5e1`. Main advanced with #84. BunsDev must reconcile the candidate with main and qualify the resulting head before delivery. [Candidate](https://github.com/OpenCoven/psyche/pull/88) · [Qualification](https://github.com/OpenCoven/psyche/issues/79#issuecomment-7284019439)
 
-**Blocked — controller activation (#80).** BunsDev owns the dedicated App and exclusive main-update restriction. After provisioning, transfer the lane and verify both withdrawal of the old grant and a live refusal for a competing actor. [Owner handoff](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7280198190)
+**Blocked — controller activation (#80).** BunsDev selected a dedicated Psyche-only App. The service operator, durable host, installation-token broker and pause window remain open. Once provisioned, verify withdrawal of the prior grant and refusal of a competing actor. [Owner decision](https://github.com/OpenCoven/psyche/issues/80#issuecomment-7287720594)
 
 ## Refresh and failure behavior
 
