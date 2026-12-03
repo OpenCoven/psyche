@@ -1,0 +1,392 @@
+{
+  "archives": {
+    "canonical": {
+      "revisions": {
+        "current": {
+          "binary_sha256": "af506e5e2da6b506e12345428af44f0dcf2986cb9b50d4b52ba596f573ba1cef",
+          "source": "e2f3aa4b556ec3643ff6b5cb93dd70aac8d249a7",
+          "tarball_sha256": "033d26fcacecdf0fe01bf823d8d97e278ccf9fef676dbd8c12c544cfe9fe2abb",
+          "target": "x86_64-pc-windows-msvc"
+        },
+        "previous": {
+          "binary_sha256": "ee930a96f5022c45ebcb003a04ba32cc09c4b7545822901e21e417003533f265",
+          "source": "d5d5ed7c3077d70114504192d1512580bfde07d8",
+          "tarball_sha256": "f140e7058cf5a6508ac5416d81db0fcb8b63b07e15e57307e4c1c745f6c79da9",
+          "target": "x86_64-pc-windows-msvc"
+        }
+      },
+      "zip_sha256": "aee5263d12b781af891624d9e67cb22de28f47e34928a2bec036518343ba44f7"
+    },
+    "original": {
+      "revisions": {
+        "current": {
+          "binary_sha256": "c4cbc97d1d5e4b893f6b640a74c474fe7106a4fd58165c7bdf5f4cb133690294",
+          "source": "786076b22c6ccd648d920660c7c74ffb2d8126ad",
+          "tarball_sha256": "9eafaae0a995c135a394fd6499be7983f8c794c6144465c5b7e58b822c100036",
+          "target": "x86_64-pc-windows-msvc"
+        },
+        "previous": {
+          "binary_sha256": "9fa7cd0cdf7d8f1d287b423c158fb38a8bd9db45b309969c6e9fda1417820959",
+          "source": "d5d5ed7c3077d70114504192d1512580bfde07d8",
+          "tarball_sha256": "864dbbac95f59873a19a15bc430e76d63637e9f3a5e14a244cbc8aab7eda85a0",
+          "target": "x86_64-pc-windows-msvc"
+        }
+      },
+      "zip_sha256": "a97c6942f1a25eebfa8b1413b86f6b0d922eb59b05760705a1ba8ca20d26c6d8"
+    }
+  },
+  "checksums": {
+    "archive-controls.json": "7006e616209eb064c136733dd71c83db9924f2b0a270a534d6ee30ffdf7c45ac",
+    "canonical-archive-controls.json": "f425397fcdc9deae214aa2200a214e8742e48fdff302563efd1caad226cb38e6",
+    "canonical-restore.json": "396dddbee5ecbe8c7b85e892e7804177f70ef5eb389d76ba3c835a4efd37708a",
+    "fixed-controls.json": "ebcdf7364c1939a41de59c66ca3c85298eaf2dd6cffcee532d02306fdf23a681",
+    "fixtures.json": "ff7ea428b562a773b28465f41ef12e4a09a384d39fd1a9cf9b4636869876a31b",
+    "historical.json": "eb78dbb74ec1717958f538a634f7a91fddd7724058846e4a6d760de904812091",
+    "linux-archive-controls.json": "9f7edfcf4a32b249016f2fb2b7fd54319d01ba2fac280f5f0f94a89098cb6ca3",
+    "linux-restore.json": "239ca644065a5c97c937f36c403a715b7e3bee88a0898c6f12f296a128bf5a4e",
+    "mac-archive-controls.json": "58b1f1ff80a0148e9fe0c003b773194b314a9ef65f9d647b053f07aeb5d80466",
+    "mac-restore.json": "6e4f54e0d95ed789ce452446bf7ef8d025173120bc684795ef88d9253a341a4e",
+    "restore.json": "57732468833753676be322fa11efe48d1acc0e12b14947177bd5f3b30b9bc5e6",
+    "supply.json": "254ea565f47d6d0801afae1f09c6d31fa9d5c73e03a8b168151a14dd99d391da"
+  },
+  "compiler": "Rust 1.89.0 (29483883e), x86_64-pc-windows-msvc release",
+  "executions": {
+    "canonical_windows": {
+      "by_reader": {
+        "win32-x64/canonical-current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "win32-x64/canonical-previous": {
+          "accepted": 6,
+          "refused": 6
+        }
+      },
+      "count": 48
+    },
+    "linux": {
+      "by_reader": {
+        "linux-arm64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "linux-arm64/previous": {
+          "accepted": 6,
+          "refused": 6
+        },
+        "linux-x64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "linux-x64/previous": {
+          "accepted": 6,
+          "refused": 6
+        }
+      },
+      "count": 96
+    },
+    "linux_lf_only": {
+      "rollback_commands": 8
+    },
+    "macos": {
+      "by_reader": {
+        "darwin-arm64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "darwin-arm64/previous": {
+          "accepted": 6,
+          "refused": 6
+        },
+        "darwin-x64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "darwin-x64/previous": {
+          "accepted": 6,
+          "refused": 6
+        }
+      },
+      "count": 96
+    },
+    "macos_lf_only": {
+      "rollback_commands": 8
+    },
+    "original_windows": {
+      "by_reader": {
+        "win32-x64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "win32-x64/previous": {
+          "accepted": 6,
+          "refused": 6
+        }
+      },
+      "count": 48
+    },
+    "windows_crlf_only": {
+      "rollback_commands": 12
+    },
+    "windows_fixed_upgrade_downgrade": {
+      "by_reader": {
+        "win32-x64/current": {
+          "accepted": 18,
+          "refused": 18
+        },
+        "win32-x64/fixed": {
+          "accepted": 72,
+          "refused": 51
+        },
+        "win32-x64/previous": {
+          "accepted": 6,
+          "refused": 6
+        }
+      },
+      "count": 171
+    },
+    "windows_lf_only": {
+      "rollback_commands": 12
+    }
+  },
+  "fixed_x64_windows_sha256": "12d33f3ebcb1eb6707e2a70613034ce9065ae2cebec5c3eb48fb0932c4f54ac9",
+  "guest": "Windows 11 ARM64 10.0.26300.9974, Parallels, x64 PE translation",
+  "negative_cases": [
+    "bad-bare-cr",
+    "bad-crlf-damaged-receipt",
+    "bad-crlf-weakened-check",
+    "bad-future",
+    "bad-head",
+    "bad-mixed-001",
+    "bad-mixed-010",
+    "bad-mixed-011",
+    "bad-mixed-100",
+    "bad-mixed-101",
+    "bad-mixed-110",
+    "bad-observation",
+    "bad-partial",
+    "bad-seal",
+    "bad-single-crlf",
+    "bad-space",
+    "bad-weakened-check"
+  ],
+  "observed_windows_cli_writes": {
+    "current-quarantined": {
+      "after_file_sha256": "7fcfc22ac4f32ede9967913063681fa2f995bc0c0323068b305dfc609a5ea000",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "b41b1ce12bbeb3077116c81cc58e33c0014e33f654e850480b2d22d2bed278e1",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 3,
+        "original_code": "binding_verified",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "original_result": "verified",
+        "quarantine_count": 1,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    },
+    "current-registration": {
+      "after_file_sha256": "241957627dffda851f267cdcb7038dd56b0c2f63b21f61de600042283a114e85",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "6fcb573bcf1d211394d53ca92309e22f8a7d8e718c3561a09aef50510267bfae",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 1,
+        "original_code": null,
+        "original_receipt_digest": null,
+        "original_result": null,
+        "quarantine_count": 0,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    },
+    "current-verified": {
+      "after_file_sha256": "ca364f4853825fd66c0e44eef6794221e0e516093cdecbbb65a938a35b90784a",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "d066def67d43b486a83e658ec2a2253ae14fd3c2e5a1d755099d66f060ce444a",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 2,
+        "original_code": "binding_verified",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "original_result": "verified",
+        "quarantine_count": 0,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    },
+    "previous-quarantined": {
+      "after_file_sha256": "7fcfc22ac4f32ede9967913063681fa2f995bc0c0323068b305dfc609a5ea000",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "b41b1ce12bbeb3077116c81cc58e33c0014e33f654e850480b2d22d2bed278e1",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 3,
+        "original_code": "binding_verified",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "original_result": "verified",
+        "quarantine_count": 1,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    },
+    "previous-registration": {
+      "after_file_sha256": "241957627dffda851f267cdcb7038dd56b0c2f63b21f61de600042283a114e85",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "6fcb573bcf1d211394d53ca92309e22f8a7d8e718c3561a09aef50510267bfae",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 1,
+        "original_code": null,
+        "original_receipt_digest": null,
+        "original_result": null,
+        "quarantine_count": 0,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    },
+    "previous-verified": {
+      "after_file_sha256": "ca364f4853825fd66c0e44eef6794221e0e516093cdecbbb65a938a35b90784a",
+      "attempt_exits": [
+        5,
+        5,
+        5,
+        0,
+        0,
+        0
+      ],
+      "before_file_sha256": "d066def67d43b486a83e658ec2a2253ae14fd3c2e5a1d755099d66f060ce444a",
+      "denied_receipt": {
+        "action_id": "fixture-action",
+        "code": "verifier_unavailable",
+        "idempotency_key": "fixture-key",
+        "missing_evidence": [
+          "receipt",
+          "binding",
+          "signature"
+        ],
+        "native_outcome": "terminal",
+        "observation_count": 2,
+        "original_code": "binding_verified",
+        "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "original_result": "verified",
+        "quarantine_count": 0,
+        "redispatch": false,
+        "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+        "request_id": "req_01J00000000000000000000000",
+        "result": "denied",
+        "task_id": "fixture-task",
+        "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38"
+      },
+      "file_bearing_stderr": "receipt verification input is unavailable on this platform"
+    }
+  },
+  "source": "2d7218eb7480c8f873f6b1ec41a8aeb3cf3ff0b2",
+  "tree": "1c1a3a0af7c2bc450812a99b7ccbd36908336497",
+  "windows_fixtures": {
+    "windows-quarantined.sqlite3": "b41b1ce12bbeb3077116c81cc58e33c0014e33f654e850480b2d22d2bed278e1",
+    "windows-registration.sqlite3": "6fcb573bcf1d211394d53ca92309e22f8a7d8e718c3561a09aef50510267bfae",
+    "windows-verified.sqlite3": "d066def67d43b486a83e658ec2a2253ae14fd3c2e5a1d755099d66f060ce444a"
+  }
+}

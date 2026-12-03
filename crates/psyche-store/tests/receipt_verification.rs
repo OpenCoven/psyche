@@ -734,3 +734,75 @@ fn handoff_queries_distinguish_a_lost_registration_from_an_empty_ledger() {
         Err(StoreError::VerificationNotFound)
     ));
 }
+
+#[test]
+fn receipt_schema_requires_one_complete_historical_or_canonical_form() {
+    use psyche_store::receipt_verification::{history, list};
+
+    const LF: &str = include_str!("../src/receipt_verification/schema.sql");
+    assert!(!LF.contains('\r'));
+    let crlf = LF.replace('\n', "\r\n");
+    for schema in [LF, &crlf] {
+        let (_root, path) = database();
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(schema)
+            .unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store
+            .register_verification(&input())
+            .unwrap()
+            .verification_id;
+        let accepted = store
+            .append_verification(&id, &evidence(), Decision::BindingVerified)
+            .unwrap();
+        drop(store);
+        assert_eq!(history(&path, &id).unwrap().summary, accepted);
+
+        // An authentic schema cannot legitimize a damaged receipt.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE receipt_verification_observations_v1 SET receipt=x'00'",
+                [],
+            )
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            history(&path, &id),
+            Err(StoreError::DatabaseCorruption)
+        ));
+        assert!(matches!(
+            list(&path, None, 1),
+            Err(StoreError::DatabaseCorruption)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    let (first, remaining) = LF.split_once(';').unwrap();
+    for invalid in [
+        format!("{};{remaining}", first.replace('\n', "\r\n")),
+        LF.replacen('\n', "\r\n", 1),
+        crlf.replacen("\r\n", "\n", 1),
+        LF.replace("sequence > 0", "sequence >= 0"),
+        crlf.replace("sequence > 0", "sequence >= 0"),
+    ] {
+        let (_root, path) = database();
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&invalid)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open(&path),
+            Err(StoreError::DatabaseCorruption)
+        ));
+        assert!(matches!(
+            list(&path, None, 1),
+            Err(StoreError::DatabaseCorruption)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}

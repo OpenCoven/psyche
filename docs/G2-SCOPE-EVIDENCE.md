@@ -1,8 +1,8 @@
 # G2 Attestation Scope Evidence
 
 **Status:** passed
-**Tested source commit:** `aef5019487e08237b220efb5d9263419b1ce6135`
-**CI attestation:** https://github.com/OpenCoven/psyche/actions/runs/46442572665
+**Tested source commit:** `13a61173ccb41f31fff5e7d74ae9d65c9b8e5cdd`
+**CI attestation:** https://github.com/OpenCoven/psyche/actions/runs/47041765594
 **Scope schema:** `psyche.g2-attestation-scope/v1`
 **Scope manifest:** `scripts/g2-attestation-scope.json`
 **Scope manifest SHA-256:** `sha256:a562eb016dfd658087a688e738ee5d20f275a3afc43486dbf0bc6d8bfb7f7809`
