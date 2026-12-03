@@ -998,9 +998,6 @@ impl CanonicalDocument {
 
 /// Strictly decodes one known v1 canonical document.
 pub fn decode_document(bytes: &[u8]) -> Result<CanonicalDocument, ContractError> {
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        return Err(ContractError::DocumentTooLarge);
-    }
     let value = strict_json(bytes)?;
     let probe: VersionProbe = serde_json::from_value(value.clone())
         .map_err(|_| invalid(SchemaKind::Error, "schema_version"))?;
@@ -1048,7 +1045,11 @@ struct VersionProbe {
     schema_version: String,
 }
 
-fn strict_json(bytes: &[u8]) -> Result<Value, ContractError> {
+/// Decodes one bounded JSON value, rejecting duplicate keys, excessive nesting and trailing data.
+pub fn strict_json(bytes: &[u8]) -> Result<Value, ContractError> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(ContractError::DocumentTooLarge);
+    }
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let value = StrictValueSeed { depth: 0 }
         .deserialize(&mut deserializer)

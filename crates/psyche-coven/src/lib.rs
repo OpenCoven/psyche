@@ -12,3 +12,5 @@ pub use port::{
     TerminationDisposition, TerminationPersistence, TerminationRequest,
     derive_termination_outcome_revision, persist_then_terminate,
 };
+
+pub mod automation;
