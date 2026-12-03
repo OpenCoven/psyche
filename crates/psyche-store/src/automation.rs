@@ -279,7 +279,7 @@ pub fn host_result(dir: &Path, id: &str, association: &Association<'_>) -> Resul
     let Some(db) = reader(&dir.join("automation-host.sqlite3"), HOST)? else {
         return Ok(None);
     };
-    let mut stmt=db.prepare("SELECT execution,packet,result FROM entries LEFT JOIN results USING(entry) WHERE execution=? OR (producer=? AND (invocation=? OR attempt=?))")?;
+    let mut stmt=db.prepare("SELECT execution,packet,result,producer,invocation,attempt FROM entries LEFT JOIN results USING(entry) WHERE execution=? OR (producer=? AND (invocation=? OR attempt=?))")?;
     let mut rows = stmt.query(params![
         id,
         association.producer,
@@ -291,6 +291,9 @@ pub fn host_result(dir: &Path, id: &str, association: &Association<'_>) -> Resul
     };
     if row.get_ref(0)?.as_str().ok() != Some(id)
         || row.get_ref(1)?.as_blob().ok() != Some(association.packet)
+        || row.get_ref(3)?.as_str().ok() != Some(association.producer)
+        || row.get_ref(4)?.as_str().ok() != Some(association.invocation)
+        || row.get_ref(5)?.as_str().ok() != Some(association.attempt)
     {
         return Err(Error::Conflict);
     }

@@ -484,6 +484,53 @@ mod unix {
         assert_eq!(c.count(), 1);
     }
     #[test]
+    fn changed_host_indexes_cannot_reopen_or_verify_the_original_receipt() {
+        let c = Case::new();
+        let packet = &c.receipt["packet"];
+        let p = c.file("packet.json", packet);
+        let first = c.call("adopt", Some(&p));
+        let receipt = c.settle(&first["result"]);
+        let r = c.file("receipt.json", &receipt);
+        assert_eq!(c.call("verify", Some(&r))["status"], "verified");
+        let data = c.dir.path().join("data/automation-host.sqlite3");
+        for (column, field) in [
+            ("producer", "producerInstance"),
+            ("invocation", "invocationKey"),
+            ("attempt", "attemptId"),
+        ] {
+            let db = rusqlite::Connection::open(&data).unwrap();
+            let sql = format!("UPDATE entries SET {column}=? WHERE execution=?");
+            let id = first["executionId"].as_str().unwrap();
+            assert_eq!(db.execute(&sql, ["test:changed", id]).unwrap(), 1);
+            drop(db);
+            for (cmd, file) in [("lookup", &p), ("adopt", &p), ("verify", &r)] {
+                assert_eq!(
+                    c.call(cmd, Some(file))["status"],
+                    "correlation_conflict",
+                    "{column} {cmd}"
+                );
+            }
+            assert_eq!(c.count(), 1);
+            let db = rusqlite::Connection::open(&data).unwrap();
+            let changed: String = db
+                .query_row(
+                    &format!("SELECT {column} FROM entries WHERE execution=?"),
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(changed, "test:changed");
+            assert_eq!(
+                db.execute(&sql, [packet["invocation"][field].as_str().unwrap(), id])
+                    .unwrap(),
+                1
+            );
+            drop(db);
+            assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+        }
+        assert_eq!(c.count(), 1);
+    }
+    #[test]
     fn packet_paths_and_nonprivate_stores_refuse_before_reservation() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let c = Case::new();
