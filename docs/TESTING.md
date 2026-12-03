@@ -64,8 +64,8 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
 ## Canonical document vectors
 
 The canonical vector suite, `crates/psyche-core/tests/canonical_vectors.rs`,
-pins one document for each of the sixteen registered schema kinds under
-`crates/psyche-core/tests/fixtures/vectors/`: the fifteen durable record kinds
+pins one document for each of the eighteen registered schema kinds under
+`crates/psyche-core/tests/fixtures/vectors/`: the seventeen durable record kinds
 and the error envelope. Each `psyche.<kind>.v1.json` file is byte-for-byte the
 RFC 8785 output of `canonical_bytes` for a typed synthetic document, with no
 trailing newline, and its SHA-256 is a literal in the test. The suite fails

@@ -1,0 +1,167 @@
+{
+  "verified": {
+    "registration": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "unknown",
+      "code": "recovery_required",
+      "redispatch": false,
+      "missing_evidence": [
+        "receipt",
+        "binding",
+        "signature"
+      ],
+      "observation_count": 0,
+      "quarantine_count": 0,
+      "original_receipt_digest": null,
+      "original_result": null,
+      "original_code": null
+    },
+    "observations": [
+      {
+        "sequence": 1,
+        "result": "verified",
+        "code": "binding_verified",
+        "verifier_result": "verified",
+        "verifier_code": "binding_verified",
+        "receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "missing_evidence": [],
+        "redispatch": false
+      }
+    ],
+    "summary": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "verified",
+      "code": "binding_verified",
+      "redispatch": false,
+      "missing_evidence": [],
+      "observation_count": 1,
+      "quarantine_count": 0,
+      "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+      "original_result": "verified",
+      "original_code": "binding_verified"
+    }
+  },
+  "quarantined": {
+    "registration": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "unknown",
+      "code": "recovery_required",
+      "redispatch": false,
+      "missing_evidence": [
+        "receipt",
+        "binding",
+        "signature"
+      ],
+      "observation_count": 0,
+      "quarantine_count": 0,
+      "original_receipt_digest": null,
+      "original_result": null,
+      "original_code": null
+    },
+    "observations": [
+      {
+        "sequence": 1,
+        "result": "verified",
+        "code": "binding_verified",
+        "verifier_result": "verified",
+        "verifier_code": "binding_verified",
+        "receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+        "missing_evidence": [],
+        "redispatch": false
+      },
+      {
+        "sequence": 2,
+        "result": "quarantine",
+        "code": "conflicting_evidence",
+        "verifier_result": "quarantine",
+        "verifier_code": "conflicting_evidence",
+        "receipt_digest": "sha256:0c1e511d0bcf652dbbaaf3bef385ce2781f31fcc3f91619ade3a4e9bcd59890c",
+        "missing_evidence": [],
+        "redispatch": false
+      }
+    ],
+    "summary": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "quarantine",
+      "code": "conflicting_evidence",
+      "redispatch": false,
+      "missing_evidence": [],
+      "observation_count": 2,
+      "quarantine_count": 1,
+      "original_receipt_digest": "sha256:478f95fe977e50aaeaa22d450fd3e33cbf1a0a56526660b98331115fec257c24",
+      "original_result": "verified",
+      "original_code": "binding_verified"
+    }
+  },
+  "registration": {
+    "registration": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "unknown",
+      "code": "recovery_required",
+      "redispatch": false,
+      "missing_evidence": [
+        "receipt",
+        "binding",
+        "signature"
+      ],
+      "observation_count": 0,
+      "quarantine_count": 0,
+      "original_receipt_digest": null,
+      "original_result": null,
+      "original_code": null
+    },
+    "summary": {
+      "verification_id": "vfy_e57a12f90d92aee85f55c4511ea4e98ca84cdc2ef7308a6847de47d9e2faae38",
+      "request_id": "req_01J00000000000000000000000",
+      "request_digest": "sha256:75d651c5eb7f6e3ccd65631fce08afdcb8ac2a800bc0d8db55eaf9cf43519d04",
+      "task_id": "fixture-task",
+      "action_id": "fixture-action",
+      "idempotency_key": "fixture-key",
+      "native_outcome": "terminal",
+      "result": "unknown",
+      "code": "recovery_required",
+      "redispatch": false,
+      "missing_evidence": [
+        "receipt",
+        "binding",
+        "signature"
+      ],
+      "observation_count": 0,
+      "quarantine_count": 0,
+      "original_receipt_digest": null,
+      "original_result": null,
+      "original_code": null
+    },
+    "observations": []
+  }
+}
