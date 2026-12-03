@@ -168,9 +168,41 @@
       }
     }
   });
-  // Click on the backdrop closes; a click on a result closes before navigating
-  // so a same-page fragment link does not leave the dialog open.
+  // Browsers target the dialog itself for both backdrop clicks and clicks on its border.
+  // WebKit can report a tap on a fractional border at the preceding whole CSS pixel.
+  const beforeEdge = (point, edge) => point < (Number.isInteger(point) ? Math.floor(edge) : edge);
+  // Touch browsers can retarget a border tap to a nearby link, even on pointerdown.
+  const pointerTarget = ({ clientX, clientY }) => {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (hit !== dialog) return hit?.closest('a');
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    const outside = beforeEdge(clientX, left) || clientX >= right ||
+      beforeEdge(clientY, top) || clientY >= bottom;
+    return outside ? dialog : null;
+  };
+  let press = null;
+  let releaseTarget = null;
+  dialog.addEventListener('pointerdown', (event) => {
+    press = { id: event.pointerId, target: pointerTarget(event) };
+    releaseTarget = null;
+  });
+  // After a native link drag, WebKit can deliver mousedown without pointerdown.
+  dialog.addEventListener('dragstart', () => { press = null; });
+  dialog.addEventListener('pointercancel', () => { press = null; });
+  dialog.addEventListener('mousedown', (event) => {
+    if (!press) press = { mouse: true, target: pointerTarget(event) };
+  });
+  dialog.addEventListener('pointerup', (event) => {
+    const target = pointerTarget(event);
+    const samePointer = press?.id === event.pointerId || (press?.mouse && event.pointerType === 'mouse');
+    releaseTarget = samePointer && press.target === target ? target : null;
+    press = null;
+  });
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog || event.target.closest('a')) dialog.close();
+    const link = event.target.closest('a');
+    if (link && event.detail !== 0 && releaseTarget !== link) event.preventDefault();
+    if (releaseTarget === dialog || (link && !event.defaultPrevented)) dialog.close();
+    press = null;
+    releaseTarget = null;
   });
 })();
