@@ -102,6 +102,7 @@ impl Store {
             // Upgrade only a genuine older schema; anything else is corrupt.
             if found > 0 {
                 migrations::validate_schema_at(&transaction, found)?;
+                receipt_verification::validate_all(&transaction)?;
             }
             for version in (found + 1)..=CURRENT_DATABASE_VERSION {
                 migrations::apply_migration_sql(&transaction, version)?;
