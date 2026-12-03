@@ -7,6 +7,7 @@ cd "$repo_root"
 mode="${1:-fast}"
 
 run_common() {
+  python3 -IB scripts/task-worktree.py observe
   cargo fmt --all -- --check
   git diff --check
   git diff --cached --check
@@ -35,6 +36,7 @@ run_full() {
 
   python3 scripts/check-g2-evidence-test.py
   python3 scripts/check-g2-attestation-scope-test.py
+  python3 -IB scripts/test-task-worktree.py
   python3 conformance/automation-adoption/verify.py
   python3 conformance/automation-adoption/verify_replay.py
   npm --prefix packages/psyche-npm test
@@ -42,8 +44,13 @@ run_full() {
 
 }
 
+if [[ "$mode" == hygiene ]]; then
+  shift
+  exec python3 -IB scripts/task-worktree.py check "$@"
+fi
+
 if [[ $# -gt 1 || ( "$mode" != fast && "$mode" != full ) ]]; then
-  printf 'Usage: %s [fast|full]\n' "$0" >&2
+  printf 'Usage: %s [fast|full|hygiene [--live]]\n' "$0" >&2
   exit 2
 fi
 

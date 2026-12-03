@@ -63,6 +63,11 @@ agent:
   verify:
     fast: ./scripts/agent-check fast
     full: ./scripts/agent-check full
+    hygiene: ./scripts/agent-check hygiene --live
+  worktree_lifecycle:
+    guide: docs/WORKTREE-LIFECYCLE.md
+    inventory: python3 -IB scripts/task-worktree.py inventory --live
+    allocator: scripts/task-worktree.py
   required_completion_evidence:
     - owning-issue
     - exact-head-sha
