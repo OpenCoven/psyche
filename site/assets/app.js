@@ -168,9 +168,18 @@
       }
     }
   });
-  // Click on the backdrop closes; a click on a result closes before navigating
-  // so a same-page fragment link does not leave the dialog open.
+  // Browsers target the dialog itself for both backdrop clicks and clicks on its border.
+  const onBackdrop = (event) => {
+    if (event.target !== dialog) return false;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  };
+  let pressedBackdrop = false;
+  dialog.addEventListener('pointerdown', (event) => {
+    pressedBackdrop = onBackdrop(event);
+  });
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog || event.target.closest('a')) dialog.close();
+    if ((pressedBackdrop && onBackdrop(event)) || event.target.closest('a')) dialog.close();
+    pressedBackdrop = false;
   });
 })();
