@@ -116,6 +116,27 @@ pub fn run_store_with_fault(path: &Path, fault_point: StoreFaultPoint) -> Result
     }
 }
 
+/// Admits one approval consumption through the production admission primitive
+/// inside an `IMMEDIATE` transaction, then aborts before commit.
+///
+/// The request and response it names must already be stored.
+pub fn run_admission_with_fault(path: &Path, consumption: &[u8]) -> Result<(), StoreError> {
+    let CanonicalDocument::ApprovalConsumption(consumption) =
+        psyche_core::contracts::decode_document(consumption)?
+    else {
+        return Err(StoreError::Contract(
+            psyche_core::contracts::ContractError::UnknownSchema,
+        ));
+    };
+    let mut store = Store::open(path)?;
+    let transaction = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::admission::admit_approval_consumption_in_transaction(&transaction, &consumption)?;
+    eprintln!("fault-ready:exit-after-admission-before-commit:consumption");
+    std::process::abort()
+}
+
 /// Exercises the shared binding primitive with a deliberately invalid contract.
 pub fn insert_invalid_binding_with_production_primitive(path: &Path) -> Result<(), StoreError> {
     let mut store = Store::open(path)?;
