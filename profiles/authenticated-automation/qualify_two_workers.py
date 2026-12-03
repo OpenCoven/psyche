@@ -35,15 +35,19 @@ def registration(definition):
     }
 
 
+def read_definition(home, definition_id):
+    status, lookup = home.action_response({"action": "coven.automations.definition.get.v1", "id": definition_id})
+    fixture.require(status == 200, "definition lookup failed")
+    return lookup["event"]["payload"]
+
+
 def verify_registration(home, definition, response, expected_outcome):
     result = response["result"]
     fixture.require(
         response.get("accepted") is True and result.get("outcome") == expected_outcome,
         "producer did not create or replay the original definition",
     )
-    status, lookup = home.action_response({"action": "coven.automations.definition.get.v1", "id": definition["id"]})
-    fixture.require(status == 200, "definition lookup failed")
-    retained = lookup["event"]["payload"]
+    retained = read_definition(home, definition["id"])
     routine = retained["routine"]
     fixture.require(
         retained["revision"] == result["result"]["revision"] == 1
@@ -51,6 +55,26 @@ def verify_registration(home, definition, response, expected_outcome):
         and all(routine["authority"][key] == value for key, value in definition["authority"].items()),
         "retained definition differs from the requested identity, grants or operation",
     )
+
+
+def verify_refusal(home, request, response, stage):
+    key_kinds = ("original-key", "fresh-key") if stage == "after-restart" else ("original-key",)
+    for key_kind in key_kinds:
+        if key_kind == "fresh-key":
+            # A replayed refusal alone does not exercise the restarted validator.
+            fresh = dict(request, adoptionKey=request["adoptionKey"] + ":after-restart")
+            response = home.action_response(fresh)
+        status, reply = response
+        reason = reply.get("error") or reply.get("reason") or {}
+        fixture.require(
+            status == 400 and isinstance(reason, dict) and reason.get("code") == "VALIDATION_FAILED",
+            f"unexpected registration response (HTTP {status})",
+        )
+        definition_id = request["definition"]["id"]
+        fixture.require(read_definition(home, definition_id)["routine"] is None, "refused definition was stored")
+        observed = counts(home)
+        fixture.require(observed == CLEAN, "refusal created an attempt or entered a host")
+        report(stage, subject=definition_id, key=key_kind, code=reason["code"], http=status, counts=observed)
 
 
 def legacy_gate(home, definition):
@@ -80,11 +104,9 @@ def legacy_gate(home, definition):
         status, response = home.action_response(registration(renamed))
         fixture.require(status == 200, "producer refused the renamed but otherwise unchanged control")
         verify_registration(home, renamed, response, expected)
-        for subject, item in (("unknown-field-control", typo), ("unnegotiated-lanes", changed)):
-            code = home.action(registration(item), 400)
-            observed = counts(home)
-            fixture.require(code == "VALIDATION_FAILED" and observed == CLEAN, "unexpected registration response or counts")
-            report(stage, subject=subject, code=code, counts=observed)
+        for item in (typo, changed):
+            request = registration(item)
+            verify_refusal(home, request, home.action_response(request), stage)
 
 
 def single_worker_control(home):
@@ -143,11 +165,7 @@ def proposed_registration(home, definition):
             verify_registration(home, changed, reply, expected)
             outcome = "registered"
         else:
-            reason = reply.get("error") or reply.get("reason") or {}
-            fixture.require(
-                status == 400 and isinstance(reason, dict) and reason.get("code") == "VALIDATION_FAILED",
-                f"unexpected registration response (HTTP {status})",
-            )
+            verify_refusal(home, request, (status, reply), stage)
             outcome = "definition-rejected"
         outcomes.append(outcome)
         report(stage, profile=PAIR_PROFILE, outcome=outcome, http=status, counts=observed)
@@ -179,9 +197,11 @@ def main():
             home = fixture.Home(Path(temp).resolve(), coven, psyche)
             home.setup()
             with home.running():
-                if not proposed_registration(home, home.provision()):
-                    raise SystemExit(3)
+                registered = proposed_registration(home, home.provision())
+        if not registered:
+            return 3
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
