@@ -186,15 +186,23 @@
     press = { id: event.pointerId, target: pointerTarget(event) };
     releaseTarget = null;
   });
+  // After a native link drag, WebKit can deliver mousedown without pointerdown.
+  dialog.addEventListener('dragstart', () => { press = null; });
+  dialog.addEventListener('pointercancel', () => { press = null; });
+  dialog.addEventListener('mousedown', (event) => {
+    if (!press) press = { mouse: true, target: pointerTarget(event) };
+  });
   dialog.addEventListener('pointerup', (event) => {
     const target = pointerTarget(event);
-    releaseTarget = press?.id === event.pointerId && press.target === target ? target : null;
+    const samePointer = press?.id === event.pointerId || (press?.mouse && event.pointerType === 'mouse');
+    releaseTarget = samePointer && press.target === target ? target : null;
     press = null;
   });
   dialog.addEventListener('click', (event) => {
     const link = event.target.closest('a');
     if (link && event.detail !== 0 && releaseTarget !== link) event.preventDefault();
     if (releaseTarget === dialog || (link && !event.defaultPrevented)) dialog.close();
+    press = null;
     releaseTarget = null;
   });
 })();
