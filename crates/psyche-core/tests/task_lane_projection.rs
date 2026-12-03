@@ -121,6 +121,29 @@ fn reachable(edges: &Edges, from: &str, avoiding: &[&str]) -> BTreeSet<String> {
     seen
 }
 
+/// These states retain an indeterminate prior attempt. An added exit is a
+/// change to the approved disposition policy even if it uses a known state.
+fn check_dispositions(
+    edges: &Edges,
+    state: &str,
+    expected: &[(&str, Option<&str>)],
+) -> Result<(), String> {
+    let actual = &edges[state];
+    let matches = actual.len() == expected.len()
+        && expected.iter().all(|(target, evidence)| {
+            actual
+                .iter()
+                .any(|(to, required)| to == target && required.as_deref() == *evidence)
+        });
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "graph_node {state} disposition or evidence changed"
+        ))
+    }
+}
+
 /// Every invariant one table must meet. `success` states may only be
 /// entered with named evidence, and `unknown` states may only be left with
 /// named evidence or for `recovery_required`.
@@ -252,6 +275,32 @@ fn check_table(
                 }
             }
         }
+        check_dispositions(
+            &edges,
+            "adoption_unknown",
+            &[
+                ("adopted", Some("coven_adoption")),
+                ("proven_not_adopted", Some("coven_non_adoption_proof")),
+                ("recovery_required", None),
+            ],
+        )?;
+        check_dispositions(
+            &edges,
+            "termination_unknown",
+            &[
+                ("cancelled", Some("cancellation_acknowledgement")),
+                ("recovery_required", None),
+            ],
+        )?;
+        check_dispositions(
+            &edges,
+            "recovery_required",
+            &[
+                ("proven_not_adopted", Some("coven_non_adoption_proof")),
+                ("failed", Some("coven_terminal_state")),
+                ("cancelled", Some("cancellation_acknowledgement")),
+            ],
+        )?;
     }
     Ok(())
 }
@@ -375,7 +424,7 @@ fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
 #[test]
 fn weakened_tables_are_refused() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 15] = [
+    let cases: [(&str, Edit); 19] = [
         ("dispatching recurs without fresh admission", |d| {
             d["transitions"]["graph_node"]["edges"]["adoption_unknown"]
                 .as_array_mut()
@@ -397,6 +446,24 @@ fn weakened_tables_are_refused() {
         ("prior terminal evidence", |d| {
             d["transitions"]["graph_node"]["edges"]["recovery_required"][1] =
                 json!({"to": "failed"});
+        }),
+        ("recovery_required disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"to": "running"}));
+        }),
+        ("recovery_required disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["recovery_required"][2] =
+                json!({"to": "cancelled"});
+        }),
+        ("adoption_unknown disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["adoption_unknown"][0] =
+                json!({"to": "adopted", "requires_evidence": "evidence"});
+        }),
+        ("termination_unknown disposition", |d| {
+            d["transitions"]["graph_node"]["edges"]["termination_unknown"][0] =
+                json!({"to": "cancelled", "requires_evidence": "evidence"});
         }),
         ("bypasses reservation", |d| {
             d["transitions"]["graph_node"]["edges"]["ready"]
