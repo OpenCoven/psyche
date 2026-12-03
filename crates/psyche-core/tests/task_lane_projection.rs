@@ -92,7 +92,10 @@ fn edges(table: &Value) -> Result<Edges, String> {
             let object = edge
                 .as_object()
                 .ok_or(format!("{from} edge is not an object"))?;
-            if !object.keys().all(|k| k == "to" || k == "requires_evidence") {
+            if !object
+                .keys()
+                .all(|k| matches!(k.as_str(), "to" | "requires_evidence" | "retained_check"))
+            {
                 return Err(format!("{from} edge has an unknown member"));
             }
             let to = object
@@ -368,6 +371,17 @@ fn check_table(
             ],
         )?;
     }
+    // This constraint reads retained facts in addition to a cited record.
+    // Check its spelling and applicability on every edge before qualification.
+    for (from, list) in table["edges"].as_object().ok_or("edges is not an object")? {
+        for edge in list.as_array().ok_or("edges are not a list")? {
+            let to = edge["to"].as_str().ok_or("edge has no target")?;
+            let expected = required_retained_check(name, from, to);
+            if edge.get("retained_check") != expected.map(|check| json!(check)).as_ref() {
+                return Err(format!("{name} {from} -> {to}: retained check changed"));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -488,12 +502,71 @@ fn native_ids_in_the_examples_never_parse_as_psyche_ids() {
     assert!(RecordId::parse_any("grf_01J00000000000000000000001").is_ok());
 }
 
+/// Aggregate and per-attempt checks apply to every applicable edge,
+/// including edges that carry a separate verdict or acknowledgement.
+#[test]
+fn terminal_and_reconciliation_edges_have_their_retained_checks() {
+    let doc = profile();
+    for (kind, table) in doc["transitions"].as_object().unwrap() {
+        for (from, list) in table["edges"].as_object().unwrap() {
+            for edge in list.as_array().unwrap() {
+                let to = edge["to"].as_str().unwrap();
+                let expected = required_retained_check(kind, from, to);
+                assert_eq!(
+                    edge["retained_check"].as_str(),
+                    expected,
+                    "{kind} {from} -> {to}"
+                );
+            }
+        }
+    }
+}
+
+fn required_retained_check(kind: &str, from: &str, to: &str) -> Option<&'static str> {
+    match (kind, from, to) {
+        ("graph_node", _, "failed") => Some("adopted_attempt_terminal"),
+        ("graph_node", _, "dispatching") => Some("task_open_for_dispatch"),
+        ("graph", _, "failed") => Some("dispatched_attempts_disposed"),
+        ("graph", _, "cancelled") => Some("dispatched_attempts_acknowledged"),
+        ("graph", "recovery_required", "running") => Some("completed_reconciliation"),
+        _ => None,
+    }
+}
+
 /// Each edit below is plausible and each must be refused with the named
 /// invariant, so the checker cannot silently pass a weakened table.
 #[test]
 fn weakened_tables_are_refused() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 37] = [
+    let cases: [(&str, Edit); 42] = [
+        ("retained check changed", |d| {
+            d["transitions"]["graph_node"]["edges"]["waiting_approval"][2]
+                .as_object_mut()
+                .unwrap()
+                .remove("retained_check");
+        }),
+        ("retained check changed", |d| {
+            d["transitions"]["graph"]["edges"]["recovery_required"][1]["retained_check"] =
+                json!("dispatched_attempts_acknowledged");
+        }),
+        ("retained check changed", |d| {
+            d["transitions"]["graph"]["edges"]["cancelling"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("retained_check");
+        }),
+        ("retained check changed", |d| {
+            d["transitions"]["graph"]["edges"]["recovery_required"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("retained_check");
+        }),
+        ("retained check changed", |d| {
+            d["transitions"]["graph_node"]["edges"]["reserved"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("retained_check");
+        }),
         ("self transition", |d| {
             d["transitions"]["graph"]["edges"]["running"]
                 .as_array_mut()

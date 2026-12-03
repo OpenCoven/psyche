@@ -44,3 +44,9 @@ The table lists, for each graph state and each node state, the states it may mov
 - Build's adoption of the projection, which is a Build decision under #13.
 
 Rolling back is reverting the change that added this directory and its test. No record, vector, schema or stored row depends on it.
+
+## Retained checks for dispatch and terminal outcomes
+
+An edge’s `retained_check` supplements its individual evidence citation. When an adopted lane fails, the retained binding for its exact attempt must have an authenticated terminal state. A non-passing verdict still has to be cited when failing from verification. A task can fail only after every dispatched attempt has a terminal state, a termination acknowledgement or consistent proof of non-adoption. A task with no dispatched lane can fail through recovery. To cancel a task, the cited acknowledgement must belong to a dispatched lane, and each dispatched attempt must have an acknowledgement or consistent proof of non-adoption. A failed or cancelled task rejects further dispatch. Implementations must check these facts in the same transaction as the transition.
+
+A reconciliation references a previously dispatched, currently bound attempt on that task. The recovery record must have a positive reconciliation count and the authenticated binding must show adoption with no pending cancellation, consistent non-adoption, termination acknowledgement or a terminal state. A planning link, unresolved binding or free-form operator text alone does not establish a completed reconciliation.
