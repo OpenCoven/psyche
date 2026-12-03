@@ -128,6 +128,20 @@ Also outstanding for G12: this repository declares MIT in both `package.json`
 and `Cargo.toml` but contains no `LICENSE` file, so the tarball would ship a
 licence claim with no licence text.
 
+## Test the installed launcher
+
+Run `python3 scripts/smoke-installed-npm.py` in a clean checkout with the pinned Rust toolchain, Node.js and npm. It builds the host CLI, refuses the stock placeholder digest, exercises help, doctor, status and stop from the installed npm launcher, and rejects an altered installed binary. It checks the wrapper platform list and toolchain before building.
+
+The **Installed native npm smoke** workflow builds both its exact PR head and rollback source `d5d5ed7c3077d70114504192d1512580bfde07d8` on five native hosts. Each producer retains both actual companion tarballs and records the source, platform, executable digest and package digest. The checkout preserves Git blob line endings on all hosts, and each producer checks its on-disk SQL against the committed blobs before compilation. The receipt reader compares stored table definitions byte for byte. Compatibility with existing CRLF-written stores needs separate migration evidence. Assembly checks the package metadata and executable bytes before packing one wrapper per source with all five binary digests. Each set contains its own consumer manifest, lockfile and six tarballs. The consumer declares only `@opencoven/psyche`.
+
+Download the workflow artifact named `native-npm-replay-<full PR head SHA>` from the matching run and verify its ZIP SHA-256 against GitHub’s artifact digest before extraction. In the extracted directory, run the following with Python 3.12 or later and Node/npm on the native host. Set `SOURCE` to the SHA from the artifact name and `PLATFORM` to `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64` or `win32-x64`. Use a new work directory. The replay uses the packaged lockfiles, fixtures and code with an empty npm cache.
+
+```sh
+python3 qualify-npm-set.py replay --bundle . --source "$SOURCE" --platform "$PLATFORM" --work ../npm-replay
+```
+
+Each consumer runs `npm ci --offline`, verifies the installed binary and executes its launcher. A second install substitutes the wrong integrity for the host companion. npm can skip a broken optional package and exit successfully, so the replay also requires the launcher to report the missing companion. The Linux x64 assembly host writes the original verified and quarantined receipt stores with the installed CLIs and an independently pinned verifier kit. Each native consumer reopens both stores across installed revisions and records its observations in `consumer-result.json`. The uploaded per-host artifacts are named `native-consumer-<platform>`. Release signing, registry publication and supported production migrations remain maintainer decisions under #14.
+
 ## Installation
 
 **`npm install @opencoven/psyche` cannot currently succeed from a registry.**
