@@ -52,6 +52,8 @@ History reports the initial `registration`, followed by `observations` in one-ba
 
 List and history open the configured database read-only. They work with saved sessions from the original operator walkthrough. SQLite may use WAL coordination files when reading an existing database. Inspection leaves the logical store unchanged and cannot dispatch an action. Reports contain correlation metadata and digests. The raw receipt bytes, binding, signature, and trusted signer policy remain private.
 
+Older Windows and POSIX packages can disagree about a receipt store written on another host. Verify the installed reader against a disposable copy before rollback. The compatibility rehearsal includes six checkpoints and a restoration command that preserves the newer store. [Receipt store compatibility](../conformance/receipt-store-compatibility/README.md)
+
 `missing_evidence` lists the files the operator still needs to supply for the latest submission. On registration these are `receipt`, `binding` and `signature`. An empty receipt also counts as missing. A malformed binding or signature can be present and still fail verification.
 
 `psyche stop` is listed as unimplemented rather than quietly returning 0 because
