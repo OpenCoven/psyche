@@ -38,7 +38,7 @@ tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# Deliberately NOT depending on psyche-core: everything this crate needs from it
+# No production dependency on psyche-core: everything the binaries need from it
 # arrives through `psyche_config::Config` (`schema_version()` returns
 # `psyche_core::schema::CONFIG_SCHEMA_VERSION`, and a `SchemaError` reaches the
 # operator through `ConfigError`). An unused manifest entry is a false edge in
