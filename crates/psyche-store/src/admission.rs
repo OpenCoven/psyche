@@ -388,8 +388,7 @@ fn check_lease(
                 return Err(AdmissionDenial::LeaseEpochNotNext);
             }
             let live = node.iter().any(|l| {
-                l.issued_at <= lease.issued_at
-                    && lease.issued_at < l.expires_at
+                lease.issued_at < l.expires_at
                     && !revocations.iter().any(|r| r.lease_id == l.lease_id)
             });
             if live {
