@@ -171,18 +171,30 @@
   // Browsers target the dialog itself for both backdrop clicks and clicks on its border.
   // WebKit can report a tap on a fractional border at the preceding whole CSS pixel.
   const beforeEdge = (point, edge) => point < (Number.isInteger(point) ? Math.floor(edge) : edge);
-  const onBackdrop = (event) => {
-    if (event.target !== dialog) return false;
+  // Touch browsers can retarget a border tap to a nearby link, even on pointerdown.
+  const pointerTarget = ({ clientX, clientY }) => {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (hit !== dialog) return hit?.closest('a');
     const { left, right, top, bottom } = dialog.getBoundingClientRect();
-    return beforeEdge(event.clientX, left) || event.clientX >= right ||
-      beforeEdge(event.clientY, top) || event.clientY >= bottom;
+    const outside = beforeEdge(clientX, left) || clientX >= right ||
+      beforeEdge(clientY, top) || clientY >= bottom;
+    return outside ? dialog : null;
   };
-  let pressedBackdrop = false;
+  let press = null;
+  let releaseTarget = null;
   dialog.addEventListener('pointerdown', (event) => {
-    pressedBackdrop = onBackdrop(event);
+    press = { id: event.pointerId, target: pointerTarget(event) };
+    releaseTarget = null;
+  });
+  dialog.addEventListener('pointerup', (event) => {
+    const target = pointerTarget(event);
+    releaseTarget = press?.id === event.pointerId && press.target === target ? target : null;
+    press = null;
   });
   dialog.addEventListener('click', (event) => {
-    if ((pressedBackdrop && onBackdrop(event)) || event.target.closest('a')) dialog.close();
-    pressedBackdrop = false;
+    const link = event.target.closest('a');
+    if (link && event.detail !== 0 && releaseTarget !== link) event.preventDefault();
+    if (releaseTarget === dialog || (link && !event.defaultPrevented)) dialog.close();
+    releaseTarget = null;
   });
 })();
