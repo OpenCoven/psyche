@@ -23,8 +23,17 @@ class ArchiveTests(unittest.TestCase):
                 matrix.unpack(normal, "0" * 64, root / "wrong")
             for name in ("../escape", "/absolute", "dir\\escape", "C:escape"):
                 with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, "path"):
+                        matrix.check_archive_path(name)
                     with zipfile.ZipFile(normal, "w") as archive:
                         archive.writestr(name, b"fixture")
+                    with zipfile.ZipFile(normal) as archive:
+                        stored_name = archive.infolist()[0].orig_filename
+                    if stored_name != name:
+                        # On Windows the standard ZIP writer stores its native separator as a slash.
+                        self.assertEqual(stored_name, name.replace("\\", "/"))
+                        matrix.check_archive_path(stored_name)
+                        continue
                     with self.assertRaisesRegex(ValueError, "path"):
                         matrix.unpack(normal, matrix.digest(normal), root / "rejected")
                     self.assertFalse((root / "rejected").exists())
