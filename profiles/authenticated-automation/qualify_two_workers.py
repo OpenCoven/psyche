@@ -1,10 +1,9 @@
-"""Run #98's legacy boundary or its proposed, owner-pending two-worker acceptance test."""
+"""Check the legacy profile and the first, producer-owned registration gate for #98."""
 
 import argparse
 import copy
 import hashlib
 import json
-import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -14,7 +13,7 @@ import qualify_installed as fixture
 
 
 PAIR_PROFILE = "coven.psyche.two-lane-digest.v1"
-ROLES = ("digest", "verify")
+CLEAN = {"producerAttempts": 0, "hostEntries": 0}
 
 
 def counts(home):
@@ -28,14 +27,29 @@ def report(observation, **fields):
     print(json.dumps({"observation": observation, **fields}, sort_keys=True), flush=True)
 
 
-def register(home, definition, expected):
-    return home.action(
-        {
-            "action": "coven.automations.definition.create.v1",
-            "definition": definition,
-            "adoptionKey": "create:" + definition["id"],
-        },
-        expected,
+def registration(definition):
+    return {
+        "action": "coven.automations.definition.create.v1",
+        "definition": definition,
+        "adoptionKey": "create:" + definition["id"],
+    }
+
+
+def verify_registration(home, definition, response, expected_outcome):
+    result = response["result"]
+    fixture.require(
+        response.get("accepted") is True and result.get("outcome") == expected_outcome,
+        "producer did not create or replay the original definition",
+    )
+    status, lookup = home.action_response({"action": "coven.automations.definition.get.v1", "id": definition["id"]})
+    fixture.require(status == 200, "definition lookup failed")
+    retained = lookup["event"]["payload"]
+    routine = retained["routine"]
+    fixture.require(
+        retained["revision"] == result["result"]["revision"] == 1
+        and routine["id"] == definition["id"] and routine["familiarId"] == definition["familiarId"]
+        and all(routine["authority"][key] == value for key, value in definition["authority"].items()),
+        "retained definition differs from the requested identity, grants or operation",
     )
 
 
@@ -52,24 +66,41 @@ def legacy_gate(home, definition):
         dict(lane, id="digest", dependsOn=[]),
         dict(lane, id="verify", dependsOn=["digest"]),
     ]
+    # A different automation ID must itself be accepted. A different unknown
+    # field demonstrates that the HTTP refusal vocabulary is generic.
+    renamed = copy.deepcopy(definition)
+    renamed["id"] = "unchanged-read-only-control"
+    typo = copy.deepcopy(definition)
+    typo["id"] = "unknown-field-control"
+    typo["authority"]["psycheRequest"]["unknownField"] = True
     for stage in ("first-delivery", "after-restart"):
         if stage == "after-restart":
             home.daemon("restart")
-        code = register(home, changed, 400)
-        observed = counts(home)
-        fixture.require(code == "VALIDATION_FAILED", "unexpected legacy refusal")
-        fixture.require(observed == {"producerAttempts": 0, "hostEntries": 0}, "refusal entered a worker")
-        report(stage, code=code, counts=observed)
+        expected = "replayed" if stage == "after-restart" else "committed"
+        status, response = home.action_response(registration(renamed))
+        fixture.require(status == 200, "producer refused the renamed but otherwise unchanged control")
+        verify_registration(home, renamed, response, expected)
+        for subject, item in (("unknown-field-control", typo), ("unnegotiated-lanes", changed)):
+            code = home.action(registration(item), 400)
+            observed = counts(home)
+            fixture.require(code == "VALIDATION_FAILED" and observed == CLEAN, "unexpected registration response or counts")
+            report(stage, subject=subject, code=code, counts=observed)
 
 
-def settle_and_reopen(home, key, dispatch, expected_entries):
-    expected_counts = {"producerAttempts": 1, "hostEntries": expected_entries}
+def single_worker_control(home):
+    key = fixture.KEY
+    dispatch = home.action(home.dispatch)
+    expected_counts = {"producerAttempts": 1, "hostEntries": 1}
     fixture.require(counts(home) == expected_counts, "unexpected admission or host entry count")
     packet = dispatch["packet"]
     result = dispatch["result"]
     expected_digest = "sha256:" + hashlib.sha256(fixture.TEXT.encode()).hexdigest()
     fixture.require(result["outputDigest"] == expected_digest, "public input digest disagrees")
     fixture.require(home.action(fixture.command("lookup", adoptionKey=key))["packet"] == packet, "another packet")
+    packet_file = home.root / "packet.json"
+    fixture.write_private(packet_file, json.dumps(packet))
+    from_host = home.operator("lookup", "--packet", packet_file)
+    fixture.require(from_host.get("result") == result, "host readback differs from the dispatch result")
     receipt = home.action(fixture.command("settle", adoptionKey=key, result=result))
     fixture.write_config(home.cfg, home.data, home.sock, home.public_pin, allow_fresh=False)
     home.daemon("restart")
@@ -93,81 +124,63 @@ def settle_and_reopen(home, key, dispatch, expected_entries):
     )
 
 
-def worker_observations(home, packet_path, packet, result, authority):
-    page = home.operator("worker-observations", "--packet", packet_path)
-    fixture.require(
-        page.get("status") == "observed" and page.get("attemptId") == packet["invocation"]["attemptId"]
-        and page.get("executionId") == result["executionId"], "uncorrelated host observations",
-    )
-    rows = page["observations"]
-    fixture.require(tuple(row["role"] for row in rows) == ROLES, "expected one observation from each dependent worker")
-    worker_ids = [row["workerAttemptId"] for row in rows]
-    fixture.require(
-        all(isinstance(value, str) and value for value in worker_ids) and len(set(worker_ids)) == 2
-        and result["workerAttemptIds"] == worker_ids, "result does not bind two distinct worker attempts",
-    )
-    observation_digests = [row["observationDigest"] for row in rows]
-    fixture.require(
-        all(isinstance(value, str) and re.fullmatch("sha256:[0-9a-f]{64}", value) for value in observation_digests)
-        and len(set(observation_digests)) == 2 and result["workerObservationDigests"] == observation_digests,
-        "signed result does not bind both host observations",
-    )
-    fixture.require(
-        all(row["bindingDigest"] == packet["invocation"]["bindingDigest"] for row in rows)
-        and rows[1]["decision"] == "verified"
-        and rows[0]["capabilities"] == authority["capabilities"] and rows[0]["scopes"] == authority["scopes"]
-        and rows[1]["capabilities"] == [] and rows[1]["scopes"] == []
-        and rows[1]["predecessorAttemptId"] == worker_ids[0]
-        and rows[0]["outputDigest"] == rows[1]["inputDigest"] == result["outputDigest"],
-        "host observations do not bind grants and verified predecessor output",
-    )
-    return rows
-
-
-def proposed_gate(home, definition):
+def proposed_registration(home, definition):
     changed = copy.deepcopy(definition)
     changed["id"] = "bounded-digest-verify"
     changed["authority"]["psycheRequest"] = {
         "profile": PAIR_PROFILE, "operation": "sha256-then-verify", "text": fixture.TEXT,
     }
-    # A refusal here is the expected first unmet condition on the signed digest-only pair.
-    try:
-        register(home, changed, 200)
-    except RuntimeError:
-        report("registration-failed", counts=counts(home))
-        raise
-    key = "dispatch:bounded-digest-verify"
-    dispatch = home.action(fixture.command("dispatch", automationId=changed["id"], expectedRevision=1, adoptionKey=key))
-    packet = dispatch["packet"]
-    result = dispatch["result"]
-    path = home.root / "packet.json"
-    fixture.write_private(path, json.dumps(packet))
-    original = worker_observations(home, path, packet, result, changed["authority"])
-    settle_and_reopen(home, key, dispatch, 2)
-    fixture.require(
-        worker_observations(home, path, packet, result, changed["authority"]) == original,
-        "read-only host observations changed after recovery",
-    )
+    request = registration(changed)
+    outcomes = []
+    for stage in ("first-delivery", "after-restart"):
+        if stage == "after-restart":
+            home.daemon("restart")
+        status, reply = home.action_response(request)
+        observed = counts(home)
+        fixture.require(observed == CLEAN, "registering a definition created an attempt or entered a worker")
+        if status == 200:
+            expected = "replayed" if stage == "after-restart" else "committed"
+            verify_registration(home, changed, reply, expected)
+            outcome = "registered"
+        else:
+            reason = reply.get("error") or reply.get("reason") or {}
+            fixture.require(
+                status == 400 and isinstance(reason, dict) and reason.get("code") == "VALIDATION_FAILED",
+                f"unexpected registration response (HTTP {status})",
+            )
+            outcome = "definition-rejected"
+        outcomes.append(outcome)
+        report(stage, profile=PAIR_PROFILE, outcome=outcome, http=status, counts=observed)
+    fixture.require(outcomes[0] == outcomes[1], "registration outcome changed after restart")
+    return outcomes[0] == "registered"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--coven", required=True, type=Path)
     parser.add_argument("--psyche", required=True, type=Path)
-    parser.add_argument("--require-two-workers", action="store_true", help="require the proposed profile to execute and recover both workers")
+    parser.add_argument(
+        "--require-pair-registration", action="store_true",
+        help="also require producer registration of the proposed profile (exit 3 for the observed schema refusal)",
+    )
     args = parser.parse_args()
+    coven = args.coven.resolve(strict=True)
+    psyche = args.psyche.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="p98-", dir="/tmp") as temp:
-        home = fixture.Home(Path(temp).resolve(), args.coven.resolve(strict=True), args.psyche.resolve(strict=True))
+        home = fixture.Home(Path(temp).resolve(), coven, psyche)
         home.setup()
         with home.running():
             original = home.provision()
-            fixture.require(isinstance(original, dict), "fixture must provide the original installed definition")
-            fixture.require(counts(home) == {"producerAttempts": 0, "hostEntries": 0}, "expected a clean admission baseline")
+            fixture.require(counts(home) == CLEAN, "expected a clean admission baseline")
             legacy_gate(home, original)
-            if args.require_two_workers:
-                proposed_gate(home, original)
-            else:
-                settle_and_reopen(home, fixture.KEY, home.action(home.dispatch), 1)
+            single_worker_control(home)
+    if args.require_pair_registration:
+        with tempfile.TemporaryDirectory(prefix="p98-", dir="/tmp") as temp:
+            home = fixture.Home(Path(temp).resolve(), coven, psyche)
+            home.setup()
+            with home.running():
+                if not proposed_registration(home, home.provision()):
+                    raise SystemExit(3)
 
 
 if __name__ == "__main__":

@@ -145,7 +145,7 @@ class Home:
             if self.sock.exists():
                 self.daemon("stop")
 
-    def action(self, payload, expected=200):
+    def action_response(self, payload):
         body = invoke(
             [
                 "curl",
@@ -171,8 +171,11 @@ class Home:
             stdin=json.dumps(payload).encode(),
         )
         data, status = body.rsplit(b"\n", 1)
-        reply = json.loads(data)
-        if int(status) != expected:
+        return int(status), json.loads(data)
+
+    def action(self, payload, expected=200):
+        status, reply = self.action_response(payload)
+        if status != expected:
             err = reply.get("error") or reply.get("reason") or {}
             if not isinstance(err, dict):
                 err = {"message": str(err)[:160]}
