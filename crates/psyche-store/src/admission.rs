@@ -20,6 +20,7 @@ use psyche_core::id::RecordId;
 use rusqlite::{Transaction, TransactionBehavior};
 
 use crate::records::{self, InsertStatus};
+use crate::transition_rules::TransitionDenial;
 use crate::{Store, StoreError};
 
 /// Kinds that the generic `ingest` and `insert` paths refuse.
@@ -52,6 +53,8 @@ pub enum AdmissionDenial {
     LeaseRevocationMismatch,
     /// The lease already has a stored revocation.
     LeaseAlreadyRevoked,
+    /// The experimental graph and node transition rules refused (#87 item C).
+    Transition(TransitionDenial),
 }
 
 impl AdmissionDenial {
@@ -67,6 +70,7 @@ impl AdmissionDenial {
             Self::LeaseLiveOnNode => "lease_live_on_node",
             Self::LeaseRevocationMismatch => "lease_revocation_mismatch",
             Self::LeaseAlreadyRevoked => "lease_already_revoked",
+            Self::Transition(denial) => denial.as_str(),
         }
     }
 }

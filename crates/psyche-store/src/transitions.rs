@@ -4,7 +4,7 @@ use psyche_core::id::RecordId;
 use rusqlite::{Transaction, TransactionBehavior, params};
 use time::format_description::well_known::Rfc3339;
 
-use crate::{Store, StoreError, records};
+use crate::{Store, StoreError, records, transition_rules};
 
 /// One immutable state transition for a persisted record.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -25,6 +25,12 @@ pub struct Transition {
     /// UTC creation time.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: time::OffsetDateTime,
+    /// The record that evidences this transition, for edges of the
+    /// experimental graph and node table that require one (#87 item C).
+    /// Bound into the digest only when present, so a transition without
+    /// evidence keeps its v1 digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_record_id: Option<RecordId>,
 }
 
 #[derive(serde::Serialize)]
@@ -36,9 +42,12 @@ struct TransitionDigestInput<'a> {
     to_state: &'a str,
     #[serde(with = "time::serde::rfc3339")]
     created_at: time::OffsetDateTime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence_record_id: &'a Option<RecordId>,
 }
 
 struct StoredTransition {
+    evidence_record_id: Option<String>,
     sequence: i64,
     kind: String,
     record_id: String,
@@ -66,6 +75,7 @@ impl Transition {
             from_state: &from_state,
             to_state: &to_state,
             created_at,
+            evidence_record_id: &None,
         })?;
         let transition = Self {
             kind,
@@ -75,9 +85,18 @@ impl Transition {
             to_state,
             transition_digest,
             created_at,
+            evidence_record_id: None,
         };
         transition.validate_shape()?;
         Ok(transition)
+    }
+
+    /// Binds an evidence record to the transition and recomputes its digest.
+    pub fn with_evidence(mut self, evidence_record_id: RecordId) -> Result<Self, ContractError> {
+        self.evidence_record_id = Some(evidence_record_id);
+        self.transition_digest = self.computed_digest()?;
+        self.validate_shape()?;
+        Ok(self)
     }
 
     /// Revalidates the transition shape, identity, and canonical digest.
@@ -100,6 +119,7 @@ impl Transition {
             from_state: &self.from_state,
             to_state: &self.to_state,
             created_at: self.created_at,
+            evidence_record_id: &self.evidence_record_id,
         })
     }
 
@@ -204,6 +224,13 @@ pub(crate) fn append_in_transaction(
     if !valid_position {
         return Err(transition_conflict(transition));
     }
+    if let Err(reason) = transition_rules::check_transition(transaction, transition, &history)? {
+        return Err(StoreError::AdmissionDenied {
+            kind: transition.kind,
+            record_id: transition.record_id.clone(),
+            reason,
+        });
+    }
 
     transaction.execute(
         "
@@ -214,9 +241,10 @@ pub(crate) fn append_in_transaction(
                 to_state,
                 record_version,
                 transition_digest,
-                created_at
+                created_at,
+                evidence_record_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ",
         params![
             records::kind_key(transition.kind),
@@ -226,6 +254,7 @@ pub(crate) fn append_in_transaction(
             sql_version,
             transition.transition_digest.as_str(),
             created_at,
+            transition.evidence_record_id.as_ref().map(RecordId::as_str),
         ],
     )?;
     Ok(())
@@ -255,7 +284,7 @@ pub(crate) fn validate_all(connection: &rusqlite::Connection) -> Result<(), Stor
     Ok(())
 }
 
-fn authenticated_history(
+pub(crate) fn authenticated_history(
     connection: &rusqlite::Connection,
     kind: SchemaKind,
     record_id: &RecordId,
@@ -270,7 +299,8 @@ fn authenticated_history(
             to_state,
             record_version,
             transition_digest,
-            created_at
+            created_at,
+            evidence_record_id
         FROM transitions
         WHERE kind = ?1 AND record_id = ?2
         ORDER BY record_version ASC
@@ -289,6 +319,7 @@ fn authenticated_history(
                     record_version: row.get(5)?,
                     transition_digest: row.get(6)?,
                     created_at: row.get(7)?,
+                    evidence_record_id: row.get(8)?,
                 })
             },
         )?
@@ -321,6 +352,12 @@ fn authenticate_stored_history(
             row.to_state.clone(),
             created_at,
         )
+        .and_then(|transition| match &row.evidence_record_id {
+            None => Ok(transition),
+            Some(evidence) => RecordId::parse_any(evidence)
+                .map_err(|_| invalid(expected_kind, "evidence_record_id"))
+                .and_then(|evidence| transition.with_evidence(evidence)),
+        })
         .map_err(|_| StoreError::DatabaseCorruption)?;
         let canonical_created_at = reconstructed
             .created_at

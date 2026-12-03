@@ -125,11 +125,17 @@ fn killed_inside_migration_transaction_rolls_back_before_reopen() {
     expected
         .execute_batch(include_str!("fixtures/v1.sql"))
         .unwrap();
+    expected
+        .execute_batch(include_str!("../migrations/002_transition_evidence.sql"))
+        .unwrap();
     drop(migrated);
     drop(expected);
     assert_eq!(schema_snapshot(&database), schema_snapshot(&expected_path));
     let migrated = Connection::open(&database).unwrap();
-    assert_eq!(row_count(&migrated, "schema_migrations"), 1);
+    assert_eq!(
+        row_count(&migrated, "schema_migrations"),
+        i64::from(CURRENT_DATABASE_VERSION)
+    );
     assert_eq!(integrity_check(&migrated), "ok");
 }
 
@@ -249,6 +255,141 @@ fn killed_lease_admission_leaves_the_node_free_for_one_grant() {
         psyche_store::AdmissionOutcome::Admitted
     );
     assert_eq!(store.audit_admission().unwrap(), Vec::new());
+}
+
+/// Decodes a vector after replacing each `(from, to)` substring once.
+fn vector_document(name: &str, edits: &[(&str, &str)]) -> CanonicalDocument {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../psyche-core/tests/fixtures/vectors")
+        .join(name);
+    let mut text = std::fs::read_to_string(path).unwrap();
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
+        text = text.replacen(from, to, 1);
+    }
+    psyche_core::contracts::decode_document(text.as_bytes()).unwrap()
+}
+
+#[test]
+fn killed_transition_append_leaves_the_lane_unadopted_and_appendable_once() {
+    use psyche_store::Transition;
+
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("private").join("psyche.sqlite3");
+    let lane = RecordId::parse(RecordKind::GraphNode, "nod_01J00000000000000000000001").unwrap();
+    let cited = RecordId::parse(RecordKind::Evidence, "evd_01J00000000000000000000001").unwrap();
+    let step = |version: u64, from: Option<&str>, to: &str| {
+        Transition::new(
+            SchemaKind::GraphNode,
+            lane.clone(),
+            version,
+            from.map(str::to_owned),
+            to.to_owned(),
+            time::OffsetDateTime::parse(
+                "2026-08-05T12:00:00Z",
+                &time::format_description::well_known::Rfc3339,
+            )
+            .unwrap()
+                + time::Duration::seconds(i64::try_from(version).unwrap()),
+        )
+        .unwrap()
+    };
+    let mut store = Store::open(&database).unwrap();
+    for document in [
+        vector_document(
+            "psyche.graph.v1.json",
+            &[(
+                "grf_01J00000000000000000000001",
+                "grf_01J00000000000000000000002",
+            )],
+        ),
+        vector_document(
+            "psyche.graph_node.v1.json",
+            &[("\"awaiting_verification\"", "\"proposed\"")],
+        ),
+        // The evidence names node 1 and the attempt of an adopted binding.
+        vector_document(
+            "psyche.evidence.v1.json",
+            &[
+                (
+                    "nod_01J00000000000000000000002",
+                    "nod_01J00000000000000000000001",
+                ),
+                (
+                    "att_01J00000000000000000000003",
+                    "att_01J00000000000000000000001",
+                ),
+            ],
+        ),
+    ] {
+        store.insert(&document).unwrap();
+    }
+    let CanonicalDocument::ExecutionBinding(mut binding) =
+        vector_document("psyche.execution_binding.v1.json", &[])
+    else {
+        panic!("not a binding");
+    };
+    binding.revision = 1;
+    binding.previous_revision_digest = None;
+    let mut initial = binding.clone();
+    initial.adoption_state = psyche_core::contracts::execution::AdoptionState::NotSubmitted;
+    initial.cancellation_state = psyche_core::contracts::execution::CancellationState::NotRequested;
+    initial.termination_request = None;
+    initial.termination_reason_code = None;
+    initial.cancellation_acknowledgement = None;
+    initial.cancellation_unresolved = None;
+    initial.terminal_state = None;
+    store
+        .insert(&CanonicalDocument::ExecutionBinding(initial.clone()))
+        .unwrap();
+    let states = ["proposed", "admitted", "ready", "reserved", "dispatching"];
+    for (index, state) in states.iter().enumerate() {
+        let version = u64::try_from(index).unwrap() + 1;
+        let from = index.checked_sub(1).map(|previous| states[previous]);
+        let mut transition = step(version, from, state);
+        if *state == "dispatching" {
+            transition = transition.with_evidence(cited.clone()).unwrap();
+        }
+        store.append_transition(&transition).unwrap();
+    }
+    binding = initial.clone();
+    binding.adoption_state = psyche_core::contracts::execution::AdoptionState::Adopted;
+    binding.revision = 2;
+    binding.previous_revision_digest = Some(digest(&initial).unwrap());
+    binding.revision_created_at = initial.revision_created_at + time::Duration::seconds(1);
+    store
+        .insert(&CanonicalDocument::ExecutionBinding(binding))
+        .unwrap();
+    drop(store);
+
+    let adopted = step(6, Some("dispatching"), "adopted")
+        .with_evidence(cited)
+        .unwrap();
+    let transition_file = directory.path().join("transition.json");
+    std::fs::write(&transition_file, serde_json::to_vec(&adopted).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg("exit-after-transition-before-commit")
+        .arg(&database)
+        .arg(&transition_file)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-transition-before-commit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&database);
+
+    let mut store = Store::open(&database).unwrap();
+    let history = store.transitions(&lane).unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(history.last().unwrap().to_state, "dispatching");
+    store.append_transition(&adopted).unwrap();
+    store.append_transition(&adopted).unwrap();
+    assert_eq!(store.transitions(&lane).unwrap().len(), 6);
+    assert_eq!(store.audit_transitions().unwrap(), Vec::new());
 }
 
 fn run_crash_writer(mode: &str, database: &Path) -> Output {
