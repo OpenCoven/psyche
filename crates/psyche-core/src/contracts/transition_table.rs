@@ -228,3 +228,45 @@ pub fn transition_edge(kind: SchemaKind, from: &str, to: &str) -> Option<Transit
         .copied()
         .find(|edge| edge.from == from && edge.to == to)
 }
+
+/// Conditions on retained history that supplement an edge's evidence citation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetainedCheck {
+    /// A previously adopted lane can fail only with its attempt's terminal state.
+    AdoptedAttemptTerminal,
+    /// A failed or cancelled task cannot start another dispatched attempt.
+    TaskOpenForDispatch,
+    /// Every dispatched child must have a definitive disposition before task failure.
+    DispatchedAttemptsDisposed,
+    /// Executed children must have a cancellation acknowledgement before task cancellation.
+    DispatchedAttemptsAcknowledged,
+    /// Recovery needs a completed reconciliation on the task's current dispatched attempt.
+    CompletedReconciliation,
+}
+
+impl RetainedCheck {
+    /// The profile spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdoptedAttemptTerminal => "adopted_attempt_terminal",
+            Self::TaskOpenForDispatch => "task_open_for_dispatch",
+            Self::DispatchedAttemptsDisposed => "dispatched_attempts_disposed",
+            Self::DispatchedAttemptsAcknowledged => "dispatched_attempts_acknowledged",
+            Self::CompletedReconciliation => "completed_reconciliation",
+        }
+    }
+}
+
+/// The retained history required by a permitted edge, in addition to any cited record.
+pub fn retained_check(kind: SchemaKind, from: &str, to: &str) -> Option<RetainedCheck> {
+    match (kind, from, to) {
+        (SchemaKind::GraphNode, _, "failed") => Some(RetainedCheck::AdoptedAttemptTerminal),
+        (SchemaKind::GraphNode, _, "dispatching") => Some(RetainedCheck::TaskOpenForDispatch),
+        (SchemaKind::Graph, _, "failed") => Some(RetainedCheck::DispatchedAttemptsDisposed),
+        (SchemaKind::Graph, _, "cancelled") => Some(RetainedCheck::DispatchedAttemptsAcknowledged),
+        (SchemaKind::Graph, "recovery_required", "running") => {
+            Some(RetainedCheck::CompletedReconciliation)
+        }
+        _ => None,
+    }
+}

@@ -44,6 +44,12 @@ The table lists, for each graph state and each node state, the states it may mov
 
 Changing an edge means changing this file and `crates/psyche-core/src/contracts/transition_table.rs` together. No record, vector or schema depends on the table, and stored transitions keep their digests if it changes; a narrower table only makes `Store::audit_transitions` report more stored rows.
 
+## Retained checks for dispatch and terminal outcomes
+
+An edge’s `retained_check` supplements its individual evidence citation. When an adopted lane fails, the retained binding for its exact attempt must have an authenticated terminal state. A non-passing verdict still has to be cited when failing from verification. A task can fail only after every dispatched attempt has a terminal state, a termination acknowledgement or consistent proof of non-adoption. A task with no dispatched lane can fail through recovery. To cancel a task, the cited acknowledgement must belong to a dispatched lane, and each dispatched attempt must have an acknowledgement or consistent proof of non-adoption. A failed or cancelled task rejects further dispatch. The store checks these facts in the same transaction as the transition.
+
+A reconciliation references a previously dispatched, currently bound attempt on that task. The recovery record must have a positive reconciliation count and the authenticated binding must show adoption with no pending cancellation, consistent non-adoption, termination acknowledgement or a terminal state. A planning link, unresolved binding or free-form operator text alone does not establish a completed reconciliation.
+
 ## Store rollback
 
 Before enabling a writer that can add transition evidence, take and verify a consistent SQLite backup. A subsequent write can migrate the store from v1 to v2. Earlier readers refuse v2. To resume an earlier deployment, keep the newer store intact and restore the verified v1 backup to a separate location. The older snapshot contains history only through its backup point. Any later graph or lane transitions and their evidence remain in the preserved v2 store. Reopen that store with the compatible writer and audit the retained transitions before resuming from it. [Historical reader and restore procedure](../../conformance/receipt-store-compatibility/README.md)

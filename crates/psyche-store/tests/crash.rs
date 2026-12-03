@@ -297,6 +297,13 @@ fn killed_transition_append_leaves_the_lane_unadopted_and_appendable_once() {
     let mut store = Store::open(&database).unwrap();
     for document in [
         vector_document(
+            "psyche.graph.v1.json",
+            &[(
+                "grf_01J00000000000000000000001",
+                "grf_01J00000000000000000000002",
+            )],
+        ),
+        vector_document(
             "psyche.graph_node.v1.json",
             &[("\"awaiting_verification\"", "\"proposed\"")],
         ),

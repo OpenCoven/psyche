@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use psyche_core::contracts::approval::ApprovalDecision;
 use psyche_core::contracts::execution::{AdoptionState, CancellationState, ExecutionBinding};
 use psyche_core::contracts::transition_table::{
-    TransitionEvidence, initial_state, transition_edge,
+    RetainedCheck, TransitionEvidence, initial_state, retained_check, transition_edge,
 };
 use psyche_core::contracts::{CanonicalDocument, SchemaKind};
 use psyche_core::id::RecordId;
@@ -193,10 +193,28 @@ pub(crate) fn check_transition(
         Ok(requirement) => requirement,
         Err(denial) => return Ok(Err(denial)),
     };
-    match requirement {
+    let cited = match requirement {
         None => Ok(Ok(())),
         Some(TransitionEvidence::VerifiedNodes) => graph_nodes_verified(connection, transition),
         Some(evidence) => check_evidence(connection, transition, history, evidence),
+    }?;
+    if let Err(denial) = cited {
+        return Ok(Err(denial));
+    }
+    let Some(previous) = history.last() else {
+        return Ok(Ok(()));
+    };
+    match retained_check(transition.kind, &previous.to_state, &transition.to_state) {
+        Some(RetainedCheck::AdoptedAttemptTerminal) => {
+            adopted_attempt_terminal(connection, history)
+        }
+        Some(RetainedCheck::TaskOpenForDispatch) => task_open_for_dispatch(connection, transition),
+        Some(
+            RetainedCheck::DispatchedAttemptsDisposed
+            | RetainedCheck::DispatchedAttemptsAcknowledged,
+        ) => task_attempt_dispositions(connection, transition),
+        // Reconciliation is checked against the typed recovery and the binding together.
+        Some(RetainedCheck::CompletedReconciliation) | None => Ok(Ok(())),
     }
 }
 
@@ -235,7 +253,7 @@ fn check_evidence(
             satisfied(pass == (transition.to_state == "verified"))
         }
         (CanonicalDocument::Recovery(recovery), _) => {
-            graph_attempt(connection, &transition.record_id, &recovery.attempt_id)
+            reconciled_task_attempt(connection, &transition.record_id, recovery)
         }
         (CanonicalDocument::Evidence(_), TransitionEvidence::Evidence) => Ok(Ok(())),
         (CanonicalDocument::Evidence(record), evidence) => {
@@ -291,25 +309,124 @@ fn node_in_graph(connection: &Connection, node_id: &RecordId, graph_id: &RecordI
     }
 }
 
-/// A recovery reconciles a graph only when its attempt is linked to one of
-/// the graph's nodes by stored evidence.
-fn graph_attempt(
+/// The recovery record counts a reconciliation and its current dispatched attempt
+/// has an authenticated disposition. Free-form operator text grants nothing.
+fn reconciled_task_attempt(
     connection: &Connection,
-    graph_id: &RecordId,
-    attempt_id: &RecordId,
+    task: &RecordId,
+    recovery: &psyche_core::contracts::Recovery,
 ) -> Checked<()> {
-    for document in records::documents_in_storage_order(connection, SchemaKind::Evidence)? {
-        let CanonicalDocument::Evidence(evidence) = document else {
+    for document in records::documents_in_storage_order(connection, SchemaKind::GraphNode)? {
+        let CanonicalDocument::GraphNode(node) = document else {
             return Err(StoreError::DatabaseCorruption);
         };
-        if evidence.attempt_id == *attempt_id
-            && node_in_graph(connection, &evidence.node_id, graph_id)?.is_ok()
-            && !claimed_by_another_lane(connection, &evidence.node_id, attempt_id)?
-        {
-            return Ok(Ok(()));
+        if node.graph_id != *task {
+            continue;
         }
+        let history = authenticated_history(connection, SchemaKind::GraphNode, &node.node_id)?;
+        let claims = node_attempts(connection, &history)?;
+        if claims.unbound_dispatch
+            || claims.current.as_ref() != Some(&recovery.attempt_id)
+            || !claims.dispatched.contains(&recovery.attempt_id)
+        {
+            continue;
+        }
+        let revisions = execution_bindings::revisions(connection, &recovery.attempt_id)?;
+        let Some(binding) = revisions.last() else {
+            return Ok(Err(AdmissionDenial::ReferenceMissing));
+        };
+        return satisfied(
+            recovery.reconciliation_count > 0
+                && ((binding.adoption_state == AdoptionState::Adopted
+                    && binding.cancellation_state == CancellationState::NotRequested)
+                    || proven_non_adoption(&revisions)
+                    || binding.terminal_state.is_some()
+                    || acknowledgement(binding)),
+        );
     }
     deny(TransitionDenial::EvidenceScope)
+}
+
+/// Require the terminal fact even when the same edge separately cites a verdict.
+fn adopted_attempt_terminal(connection: &Connection, history: &[Transition]) -> Checked<()> {
+    let claims = node_attempts(connection, history)?;
+    if claims.unbound_dispatch {
+        return deny(TransitionDenial::EvidenceScope);
+    }
+    for attempt in claims.dispatched {
+        let revisions = execution_bindings::revisions(connection, &attempt)?;
+        let Some(binding) = revisions.last() else {
+            return Ok(Err(AdmissionDenial::ReferenceMissing));
+        };
+        if revisions
+            .iter()
+            .any(|revision| revision.adoption_state == AdoptionState::Adopted)
+            && binding.terminal_state.is_none()
+        {
+            return deny(TransitionDenial::EvidenceUnsatisfied);
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn acknowledgement(binding: &ExecutionBinding) -> bool {
+    matches!(
+        binding.cancellation_state,
+        CancellationState::AcknowledgedTerminated | CancellationState::AcknowledgedAlreadyTerminal
+    )
+}
+
+/// Check the task in the same transaction as first or renewed dispatch.
+fn task_open_for_dispatch(connection: &Connection, transition: &Transition) -> Checked<()> {
+    let Some(CanonicalDocument::GraphNode(node)) =
+        records::load_document(connection, SchemaKind::GraphNode, &transition.record_id)?
+    else {
+        return Ok(Err(AdmissionDenial::ReferenceMissing));
+    };
+    let Some(CanonicalDocument::Graph(task)) =
+        records::load_document(connection, SchemaKind::Graph, &node.graph_id)?
+    else {
+        return Ok(Err(AdmissionDenial::ReferenceMissing));
+    };
+    let history = authenticated_history(connection, SchemaKind::Graph, &task.graph_id)?;
+    let stored_state = state_name(&task.state)?;
+    let state = history
+        .last()
+        .map_or(stored_state.as_str(), |last| last.to_state.as_str());
+    satisfied(!matches!(state, "failed" | "cancelled"))
+}
+
+/// Terminal task decisions cover every retained dispatch on every owned lane.
+fn task_attempt_dispositions(connection: &Connection, transition: &Transition) -> Checked<()> {
+    let cancelling = transition.to_state == "cancelled";
+    let mut any = false;
+    for document in records::documents_in_storage_order(connection, SchemaKind::GraphNode)? {
+        let CanonicalDocument::GraphNode(node) = document else {
+            return Err(StoreError::DatabaseCorruption);
+        };
+        if node.graph_id != transition.record_id {
+            continue;
+        }
+        let history = authenticated_history(connection, SchemaKind::GraphNode, &node.node_id)?;
+        let claims = node_attempts(connection, &history)?;
+        if claims.unbound_dispatch {
+            return deny(TransitionDenial::EvidenceScope);
+        }
+        for attempt in claims.dispatched {
+            any = true;
+            let revisions = execution_bindings::revisions(connection, &attempt)?;
+            let Some(binding) = revisions.last() else {
+                return Ok(Err(AdmissionDenial::ReferenceMissing));
+            };
+            if !(proven_non_adoption(&revisions)
+                || acknowledgement(binding)
+                || (!cancelling && binding.terminal_state.is_some()))
+            {
+                return deny(TransitionDenial::EvidenceUnsatisfied);
+            }
+        }
+    }
+    satisfied(any || (!cancelling && transition.from_state.as_deref() == Some("recovery_required")))
 }
 
 /// Authenticated evidence from a lane. A response or later observation never
@@ -323,6 +440,28 @@ struct LaneAttempts {
     unbound_dispatch: bool,
 }
 
+/// Execution-only node states imply that a dispatch took place, including
+/// when an older store starts its retained history partway through execution.
+fn implies_dispatch(state: &str) -> bool {
+    matches!(
+        state,
+        "dispatching"
+            | "adopted"
+            | "adoption_unknown"
+            | "proven_not_adopted"
+            | "running"
+            | "waiting_approval"
+            | "candidate"
+            | "awaiting_verification"
+            | "escalation_required"
+            | "cancelling"
+            | "termination_unknown"
+            | "recovery_required"
+            | "verified"
+            | "failed"
+    )
+}
+
 fn node_attempts(
     connection: &Connection,
     history: &[Transition],
@@ -330,12 +469,22 @@ fn node_attempts(
     let mut attempts = LaneAttempts {
         unbound_dispatch: history
             .first()
-            .is_some_and(|item| item.to_state == "dispatching"),
+            .is_some_and(|item| implies_dispatch(&item.to_state)),
         ..LaneAttempts::default()
     };
     for pair in history.windows(2) {
         let (previous, transition) = (&pair[0], &pair[1]);
         let requirement = edge_evidence(transition, previous);
+        if transition.to_state != "dispatching"
+            && implies_dispatch(&transition.to_state)
+            && !attempts
+                .current
+                .as_ref()
+                .is_some_and(|attempt| attempts.dispatched.contains(attempt))
+        {
+            attempts.unbound_dispatch = true;
+        }
+
         if transition.to_state == "dispatching"
             && (requirement != Some(TransitionEvidence::DispatchAttempt)
                 || transition.evidence_record_id.is_none())
@@ -476,11 +625,7 @@ fn check_attempt(
         TransitionEvidence::CovenAdoption => binding.adoption_state == AdoptionState::Adopted,
         TransitionEvidence::CovenNonAdoptionProof => proven_non_adoption(&revisions),
         TransitionEvidence::CovenTerminalState => binding.terminal_state.is_some(),
-        TransitionEvidence::CancellationAcknowledgement => matches!(
-            binding.cancellation_state,
-            CancellationState::AcknowledgedTerminated
-                | CancellationState::AcknowledgedAlreadyTerminal
-        ),
+        TransitionEvidence::CancellationAcknowledgement => acknowledgement(binding),
         TransitionEvidence::DispatchAttempt | TransitionEvidence::FreshAdmission => {
             revisions.iter().all(|revision| {
                 revision.adoption_state == AdoptionState::NotSubmitted

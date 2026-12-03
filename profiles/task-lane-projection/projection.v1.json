@@ -65,7 +65,8 @@
             "requires_evidence": "verified_nodes"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "dispatched_attempts_disposed"
           },
           {
             "to": "recovery_required"
@@ -80,7 +81,8 @@
             "to": "cancelling"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "dispatched_attempts_disposed"
           },
           {
             "to": "recovery_required"
@@ -95,7 +97,8 @@
             "to": "cancelling"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "dispatched_attempts_disposed"
           },
           {
             "to": "recovery_required"
@@ -104,7 +107,8 @@
         "cancelling": [
           {
             "to": "cancelled",
-            "requires_evidence": "cancellation_acknowledgement"
+            "requires_evidence": "cancellation_acknowledgement",
+            "retained_check": "dispatched_attempts_acknowledged"
           },
           {
             "to": "recovery_required"
@@ -113,14 +117,17 @@
         "recovery_required": [
           {
             "to": "running",
-            "requires_evidence": "reconciliation"
+            "requires_evidence": "reconciliation",
+            "retained_check": "completed_reconciliation"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "dispatched_attempts_disposed"
           },
           {
             "to": "cancelled",
-            "requires_evidence": "cancellation_acknowledgement"
+            "requires_evidence": "cancellation_acknowledgement",
+            "retained_check": "dispatched_attempts_acknowledged"
           }
         ],
         "rejected": [],
@@ -190,7 +197,8 @@
         "reserved": [
           {
             "to": "dispatching",
-            "requires_evidence": "dispatch_attempt"
+            "requires_evidence": "dispatch_attempt",
+            "retained_check": "task_open_for_dispatch"
           },
           {
             "to": "ready"
@@ -231,7 +239,8 @@
             "requires_evidence": "fresh_admission"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "adopted_attempt_terminal"
           },
           {
             "to": "cancelled"
@@ -263,7 +272,8 @@
           },
           {
             "to": "failed",
-            "requires_evidence": "coven_terminal_state"
+            "requires_evidence": "coven_terminal_state",
+            "retained_check": "adopted_attempt_terminal"
           },
           {
             "to": "recovery_required"
@@ -278,7 +288,8 @@
             "to": "cancelling"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "adopted_attempt_terminal"
           }
         ],
         "candidate": [
@@ -299,7 +310,8 @@
           },
           {
             "to": "failed",
-            "requires_evidence": "verdict"
+            "requires_evidence": "verdict",
+            "retained_check": "adopted_attempt_terminal"
           }
         ],
         "escalation_required": [
@@ -307,7 +319,8 @@
             "to": "awaiting_verification"
           },
           {
-            "to": "failed"
+            "to": "failed",
+            "retained_check": "adopted_attempt_terminal"
           },
           {
             "to": "cancelling"
@@ -338,7 +351,8 @@
           },
           {
             "to": "failed",
-            "requires_evidence": "coven_terminal_state"
+            "requires_evidence": "coven_terminal_state",
+            "retained_check": "adopted_attempt_terminal"
           },
           {
             "to": "cancelled",

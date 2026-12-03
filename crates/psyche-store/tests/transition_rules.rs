@@ -710,6 +710,11 @@ fn verdict_and_approval_content_gate_their_edges() {
         refused(&mut store, &node_id(11), "failed", vrd(42)),
         rule(TransitionDenial::EvidenceUnsatisfied)
     );
+    assert_eq!(
+        refused(&mut store, &node_id(11), "failed", vrd(44)),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    record_terminal(&mut store, 21);
     advance(&mut store, &node_id(11), "failed", vrd(44));
 }
 
@@ -777,16 +782,32 @@ fn graph_edges_cite_records_of_their_own_nodes() {
         ),
         rule(TransitionDenial::EvidenceScope)
     );
-    advance(
-        &mut store,
-        &task,
-        "running",
-        Some(id(RecordKind::Recovery, 62)),
+    let recovered = Some(id(RecordKind::Recovery, 62));
+    assert_eq!(
+        refused(&mut store, &task, "running", recovered.clone()),
+        rule(TransitionDenial::EvidenceScope)
     );
+    dispatch(&mut store, &node_id(11), &TO_RESERVED, 31);
+    assert_eq!(
+        refused(&mut store, &task, "running", recovered.clone()),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    observe_adoption(&mut store, 21, AdoptionState::Adopted);
+    let mut pending = recovery(63, 21);
+    pending.reconciliation_count = 0;
+    put(&mut store, CanonicalDocument::Recovery(pending));
+    assert_eq!(
+        refused(
+            &mut store,
+            &task,
+            "running",
+            Some(id(RecordKind::Recovery, 63))
+        ),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    advance(&mut store, &task, "running", recovered);
 
     // One of two nodes verified is not enough.
-    dispatch(&mut store, &node_id(11), &TO_RESERVED, 31);
-    observe_adoption(&mut store, 21, AdoptionState::Adopted);
     advance(&mut store, &node_id(11), "adopted", Some(evd(31)));
     walk(
         &mut store,
@@ -1379,7 +1400,7 @@ fn cancellation_in_recovery_requires_the_bound_attempts_acknowledgement_after_re
         CanonicalDocument::Evidence(evidence(32, 11, 22)),
     );
     dispatch(&mut store, &lane, &TO_RESERVED, 31);
-    let prior = observe_adoption(&mut store, 21, AdoptionState::Adopted);
+    observe_adoption(&mut store, 21, AdoptionState::Adopted);
     advance(&mut store, &lane, "adopted", Some(evd(31)));
     walk(
         &mut store,
@@ -1396,24 +1417,7 @@ fn cancellation_in_recovery_requires_the_bound_attempts_acknowledgement_after_re
         refused(&mut store, &lane, "cancelled", Some(evd(31))),
         rule(TransitionDenial::EvidenceUnsatisfied)
     );
-    let mut requested = acknowledged_binding(21);
-    requested.cancellation_state = CancellationState::TerminationRequested;
-    requested.cancellation_acknowledgement = None;
-    requested.revision = prior.revision + 1;
-    requested.previous_revision_digest = Some(digest(&prior).unwrap());
-    requested.revision_created_at = prior.revision_created_at + time::Duration::seconds(1);
-    put(
-        &mut store,
-        CanonicalDocument::ExecutionBinding(requested.clone()),
-    );
-    let mut acknowledged = acknowledged_binding(21);
-    acknowledged.revision = requested.revision + 1;
-    acknowledged.previous_revision_digest = Some(digest(&requested).unwrap());
-    acknowledged.revision_created_at = requested.revision_created_at + time::Duration::seconds(1);
-    put(
-        &mut store,
-        CanonicalDocument::ExecutionBinding(acknowledged),
-    );
+    record_acknowledgement(&mut store, 21);
     advance(&mut store, &lane, "cancelled", Some(evd(31)));
     let task = graph_id(TASK);
     walk(
@@ -1450,4 +1454,284 @@ fn planned_lane_evidence_cannot_cancel_a_task_before_dispatch() {
         rule(TransitionDenial::EvidenceScope)
     );
     walk(&mut store, &task, &["recovery_required", "failed"]);
+}
+
+fn dispatch_with_evidence(store: &mut Store, lane: u8, attempt: u8, citation: u8) {
+    put(
+        store,
+        CanonicalDocument::ExecutionBinding(binding(attempt, AdoptionState::NotSubmitted)),
+    );
+    put(
+        store,
+        CanonicalDocument::Evidence(evidence(citation, lane, attempt)),
+    );
+    dispatch(store, &node_id(lane), &TO_RESERVED, citation);
+}
+
+fn record_terminal(store: &mut Store, attempt: u8) {
+    let previous = store
+        .execution_binding_revisions(&id(RecordKind::Attempt, attempt))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut terminal = next_revision(&previous);
+    terminal.terminal_state = Some("failed".to_owned());
+    put(store, CanonicalDocument::ExecutionBinding(terminal));
+}
+
+fn record_termination_request(store: &mut Store, attempt: u8) -> ExecutionBinding {
+    let prior = store
+        .execution_binding_revisions(&id(RecordKind::Attempt, attempt))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut requested = acknowledged_binding(attempt);
+    requested.cancellation_state = CancellationState::TerminationRequested;
+    requested.cancellation_acknowledgement = None;
+    requested.revision = prior.revision + 1;
+    requested.previous_revision_digest = Some(digest(&prior).unwrap());
+    requested.revision_created_at = prior.revision_created_at + time::Duration::seconds(1);
+    put(
+        store,
+        CanonicalDocument::ExecutionBinding(requested.clone()),
+    );
+    requested
+}
+
+fn record_acknowledgement(store: &mut Store, attempt: u8) {
+    let requested = record_termination_request(store, attempt);
+    finish_acknowledgement(store, attempt, &requested);
+}
+
+fn finish_acknowledgement(store: &mut Store, attempt: u8, requested: &ExecutionBinding) {
+    let mut acknowledged = acknowledged_binding(attempt);
+    acknowledged.revision = requested.revision + 1;
+    acknowledged.previous_revision_digest = Some(digest(requested).unwrap());
+    acknowledged.revision_created_at = requested.revision_created_at + time::Duration::seconds(1);
+    put(store, CanonicalDocument::ExecutionBinding(acknowledged));
+}
+
+#[test]
+fn historically_adopted_lanes_need_a_terminal_fact_on_all_failure_routes() {
+    for next_states in [
+        &["waiting_approval"][..],
+        &["escalation_required"][..],
+        &["candidate", "awaiting_verification"][..],
+    ] {
+        let (mut store, _root, path) = seeded();
+        let lane = node_id(11);
+        dispatch_with_evidence(&mut store, 11, 21, 31);
+        observe_adoption(&mut store, 21, AdoptionState::Adopted);
+        advance(&mut store, &lane, "adopted", Some(evd(31)));
+        walk(&mut store, &lane, &["running"]);
+        walk(&mut store, &lane, next_states);
+        let citation = if next_states.last() == Some(&"awaiting_verification") {
+            put(
+                &mut store,
+                CanonicalDocument::Verdict(verdict(41, 11, "fail")),
+            );
+            Some(id(RecordKind::Verdict, 41))
+        } else {
+            None
+        };
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(
+            refused(&mut store, &lane, "failed", citation.clone()),
+            rule(TransitionDenial::EvidenceUnsatisfied)
+        );
+        record_terminal(&mut store, 21);
+        advance(&mut store, &lane, "failed", citation);
+    }
+}
+
+#[test]
+fn task_failure_and_cancellation_account_for_every_dispatched_child_after_reopen() {
+    for target in ["failed", "cancelled"] {
+        let (mut store, _root, path) = seeded();
+        put(&mut store, CanonicalDocument::GraphNode(node(12, TASK)));
+        dispatch_with_evidence(&mut store, 11, 21, 31);
+        dispatch_with_evidence(&mut store, 12, 22, 32);
+        for (lane, attempt, citation) in [(11, 21, 31), (12, 22, 32)] {
+            observe_adoption(&mut store, attempt, AdoptionState::Adopted);
+            advance(&mut store, &node_id(lane), "adopted", Some(evd(citation)));
+        }
+        let task = graph_id(TASK);
+        walk(
+            &mut store,
+            &task,
+            &["draft", "admitted", "running", "recovery_required"],
+        );
+        let citation = if target == "cancelled" {
+            record_acknowledgement(&mut store, 21);
+            Some(evd(31))
+        } else {
+            record_terminal(&mut store, 21);
+            None
+        };
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(
+            refused(&mut store, &task, target, citation.clone()),
+            rule(TransitionDenial::EvidenceUnsatisfied)
+        );
+        if target == "cancelled" {
+            record_acknowledgement(&mut store, 22);
+        } else {
+            record_terminal(&mut store, 22);
+        }
+        advance(&mut store, &task, target, citation);
+    }
+}
+
+#[test]
+fn a_task_cannot_gain_a_dispatched_child_after_its_terminal_decision() {
+    let (mut store, _root, path) = seeded();
+    let task = graph_id(TASK);
+    let lane = node_id(11);
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(21, AdoptionState::NotSubmitted)),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::Evidence(evidence(31, 11, 21)),
+    );
+    walk(&mut store, &lane, &TO_RESERVED);
+    walk(
+        &mut store,
+        &task,
+        &[
+            "draft",
+            "admitted",
+            "running",
+            "recovery_required",
+            "failed",
+        ],
+    );
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        refused(&mut store, &lane, "dispatching", Some(evd(31))),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+}
+
+#[test]
+fn concurrent_first_dispatch_and_terminal_task_decision_cannot_both_commit() {
+    let (mut store, _root, path) = seeded();
+    let task = graph_id(TASK);
+    let lane = node_id(11);
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(21, AdoptionState::NotSubmitted)),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::Evidence(evidence(31, 11, 21)),
+    );
+    walk(&mut store, &lane, &TO_RESERVED);
+    walk(
+        &mut store,
+        &task,
+        &["draft", "admitted", "running", "recovery_required"],
+    );
+    let proposals = [
+        next(&store, &task, "failed", None),
+        next(&store, &lane, "dispatching", Some(evd(31))),
+    ];
+    let before = store.count_transitions().unwrap();
+    drop(store);
+    let gate = Arc::new(Barrier::new(2));
+    let workers = proposals.map(|proposal| {
+        let gate = Arc::clone(&gate);
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let mut store = Store::open(&path).unwrap();
+            gate.wait();
+            store.append_transition(&proposal)
+        })
+    });
+    let [left, right] = workers.map(|worker| worker.join().unwrap());
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert!(matches!(
+        left.err().or_else(|| right.err()),
+        Some(StoreError::AdmissionDenied {
+            reason: AdmissionDenial::Transition(TransitionDenial::EvidenceUnsatisfied),
+            ..
+        })
+    ));
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.count_transitions().unwrap(), before + 1);
+    assert!(reopened.audit_transitions().unwrap().is_empty());
+}
+
+#[test]
+fn historical_execution_without_its_dispatch_identity_stays_unresolved_for_task_or_lane_failure() {
+    let (mut store, _root, path) = seeded();
+    let lane = node_id(11);
+    let legacy = raw(&lane, 1, None, "waiting_approval");
+    write_unchecked(&path, &legacy);
+    let task = graph_id(TASK);
+    walk(
+        &mut store,
+        &task,
+        &["draft", "admitted", "running", "recovery_required"],
+    );
+    assert_eq!(
+        refused(&mut store, &lane, "failed", None),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    assert_eq!(
+        refused(&mut store, &task, "failed", None),
+        rule(TransitionDenial::EvidenceScope)
+    );
+}
+
+#[test]
+fn reconciliation_uses_the_current_dispatched_attempt_and_a_resolved_observation() {
+    let (mut store, _root, path) = seeded();
+    let lane = node_id(11);
+    let task = graph_id(TASK);
+    dispatch_with_evidence(&mut store, 11, 21, 31);
+    observe_adoption(&mut store, 21, AdoptionState::ProvenNotAdopted);
+    advance(&mut store, &lane, "proven_not_adopted", Some(evd(31)));
+    put(
+        &mut store,
+        CanonicalDocument::ExecutionBinding(binding(22, AdoptionState::NotSubmitted)),
+    );
+    put(
+        &mut store,
+        CanonicalDocument::Evidence(evidence(32, 11, 22)),
+    );
+    advance(&mut store, &lane, "admitted", Some(evd(32)));
+    walk(&mut store, &lane, &["ready", "reserved"]);
+    put(&mut store, CanonicalDocument::Recovery(recovery(61, 21)));
+    put(&mut store, CanonicalDocument::Recovery(recovery(62, 22)));
+    walk(
+        &mut store,
+        &task,
+        &["draft", "admitted", "running", "recovery_required"],
+    );
+    let old = Some(id(RecordKind::Recovery, 61));
+    let new = Some(id(RecordKind::Recovery, 62));
+    assert_eq!(
+        refused(&mut store, &task, "running", old),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    assert_eq!(
+        refused(&mut store, &task, "running", new.clone()),
+        rule(TransitionDenial::EvidenceScope)
+    );
+    advance(&mut store, &lane, "dispatching", Some(evd(32)));
+    observe_adoption(&mut store, 22, AdoptionState::Adopted);
+    let pending = record_termination_request(&mut store, 22);
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        refused(&mut store, &task, "running", new.clone()),
+        rule(TransitionDenial::EvidenceUnsatisfied)
+    );
+    finish_acknowledgement(&mut store, 22, &pending);
+    advance(&mut store, &task, "running", new);
 }
