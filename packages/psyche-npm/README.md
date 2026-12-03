@@ -137,8 +137,10 @@ The **Installed native npm smoke** workflow builds both its exact PR head and ro
 Download the workflow artifact named `native-npm-replay-<full PR head SHA>` from the matching run and verify its ZIP SHA-256 against GitHub’s artifact digest before extraction. In the extracted directory, run the following with Python 3.12 or later and Node/npm on the native host. Set `SOURCE` to the SHA from the artifact name and `PLATFORM` to `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64` or `win32-x64`. Use a new work directory. The replay uses the packaged lockfiles, fixtures and code with an empty npm cache.
 
 ```sh
-python3 qualify-npm-set.py replay --bundle . --source "$SOURCE" --platform "$PLATFORM" --work ../npm-replay
+python3 qualify-npm-set.py replay --require-migration --bundle . --source "$SOURCE" --platform "$PLATFORM" --work ../npm-replay
 ```
+
+For a historical two-checkpoint archive, use its bundled replay script and omit `--require-migration`. The new option requires the v2 migration result for current qualification.
 
 Each consumer runs `npm ci --offline`, verifies the installed binary and executes its launcher. A second install substitutes the wrong integrity for the host companion. npm can skip a broken optional package and exit successfully, so the replay also requires the launcher to report the missing companion. The Linux x64 assembly host seeds a verified v1 backup and supplies the conflicting receipt to each installed writer on separate copies. Each native consumer reopens the verified and quarantined v1 checkpoints across both installed revisions. On the migrated v2 checkpoint, the v1 reader must exit 5 with the schema-version refusal and preserve the database. The replay then restores the verified v1 backup into a separate directory, reads the original receipt with the old launcher, and reopens both retained observations with the v2 launcher. The replay records these results in `consumer-result.json`. Fresh package sets require the migration result independently of the checkpoint manifest. Historical two-checkpoint archives use the original v1 replay sequence. The uploaded per-host artifacts are named `native-consumer-<platform>`. Release signing, registry publication and supported production migrations remain maintainer decisions under #14.
 

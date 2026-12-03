@@ -115,10 +115,11 @@ def seed(previous, current, kit_path, output):
                   "--signature", root / "binding.sig", "--receipt"]
         accepted = run(previous, cfg, *supply, receipt)
         check_view(accepted, 1)
-        before_upgrade = store_digest(db)
+        before_upgrade = checkpoint_state(db)
         require(run(current, cfg, "show", vid) == accepted, "upgrade changed verified receipt")
+        require(checkpoint_state(db) == before_upgrade, "upgrade rewrote accepted evidence")
         check_history(run(current, cfg, "history", vid), 1)
-        require(store_digest(db) == before_upgrade, "upgrade rewrote accepted evidence")
+        require(checkpoint_state(db) == before_upgrade, "history read rewrote accepted evidence")
         backup(db, output / "verified.sqlite3")
 
         changed = root / "conflicting-receipt"
@@ -200,18 +201,18 @@ def qualify(previous_launcher, current_launcher, seed_dir, work):
     for name, count in (("verified", 1), ("quarantined", 2)):
         cfg = config_at(work / name)
         db = restore_checkpoint(seed_dir, name, metadata["database_sha256"], cfg, 1)
-        baseline = store_digest(db)
+        baseline = checkpoint_state(db)
         expected = metadata[name]
         check_view(expected, count)
         for launcher in (previous_launcher, current_launcher, current_launcher, previous_launcher, current_launcher):
             require(run(launcher, cfg, "show", vid) == expected, f"{name}: reopened view changed")
-            require(store_digest(db) == baseline, f"{name}: persisted evidence changed")
+            require(checkpoint_state(db) == baseline, f"{name}: persisted evidence changed")
         history = run(current_launcher, cfg, "history", vid)
         check_history(history, count)
-        require(store_digest(db) == baseline, "history read modified the database")
+        require(checkpoint_state(db) == baseline, "history read modified the database")
         results[name] = {"observations": count, "quarantine": expected["quarantine_count"],
                          "receipt_sha256": expected["original_receipt_digest"],
-                         "redispatch": expected["redispatch"], "logical_sha256": baseline}
+                         "redispatch": expected["redispatch"], "logical_sha256": baseline["logical_sha256"]}
     report = {"host": platform.system(), "arch": platform.machine(), "writer_os": metadata["writer_os"],
               "writer_arch": metadata["writer_arch"], "sequence": ["previous", "current", "current", "previous", "current"],
               "checkpoints": results}
