@@ -38,3 +38,16 @@ Cody independently replayed the archived Windows x64 executables on Windows 11 A
 ## Native x64 qualification
 
 The native workflow verifies #31’s delivered squash, its passing main-push CI and the pinned package archive before building the repair. It executes the installed launchers on Windows Server 2022 x64 and Ubuntu 24.04 x64, compares receipt rows and definitions for fresh LF and adopted CRLF stores, and retains the measured repair wrapper and companion for an independent replay. The report records the public store API’s explicit fixture decisions separately from installed CLI submission, denial and retry. [Delivery pins](delivery-pins.json) · [Qualification workflow](../../.github/workflows/native-receipt-readers.yml)
+
+## Recover the original reader packages
+
+BunsDev maintains the two original ZIPs in the archive-only prerelease `receipt-reader-archives-v1`, tagged at the delivered #31 squash. The release’s asset IDs, original Actions artifact IDs, byte lengths and SHA-256 digests are pinned by the downloader. The historical assembly uploaded its packages successfully before the original Windows consumer failed. The delivered producer and main-push receipts remain part of verification. [Retained assets and digests](https://github.com/OpenCoven/psyche/releases/tag/receipt-reader-archives-v1) · [Retention decision](https://github.com/OpenCoven/psyche/issues/92)
+
+From a clean checkout with Python 3.12 and authenticated, read-only GitHub CLI access, use a fresh output path. The downloader verifies the original producers, delivered tree, main-push G2 evidence, release tag and both assets. It publishes the ZIPs and their common `provenance.json` after verifying both complete downloads.
+
+```sh
+dir=conformance/receipt-store-compatibility
+python3 -B "$dir/download_packages.py" --pins "$dir/delivery-pins.json" --archive-source release --historical --out archives
+```
+
+The native workflow uses the retained source on fresh Windows and Linux runners. It denies original Actions artifact requests, alters one byte of the downloaded historical ZIP to prove refusal before installation, then downloads both original ZIPs into a new directory and runs the installed reader/store matrix. BunsDev can recover from loss of a release asset using the retained original bytes and digests. Replacing a release asset changes its numeric ID and requires a reviewed pin update. While the Actions artifacts remain available, select `--archive-source actions` with a new output path to verify the original transport. The GitHub workflow-run and job metadata used for provenance must remain available with either transport.
