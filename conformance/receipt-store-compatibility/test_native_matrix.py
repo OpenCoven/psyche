@@ -42,6 +42,25 @@ class ProvenanceTests(unittest.TestCase):
                         downloads.fetch(1, 2, "a" * 64, Path(tmp) / "archive", "b" * 40)
                     self.assertFalse((Path(tmp) / "archive").exists())
 
+    def test_actions_rollback_keeps_redirect_media_type(self):
+        contents = b"original ZIP bytes"
+        digest = hashlib.sha256(contents).hexdigest()
+        info = {"id": 1, "expired": False, "digest": "sha256:" + digest, "workflow_run": {"id": 2},
+                "name": "native-npm-replay-source", "size_in_bytes": len(contents)}
+
+        def download(argv, *, stdout, check):
+            self.assertNotIn("Accept: application/octet-stream", argv)
+            self.assertTrue(argv[-1].endswith("/actions/artifacts/1/zip"))
+            stdout.write(contents)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(downloads, "get", return_value=info), \
+                patch.object(downloads, "verify_producer", return_value="success"), \
+                patch.object(downloads.subprocess, "run", side_effect=download):
+            out = Path(tmp) / "original.zip"
+            result = downloads.fetch(1, 2, digest, out, "source")
+            self.assertEqual(result["transport"], "actions")
+            self.assertEqual(out.read_bytes(), contents)
+
     def test_retained_release_is_bound_to_original_tag_and_delivered_tree(self):
         release = {"id": downloads.RELEASE_ID, "tag_name": downloads.RELEASE_TAG, "draft": False}
         ref = {"object": {"type": "commit", "sha": "a" * 40}}

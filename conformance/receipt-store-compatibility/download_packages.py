@@ -12,8 +12,6 @@ REPO = "OpenCoven/psyche"
 HISTORICAL_ID = 15364037023
 HISTORICAL_RUN = 46391520744
 HISTORICAL_SHA256 = "a97c6942f1a25eebfa8b1413b86f6b0d922eb59b05760705a1ba8ca20d26c6d8"
-
-
 HISTORICAL_SOURCE = "786076b22c6ccd648d920660c7c74ffb2d8126ad"
 HISTORICAL_ASSEMBLY = 141757820680
 RELEASE_ID = 467332492
@@ -64,6 +62,7 @@ def fetch(artifact_id, run_id, digest, destination, source, release=None):
               and info["workflow_run"]["id"] == run_id, "archive ID, digest, expiry or run mismatch")
         check(info["name"] == name, "package archive name/source mismatch")
         endpoint = f"actions/artifacts/{artifact_id}/zip"
+        headers = []
         receipt["transport"] = "actions"
         size = info["size_in_bytes"]
     else:
@@ -75,10 +74,11 @@ def fetch(artifact_id, run_id, digest, destination, source, release=None):
               and asset["size"] == size and asset["digest"] == "sha256:" + digest,
               "retained asset name, size or digest mismatch")
         endpoint = f"releases/assets/{asset_id}"
+        headers = ["-H", "Accept: application/octet-stream"]
         receipt.update(transport="release", release_id=RELEASE_ID, asset_id=asset_id)
     receipt["producer_conclusion"] = verify_producer(artifact_id, run_id, source)
     with destination.open("xb") as file:
-        subprocess.run(["gh", "api", "--hostname", "github.com", "-H", "Accept: application/octet-stream",
+        subprocess.run(["gh", "api", "--hostname", "github.com", *headers,
                         f"repos/{REPO}/{endpoint}"], stdout=file, check=True)
     check(destination.stat().st_size == size and hashlib.sha256(destination.read_bytes()).hexdigest() == digest,
           "downloaded archive size or digest mismatch")
