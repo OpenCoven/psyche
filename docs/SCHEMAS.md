@@ -90,7 +90,17 @@ The #11 owner decision of 30 November 2026 represents task and lane as named pro
 
 The #11 owner decision of 30 November 2026 gives row 6 an append-only, experimental representation. `psyche.lease.v1` (`lse_`) grants one exact `capability` (a reason code) over one `scope_digest` on one `nod_` node to one holder, under a `policy_revision`, at an `epoch` of 1 or more, for `issued_at <= t < expires_at`. A renewal is a new lease that names its predecessor, keeps the holder, node, capability and scope, takes the next epoch and is issued inside the previous window. `psyche.lease_revocation.v1` (`lrv_`) revokes one lease at its epoch, for a closed `reason` (`released`, `superseded`, `authority_revoked` or `policy_changed`). No record is ever rewritten. Expiry needs no record, and fencing (held row 11) is not a revocation reason. Build's product lease generation stays local under row 16, and runtime access still goes to the resource owner. Neither kind is in the first Build profile kit, and neither is a stable claim. `recovery.lease_id` stays a bounded string in v1.
 
-`psyche_core::contracts::lease::verify_lease_presentation` checks what a holder presents, for example after a reconnect, against the lease, every lease recorded for the node and every revocation. Holder, node, revision, epoch, capability and scope must match exactly. Any later lease for the node makes the presentation stale, and any revocation naming the lease refuses it. `verify_lease_renewal` refuses a renewal that widens or changes the grant, skips an epoch, falls outside the previous window or renews a revoked lease. Both are pure, return one reason code per rule and grant nothing. Enforcing them at ingestion is a separate store change. [Record schema notes](protocol/RECORD-SCHEMAS.md)
+`psyche_core::contracts::lease::verify_lease_presentation` checks what a holder presents, for example after a reconnect, against the lease, every lease recorded for the node and every revocation. Holder, node, revision, epoch, capability and scope must match exactly. Any later lease for the node makes the presentation stale, and any revocation naming the lease refuses it. `verify_lease_renewal` refuses a renewal that widens or changes the grant, skips an epoch, falls outside the previous window or renews a revoked lease. Both are pure, return one reason code per rule and grant nothing.
+
+The store enforces them (#87, experimental). Leases and revocations are written only through `Store::admit_lease` and `Store::admit_lease_revocation`, each inside one `IMMEDIATE` transaction; `Store::ingest` and `Store::insert` refuse both kinds. Epochs are strictly monotonic per node:
+
+- Another lease at the same node and epoch is refused with `lease_epoch_conflict`.
+- A renewal must pass `verify_lease_renewal` and be the node's next epoch. A renewal of a lease that is no longer the node's latest is refused with `lease_superseded`.
+- A fresh grant must take the next epoch (`lease_epoch_not_next`), and is refused with `lease_live_on_node` when its issuance precedes the expiry of any earlier unrevoked lease on the node. A fresh grant is eligible at the prior lease's exact expiry.
+- A revocation must name a stored lease at that lease's node and epoch (`lease_revocation_mismatch`), and a lease is revoked at most once (`lease_already_revoked`).
+- A missing predecessor or lease is refused with `admission_reference_missing`.
+
+`Store::verify_lease_presentation` runs the presentation check against stored history in one read transaction. Stored rows are not rewritten, and `Store::audit_admission` replays leases and revocations in insertion order to report those that admission would now refuse. [Record schema notes](protocol/RECORD-SCHEMAS.md)
 
 ## First Build profile
 

@@ -29,7 +29,7 @@ fn main() {
     let Some(mode) = mode.to_str() else {
         fail("unknown crash mode");
     };
-    // Only the admission mode takes a third argument: the consumption file.
+    // Only the admission mode takes a third argument: the document file.
     if (mode == EXIT_AFTER_ADMISSION_BEFORE_COMMIT) != extra.is_some() {
         fail("expected crash mode and database path");
     }
@@ -51,11 +51,11 @@ fn main() {
             MigrationFaultPoint::AfterMigrationSqlBeforeUserVersion,
         ),
         EXIT_AFTER_ADMISSION_BEFORE_COMMIT => {
-            let Some(consumption) = extra else {
-                fail("expected a consumption file");
+            let Some(document) = extra else {
+                fail("expected a document file");
             };
-            let Ok(bytes) = std::fs::read(consumption) else {
-                fail("unreadable consumption file");
+            let Ok(bytes) = std::fs::read(document) else {
+                fail("unreadable document file");
             };
             run_admission_with_fault(database, &bytes)
         }
