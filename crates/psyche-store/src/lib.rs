@@ -13,6 +13,7 @@ mod quarantine;
 pub mod receipt_verification;
 mod records;
 mod retention;
+mod transition_rules;
 mod transitions;
 
 use std::{
@@ -31,6 +32,7 @@ pub use quarantine::{
 };
 pub use records::IngestOutcome;
 pub use retention::PruneReport;
+pub use transition_rules::{TransitionDenial, TransitionFinding};
 pub use transitions::Transition;
 
 /// Prepares a directory suitable for the durable store.
@@ -98,6 +100,11 @@ impl Store {
         }
 
         if found < CURRENT_DATABASE_VERSION {
+            // Upgrade only a genuine older schema; anything else is corrupt.
+            if found > 0 {
+                migrations::validate_schema_at(&transaction, found)?;
+                receipt_verification::validate_all(&transaction)?;
+            }
             for version in (found + 1)..=CURRENT_DATABASE_VERSION {
                 migrations::apply_migration_sql(&transaction, version)?;
             }

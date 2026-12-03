@@ -38,9 +38,13 @@ def config_at(work):
     return cfg
 
 
+def invoke(launcher, cfg, *args):
+    return subprocess.run([str(launcher), "--config", str(cfg), "verification", *map(str, args)],
+                          cwd=cfg.parent, capture_output=True, text=True, timeout=60)
+
+
 def run(launcher, cfg, *args, code=0):
-    result = subprocess.run([str(launcher), "--config", str(cfg), "verification", *map(str, args)],
-                            cwd=cfg.parent, capture_output=True, text=True, timeout=60)
+    result = invoke(launcher, cfg, *args)
     require(result.returncode == code, f"{args[0]}: expected {code}, got {result.returncode}: {result.stderr[-500:]}")
     return json.loads(result.stdout)
 
@@ -54,6 +58,14 @@ def store_digest(db):
     with read_db(db) as conn:
         require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity check failed")
         return digest("\n".join(conn.iterdump()).encode())
+
+
+def checkpoint_state(db):
+    # Committed WAL writes can leave the database file unchanged. A logical SQL dump
+    # includes those writes but omits user_version, so check all three values.
+    with read_db(db) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    return {"file_sha256": digest(db.read_bytes()), "user_version": version, "logical_sha256": store_digest(db)}
 
 
 def backup(db, destination):
@@ -103,62 +115,110 @@ def seed(previous, current, kit_path, output):
                   "--signature", root / "binding.sig", "--receipt"]
         accepted = run(previous, cfg, *supply, receipt)
         check_view(accepted, 1)
-        before_upgrade = store_digest(db)
+        before_upgrade = checkpoint_state(db)
         require(run(current, cfg, "show", vid) == accepted, "upgrade changed verified receipt")
+        require(checkpoint_state(db) == before_upgrade, "upgrade rewrote accepted evidence")
         check_history(run(current, cfg, "history", vid), 1)
-        require(store_digest(db) == before_upgrade, "upgrade rewrote accepted evidence")
+        require(checkpoint_state(db) == before_upgrade, "history read rewrote accepted evidence")
         backup(db, output / "verified.sqlite3")
 
         changed = root / "conflicting-receipt"
         changed.write_bytes(receipt.read_bytes() + b"\n")
         conflict = run(current, cfg, *supply, changed, code=5)
         check_view(conflict, 2)
-        before_rollback = store_digest(db)
-        require(run(previous, cfg, "show", vid) == conflict, "older CLI lost quarantined evidence")
-        history = run(current, cfg, "history", vid)
-        check_history(history, 2)
-        require(run(current, cfg, "show", vid) == conflict and store_digest(db) == before_rollback,
-                "restoration rewrote the database")
-        backup(db, output / "quarantined.sqlite3")
+        check_history(run(current, cfg, "history", vid), 2)
+        backup(db, output / "migrated-quarantined.sqlite3")
+
+        # Retain the same two observations on v1 for compatible-reader cold replay.
+        previous_cfg = config_at(root / "previous")
+        previous_db = previous_cfg.parent / "psyche.sqlite3"
+        shutil.copyfile(output / "verified.sqlite3", previous_db)
+        require(run(previous, previous_cfg, *supply, changed, code=5) == conflict,
+                "the v1 and v2 writers disagreed on the conflicting receipt")
+        backup(previous_db, output / "quarantined.sqlite3")
         metadata = {
+            "fixture_version": 2,
             "writer_os": host[0], "writer_arch": host[1], "verification_id": vid,
             "verified": accepted, "quarantined": conflict, "receipt_sha256": RECEIPT_SHA,
             "database_sha256": {name: digest((output / f"{name}.sqlite3").read_bytes())
-                                for name in ("verified", "quarantined")},
+                                for name in ("verified", "quarantined", "migrated-quarantined")},
         }
         (output / "seed.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         return metadata
 
 
+def restore_checkpoint(seed_dir, name, hashes, cfg, version):
+    source = seed_dir / f"{name}.sqlite3"
+    require(digest(source.read_bytes()) == hashes[name], f"{name}: seed database digest mismatch")
+    db = cfg.parent / "psyche.sqlite3"
+    shutil.copyfile(source, db)
+    with read_db(db) as conn:
+        require(conn.execute("PRAGMA user_version").fetchone() == (version,), f"{name}: wrong store version")
+    return db
+
+
+def qualify_migration(previous, current, seed_dir, work, metadata):
+    vid = metadata["verification_id"]
+    cfg = config_at(work / "migrated")
+    hashes = metadata["database_sha256"]
+    db = restore_checkpoint(seed_dir, "migrated-quarantined", hashes, cfg, 2)
+    baseline = checkpoint_state(db)
+    refused = invoke(previous, cfg, "show", vid)
+    require(refused.returncode == 5 and not refused.stdout and
+            refused.stderr.strip() == "unsupported database version 2; maximum supported version is 1",
+            "the v1 reader must refuse the migrated checkpoint with the schema-version error")
+    require(checkpoint_state(db) == baseline, "the v1 refusal changed the migrated checkpoint")
+
+    restored_cfg = config_at(work / "restored-v1")
+    restored = restore_checkpoint(seed_dir, "verified", hashes, restored_cfg, 1)
+    restored_state = checkpoint_state(restored)
+    require(run(previous, restored_cfg, "show", vid) == metadata["verified"],
+            "restoring the pre-migration backup lost the original receipt")
+    require(checkpoint_state(restored) == restored_state, "the old reader rewrote the restored backup")
+    require(run(current, cfg, "show", vid) == metadata["quarantined"], "the v2 reader lost quarantined evidence")
+    check_history(run(current, cfg, "history", vid), 2)
+    require(checkpoint_state(db) == baseline, "reopening the migrated checkpoint changed its evidence")
+    return {"old_reader_exit": refused.returncode, "restored_backup": "verified",
+            "restored_sha256": hashes["verified"], "quarantined_logical_sha256": baseline["logical_sha256"],
+            "redispatch": metadata["quarantined"]["redispatch"]}
+
+
 def qualify(previous_launcher, current_launcher, seed_dir, work):
-    """Read the writer's two checkpoints, each through upgrade, restart, downgrade and restore."""
+    """Replay both v1 checkpoints and exercise backup-based rollback for a v2 writer."""
     seed_dir = Path(seed_dir).resolve()
     work = Path(work).resolve()
     work.mkdir(parents=True)
     metadata = json.loads((seed_dir / "seed.json").read_bytes())
+    version = metadata.get("fixture_version", 1)
+    require(type(version) is int and version in (1, 2), "unsupported rollback fixture version")
+    names = {"verified", "quarantined"}
+    if version == 2:
+        names.add("migrated-quarantined")
+    require(set(metadata["database_sha256"]) == names, "unexpected rollback checkpoint inventory")
+    require({path.stem for path in seed_dir.glob("*.sqlite3")} == names, "rollback checkpoint files differ")
     vid = metadata["verification_id"]
     results = {}
     for name, count in (("verified", 1), ("quarantined", 2)):
         cfg = config_at(work / name)
-        source = seed_dir / f"{name}.sqlite3"
-        require(digest(source.read_bytes()) == metadata["database_sha256"][name], "seed database digest mismatch")
-        db = cfg.parent / "psyche.sqlite3"
-        shutil.copyfile(source, db)
-        baseline = store_digest(db)
+        db = restore_checkpoint(seed_dir, name, metadata["database_sha256"], cfg, 1)
+        baseline = checkpoint_state(db)
         expected = metadata[name]
         check_view(expected, count)
         for launcher in (previous_launcher, current_launcher, current_launcher, previous_launcher, current_launcher):
             require(run(launcher, cfg, "show", vid) == expected, f"{name}: reopened view changed")
-            require(store_digest(db) == baseline, f"{name}: persisted evidence changed")
+            require(checkpoint_state(db) == baseline, f"{name}: persisted evidence changed")
         history = run(current_launcher, cfg, "history", vid)
         check_history(history, count)
-        require(store_digest(db) == baseline, "history read modified the database")
+        require(checkpoint_state(db) == baseline, "history read modified the database")
         results[name] = {"observations": count, "quarantine": expected["quarantine_count"],
                          "receipt_sha256": expected["original_receipt_digest"],
-                         "redispatch": expected["redispatch"], "logical_sha256": baseline}
-    return {"host": platform.system(), "arch": platform.machine(), "writer_os": metadata["writer_os"],
-            "writer_arch": metadata["writer_arch"], "sequence": ["previous", "current", "current", "previous", "current"],
-            "checkpoints": results}
+                         "redispatch": expected["redispatch"], "logical_sha256": baseline["logical_sha256"]}
+    report = {"host": platform.system(), "arch": platform.machine(), "writer_os": metadata["writer_os"],
+              "writer_arch": metadata["writer_arch"], "sequence": ["previous", "current", "current", "previous", "current"],
+              "checkpoints": results}
+    if version == 2:
+        report["migration"] = qualify_migration(previous_launcher, current_launcher, seed_dir, work, metadata)
+    return report
 
 
 if __name__ == "__main__":

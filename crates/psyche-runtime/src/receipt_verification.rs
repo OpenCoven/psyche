@@ -183,10 +183,8 @@ pub fn submit(
 
 /// Inspect a persisted verification without running the verifier or reading the original caller files.
 pub fn inspect(config: &Config, id: &str) -> Result<VerificationReport, VerificationError> {
-    let store = store(config)?;
-    let input = store.verification_input(id)?;
-    let registration = Registration::validate(&input)?;
-    Ok(registration.report(store.inspect_verification(id)?))
+    let (input, summary) = psyche_store::receipt_verification::inspect(&database_path(config), id)?;
+    Ok(Registration::validate(&input)?.report(summary))
 }
 
 /// Observe one candidate evidence set with the negotiated executable. Each optional path denotes one source file; omitted or absent files represent missing evidence.

@@ -3,7 +3,9 @@
 mod history;
 mod query;
 
-pub use query::{VerificationHistory, VerificationObservation, VerificationPage, history, list};
+pub use query::{
+    VerificationHistory, VerificationObservation, VerificationPage, history, inspect, list,
+};
 
 use std::fmt;
 
