@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use psyche_store::migration_test_support::{
-    MigrationFaultPoint, StoreFaultPoint, run_migration_with_fault, run_store_with_fault,
+    MigrationFaultPoint, StoreFaultPoint, run_admission_with_fault, run_migration_with_fault,
+    run_store_with_fault,
 };
 
 const EXIT_BEFORE_COMMIT: &str = "exit-before-commit";
@@ -11,6 +12,7 @@ const EXIT_AFTER_RECORD_BEFORE_TRANSITION: &str = "exit-after-record-before-tran
 const EXIT_AFTER_BINDING_REVISION_BEFORE_COMMIT: &str = "exit-after-binding-revision-before-commit";
 const EXIT_AFTER_COMMIT_BEFORE_CHECKPOINT: &str = "exit-after-commit-before-checkpoint";
 const EXIT_DURING_MIGRATION: &str = "exit-during-migration";
+const EXIT_AFTER_ADMISSION_BEFORE_COMMIT: &str = "exit-after-admission-before-commit";
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -20,12 +22,17 @@ fn main() {
     let Some(database) = arguments.next() else {
         fail("expected crash mode and database path");
     };
+    let extra = arguments.next();
     if arguments.next().is_some() {
         fail("expected crash mode and database path");
     }
     let Some(mode) = mode.to_str() else {
         fail("unknown crash mode");
     };
+    // Only the admission mode takes a third argument: the document file.
+    if (mode == EXIT_AFTER_ADMISSION_BEFORE_COMMIT) != extra.is_some() {
+        fail("expected crash mode and database path");
+    }
 
     let database = Path::new(&database);
     let result = match mode {
@@ -43,6 +50,15 @@ fn main() {
             database,
             MigrationFaultPoint::AfterMigrationSqlBeforeUserVersion,
         ),
+        EXIT_AFTER_ADMISSION_BEFORE_COMMIT => {
+            let Some(document) = extra else {
+                fail("expected a document file");
+            };
+            let Ok(bytes) = std::fs::read(document) else {
+                fail("unreadable document file");
+            };
+            run_admission_with_fault(database, &bytes)
+        }
         _ => fail("unknown crash mode"),
     };
     if let Err(error) = result {

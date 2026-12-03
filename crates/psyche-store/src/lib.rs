@@ -1,5 +1,6 @@
 //! Durable SQLite substrate for Psyche contracts.
 
+mod admission;
 pub mod automation;
 mod connection;
 mod error;
@@ -21,6 +22,7 @@ use std::{
 
 use rusqlite::TransactionBehavior;
 
+pub use admission::{AdmissionDenial, AdmissionFinding, AdmissionOutcome};
 pub use error::StoreError;
 pub use migrations::CURRENT_DATABASE_VERSION;
 pub use quarantine::{
