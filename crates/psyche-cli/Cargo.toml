@@ -28,6 +28,14 @@ path = "src/main.rs"
 name = "psyched"
 path = "src/bin/psyched.rs"
 
+[[bin]]
+name = "psyche-digest-worker"
+path = "src/bin/psyche-digest-worker.rs"
+
+[[bin]]
+name = "psyche-verifier-worker"
+path = "src/bin/psyche-verifier-worker.rs"
+
 [dependencies]
 psyche-config = { workspace = true }
 psyche-runtime = { workspace = true }

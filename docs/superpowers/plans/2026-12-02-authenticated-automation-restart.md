@@ -2,6 +2,10 @@
 
 The approved design is the shared acceptance contract for the two branches. Deliver one producer PR under Coven #1879 and one consumer PR under Psyche #93. Keep the existing #83 evidence change independently deliverable. [Trust contract](../specs/2026-12-02-automation-restart-design.md)
 
+## Delivered baseline and remaining acceptance
+
+Use this plan as the historical implementation record. Psyche's single-worker canary landed in #94 at `92396d457d571fb64f23f4f5bb46cd8e2ef3bf98`, and the installed pair recovered the original receipt with one observed host entry. Follow the current roadmap for the event stream and its separate subscriber proof. The signed two-worker registration candidate passed creation, readback and replay. #98 now tracks independently enrolled workers, narrowed grants and installed recovery of the aggregate. Cancellation, timeout, and ambiguity acceptance remain in #99, with containment evidence owned by the worker host. [Delivered canary](https://github.com/OpenCoven/psyche/pull/94) · [Current roadmap](../../ROADMAP.md) · [Two-worker gate](https://github.com/OpenCoven/psyche/issues/98) · [Cancellation gate](https://github.com/OpenCoven/psyche/issues/99)
+
 ## Common wire format
 
 Use a strict, opt-in v1 profile for owner-local delivery. A transport packet contains `invocation`, `executionBinding` and `request`. The signed invocation covers `profile` (`coven.psyche.invocation.v1`), `audience` (`psyche.automation.v1`), `producerInstance`, `invocationKey`, `automationId`, `automationRevision`, `definitionDigest`, `occurrenceId`, `occurrenceFenceGeneration`, `runId`, `attemptId`, `attemptNumber`, `bindingDigest` and `requestDigest`. Use the existing Coven integrity and authentication object formats. The invocation domain is `opencoven:coven-psyche-invocation:v1`, followed by NUL and canonical JSON without integrity or authentication. Sign the raw 32-byte SHA-256 of that preimage. Use the existing binding and receipt domains unchanged. Carry the binding digest from its authenticated integrity record. Request and result digests cover the complete canonical request and result bytes.
