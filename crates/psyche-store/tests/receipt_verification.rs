@@ -283,7 +283,10 @@ fn adjunct_is_optional_and_unknown_or_incomplete_schema_fails_closed() {
         .register_verification(&input())
         .unwrap()
         .verification_id;
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        psyche_store::CURRENT_DATABASE_VERSION
+    );
     store
         .append_verification(&id, &evidence(), Decision::BindingVerified)
         .unwrap();
@@ -451,14 +454,15 @@ fn handoff_queries_do_not_initialize_or_upgrade_storage() {
         )
         .unwrap();
     assert_eq!(objects, 0);
-    db.pragma_update(None, "user_version", 2).unwrap();
+    let future = psyche_store::CURRENT_DATABASE_VERSION + 1;
+    db.pragma_update(None, "user_version", future).unwrap();
     assert!(matches!(
         list(&path, None, 1),
-        Err(StoreError::UnsupportedDatabaseVersion { found: 2 })
+        Err(StoreError::UnsupportedDatabaseVersion { found }) if found == future
     ));
     assert!(matches!(
         history(&path, &unknown),
-        Err(StoreError::UnsupportedDatabaseVersion { found: 2 })
+        Err(StoreError::UnsupportedDatabaseVersion { found }) if found == future
     ));
     db.pragma_update(None, "user_version", 0).unwrap();
     assert!(matches!(
@@ -805,4 +809,52 @@ fn receipt_schema_requires_one_complete_historical_or_canonical_form() {
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+}
+
+#[test]
+fn historical_receipt_inspection_preserves_v1_and_corruption_blocks_upgrade() {
+    let (_root, path) = database();
+    let mut store = Store::open(&path).unwrap();
+    let id = store
+        .register_verification(&input())
+        .unwrap()
+        .verification_id;
+    let original = store
+        .append_verification(&id, &evidence(), Decision::BindingVerified)
+        .unwrap();
+    drop(store);
+
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE transitions DROP COLUMN evidence_record_id;
+         DELETE FROM schema_migrations WHERE version=2;
+         PRAGMA user_version=1;",
+    )
+    .unwrap();
+    drop(db);
+
+    let (_, summary) = psyche_store::receipt_verification::inspect(&path, &id).unwrap();
+    assert_eq!(summary, original);
+    let db = Connection::open(&path).unwrap();
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap()
+    };
+    assert_eq!(version(&db), 1);
+    db.execute("DELETE FROM receipt_verification_observations_v1", [])
+        .unwrap();
+    drop(db);
+
+    assert!(matches!(
+        Store::open(&path),
+        Err(StoreError::DatabaseCorruption)
+    ));
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(version(&db), 1);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM schema_migrations", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
 }

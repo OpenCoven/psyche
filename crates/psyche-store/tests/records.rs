@@ -2684,11 +2684,24 @@ fn lease_and_revocation_ingest_round_trip_and_survive_prune() {
         let bytes = std::fs::read(core_fixtures.join(file)).unwrap();
         let document = psyche_core::contracts::decode_document(&bytes).unwrap();
         let id = document.persistable_record_id().unwrap().clone();
+        // Both kinds are written only through admission (#87), so the
+        // generic path refuses them and writes nothing.
         assert!(matches!(
-            store.ingest(&bytes).unwrap(),
-            IngestOutcome::Inserted
+            store.ingest(&bytes),
+            Err(StoreError::AdmissionDenied {
+                reason: psyche_store::AdmissionDenial::KindRequiresAdmission,
+                ..
+            })
         ));
-        store.ingest(&bytes).unwrap();
+        assert_eq!(store.count_records(kind).unwrap(), 0, "{file}");
+        let outcome = match &document {
+            CanonicalDocument::Lease(lease) => store.admit_lease(lease).unwrap(),
+            CanonicalDocument::LeaseRevocation(revocation) => {
+                store.admit_lease_revocation(revocation).unwrap()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(outcome, psyche_store::AdmissionOutcome::Admitted, "{file}");
         assert_eq!(store.count_records(kind).unwrap(), 1, "{file}");
         assert_eq!(store.load(kind, &id).unwrap(), Some(document), "{file}");
         assert_eq!(
@@ -2697,7 +2710,9 @@ fn lease_and_revocation_ingest_round_trip_and_survive_prune() {
             "{file}"
         );
     }
-    store.prune(at("2026-08-06T00:00:00Z")).unwrap();
+    // Prune revalidates every stored row through the kind table, so a kind
+    // missing from it would surface here as database corruption.
+    store.prune(at("2026-09-02T00:00:00Z")).unwrap();
     assert_eq!(store.count_records(SchemaKind::Lease).unwrap(), 1);
     assert_eq!(store.count_records(SchemaKind::LeaseRevocation).unwrap(), 1);
 }
