@@ -162,6 +162,21 @@ class Lifecycle(unittest.TestCase):
         self.assertIn("reflog", self.retire("--apply", code=1))
         self.assertEqual(self.git("rev-parse", "task"), self.tip)
 
+    def test_worktree_private_refs_block_retirement(self):
+        self.git("worktree", "add", "--detach", str(self.task), self.tip)
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        private_tip = self.git("commit-tree", tree, "-m", "private worktree history")
+        args = ("retire", "--worktree", self.task, "--expect", self.tip,
+                "--archive", self.archive, "--release-issue", 108)
+        for namespace in ("worktree", "bisect", "rewritten"):
+            ref = f"refs/{namespace}/keep"
+            self.git("update-ref", ref, private_tip, cwd=self.task)
+            self.assertEqual(self.git("for-each-ref", ref), "")
+            self.assertIn("worktree-specific refs", self.run_helper(*args, "--apply", code=1))
+            self.assertEqual(self.git("rev-parse", ref, cwd=self.task), private_tip)
+            self.assertFalse(self.archive.exists())
+            self.git("update-ref", "-d", ref, private_tip, cwd=self.task)
+
     def test_detached_retirement_keeps_main_and_restores_head(self):
         self.git("worktree", "add", "--detach", str(self.task), self.tip)
         self.run_helper("retire", "--worktree", self.task, "--expect", self.tip,

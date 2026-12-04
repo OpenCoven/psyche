@@ -279,6 +279,9 @@ def removable_worktree(selected, trees, expected):
         git_path = git("rev-parse", "--git-path", state, cwd=path)
         if os.path.lexists(path / git_path):
             raise Refusal("Worktree has an in-progress Git operation.")
+    if git("for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten",
+           cwd=path):
+        raise Refusal("Worktree has worktree-specific refs. Preserve and resolve them before retirement.")
     if any(entry[0].islower() or entry.startswith("S ") for entry in
            git("ls-files", "-v", "-z", cwd=path).split("\0") if entry):
         raise Refusal("Worktree has assume-unchanged or skip-worktree entries.")
