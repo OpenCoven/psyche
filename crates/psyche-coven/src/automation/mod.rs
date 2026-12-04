@@ -265,6 +265,10 @@ impl Packet {
             text(i, "attemptId")?,
         ))
     }
+    /// Digest of the complete request covered by the verified producer invocation.
+    pub fn request_digest(&self) -> Result<&str> {
+        text(&self.value["invocation"], "requestDigest")
+    }
     /// Complete immutable evidence for durable association comparisons.
     pub fn bytes(&self) -> Result<Vec<u8>> {
         canonical(&self.value)

@@ -20,6 +20,13 @@ pub(crate) enum Command {
         #[arg(long)]
         packet: PathBuf,
     },
+    /// Read a bounded page of redacted events for the existing authenticated execution.
+    Events {
+        #[arg(long)]
+        packet: PathBuf,
+        #[arg(long)]
+        query: PathBuf,
+    },
     /// Verify and retain a terminal receipt packet against the local execution.
     Verify {
         #[arg(long)]
@@ -34,6 +41,7 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
     let (op, live) = match &command {
         Command::Adopt { packet, live } => (Operation::Adopt(packet), *live),
         Command::Lookup { packet } => (Operation::Lookup(packet), false),
+        Command::Events { packet, query } => (Operation::Events(packet, query), false),
         Command::Verify { receipt } => (Operation::Verify(receipt), false),
         Command::HostCount => (Operation::HostCount, false),
         Command::PairHostCount => (Operation::PairHostCount, false),

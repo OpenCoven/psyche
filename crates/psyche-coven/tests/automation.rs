@@ -98,3 +98,45 @@ fn rejects_duplicates_unknown_fields_and_changed_covered_bytes() {
         .is_err()
     );
 }
+
+#[test]
+fn event_profile_schema_accepts_the_installed_golden_and_refuses_widening() {
+    let schema: Value = serde_json::from_slice(include_bytes!(
+        "../../../profiles/authenticated-automation/events/events.v1.schema.json"
+    ))
+    .unwrap();
+    let golden: Value = serde_json::from_slice(include_bytes!(
+        "../../../profiles/authenticated-automation/events/golden.json"
+    ))
+    .unwrap();
+    let id = schema["$id"].as_str().unwrap().to_owned();
+    let mut compiler = boon::Compiler::new();
+    compiler.add_resource(&id, schema).unwrap();
+    let mut schemas = boon::Schemas::new();
+    let idx = compiler.compile(&id, &mut schemas).unwrap();
+    for name in ["query", "page", "error"] {
+        let value = &golden[name];
+        schemas.validate(value, idx).unwrap();
+        let mut widened = value.clone();
+        widened["unexpected"] = json!("private");
+        assert!(schemas.validate(&widened, idx).is_err());
+    }
+    let page = &golden["page"];
+    let bytes = psyche_core::digest::canonical_bytes(&page["stream"]).unwrap();
+    assert_eq!(
+        page["streamId"],
+        format!("sha256:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    );
+    for (pointer, replacement) in [
+        ("/events/0/kind", json!("receipt_verified")),
+        ("/events/0/sequence", json!(0)),
+        ("/cursor/streamId", json!("foreign")),
+        ("/hasMore", json!(1)),
+        ("/stream/requestDigest", json!(1)),
+        ("/stream/executionId", json!("unknown")),
+    ] {
+        let mut invalid = page.clone();
+        *invalid.pointer_mut(pointer).unwrap() = replacement;
+        assert!(schemas.validate(&invalid, idx).is_err());
+    }
+}

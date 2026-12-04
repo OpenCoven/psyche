@@ -1,5 +1,13 @@
 # Psyche project state
 
+## 2026-12-04 protected deliveries and installed replay
+
+Verified main `037c1869016469730d49ae6424ff15be520b0a38` includes the two-worker runtime (#114), trusted request fixtures (#100), and SDK ownership record (#96). The three signed squashes matched their reviewed trees and passed main-push qualification. The #100 fixture refused altered first-delivery bytes before either durable write. [Delivery ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7422440190) · [Fixture receipt](https://github.com/OpenCoven/psyche/issues/97#issuecomment-7421913126)
+
+The #101 reconciliation replayed signed Coven #1884 on the delivered base. The subscriber resumed sequences 1 through 3, refused foreign and expired cursors, and retained the original receipt with one host entry. Psyche’s protected source and evidence review remain separate gates. #107 still needs agreed producer and Compass pins and the installed mission evaluator. [Subscriber checkpoint](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7422871610) · [Retention handoff](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7420090721)
+
+The installed two-worker candidate has verified narrowed grants and ordinary, lost-acknowledgement and interruption outcomes. #98 remains open for replay on the delivered Coven #1891 revision. The Coven automation owner carries issuer-side cancellation and timeout in #99, with the original attempt and independent host counts as recovery evidence. [Pair evidence](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7420704970) · [Cancellation handoff](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7418534286)
+
 ## 2026-12-03 experimental publication and store admission
 
 PR #86 delivered the experimental task and lane projections at `323662e818fa13adf4cfe0ce04512bad572b9320`. The squash matches Cody’s reviewed tree. Main CI, all three G2 relationships, contributor qualification and Delivery readiness passed. Issue #11 closed with evidence for rows 4–7 and 15. The packages remain experimental. [Verified squash](https://github.com/OpenCoven/psyche/pull/86#issuecomment-7378956869) · [Publication receipt](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7378964648)

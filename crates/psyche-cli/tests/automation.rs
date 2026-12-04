@@ -262,6 +262,32 @@ mod unix {
         fn call(&self, cmd: &str, file: Option<&Path>) -> Value {
             report(self.spawn(cmd, file).wait_with_output().unwrap())
         }
+        fn events(&self, packet: &Path, query: &Value) -> Value {
+            self.events_file(packet, &self.file("query.json", query))
+        }
+        fn events_file(&self, packet: &Path, query: &Path) -> Value {
+            let output = Command::new(assert_cmd::cargo::cargo_bin!("psyche"))
+                .arg("--config")
+                .arg(&self.config)
+                .args(["automation", "events", "--packet"])
+                .arg(packet)
+                .arg("--query")
+                .arg(query)
+                .output()
+                .unwrap();
+            let page: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+                panic!(
+                    "no event response: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+            assert_eq!(
+                output.status.success(),
+                page["profile"] == "psyche.automation.events.page.v1",
+                "{page}"
+            );
+            page
+        }
         fn count(&self) -> u64 {
             self.call("host-count", None)["count"].as_u64().unwrap()
         }
@@ -300,6 +326,206 @@ mod unix {
         );
         v
     }
+    #[test]
+    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+        let c = Case::new();
+        let profile = "coven.psyche.two-lane-digest.v1";
+        let enrollment = json!({
+            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
+            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
+        });
+        let descriptor = json!({
+            "profile": profile, "runtime": "psyche", "operation": "sha256-then-verify",
+            "maxTextBytes": 4096,
+            "workers": [
+                {"role": "digest", "enrollment": enrollment["digest"],
+                 "capabilities": ["analysis.read"],
+                 "scopes": [{"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
+                             "access": "read", "recursive": false}]},
+                {"role": "verifier", "enrollment": enrollment["verifier"],
+                 "capabilities": [], "scopes": []}
+            ]
+        });
+        let mut packet = c.receipt["packet"].clone();
+        packet["request"]["profile"] = json!(profile);
+        packet["request"]["operation"] = json!("sha256-then-verify");
+        packet["invocation"]["profile"] = json!(profile);
+        packet["invocation"]["workerEnrollment"] = enrollment;
+        let runtime = &mut packet["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("sha256-then-verify.1");
+        runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(&mut packet);
+
+        let packet = c.file("pair.json", &packet);
+        let query = c.dir.path().join("unread-query.json");
+        assert_eq!(
+            c.events_file(&packet, &query),
+            json!({"status": "unsupported_event_profile"})
+        );
+        assert!(!c.dir.path().join("data").exists());
+    }
+
+    #[test]
+    fn read_only_events_resume_across_restart_and_require_a_signed_terminal() {
+        let c = Case::new();
+        let capabilities = c.call("host-count", None);
+        assert_eq!(
+            capabilities["eventProfile"],
+            "psyche.automation.events.page.v1"
+        );
+        assert_eq!(
+            capabilities["freshAdmission"],
+            "coven.psyche.host-admission.v1"
+        );
+        assert_eq!(capabilities["count"], 0);
+        let packet = c.file("packet.json", &c.receipt["packet"]);
+        let mut query = json!({"profile":"psyche.automation.events.request.v1",
+            "executionId":"psyche-execution:01K4X7VWMG0000000000000000","cursor":null,"limit":1});
+        assert_eq!(c.events(&packet, &query), json!({"status":"not_found"}));
+        let result = c.call("adopt", Some(&packet));
+        query["executionId"] = result["executionId"].clone();
+        let raw_path = c.dir.path().join("bounded-query.json");
+        let mut raw = serde_json::to_vec(&query).unwrap();
+        raw.resize(4096, b' ');
+        fs::write(&raw_path, &raw).unwrap();
+        assert_eq!(
+            c.events_file(&packet, &raw_path)["profile"],
+            "psyche.automation.events.page.v1"
+        );
+        raw.push(b' ');
+        fs::write(&raw_path, &raw).unwrap();
+        assert_eq!(
+            c.events_file(&packet, &raw_path),
+            json!({"status":"invalid_event_request"})
+        );
+        let first = c.events(&packet, &query);
+        let stream = json!({"producerInstance":result["result"]["producerInstance"],
+            "attemptId":result["result"]["attemptId"],"invocationKey":result["result"]["invocationKey"],
+            "executionId":result["executionId"],"requestDigest":result["result"]["requestDigest"]});
+        let id = json!(format!("sha256:{}", digest_of(&stream)));
+        assert_eq!(first["stream"], stream);
+        assert_eq!(first["streamId"], id);
+        assert_eq!(
+            first["events"],
+            json!([{"streamId":id,"sequence":1,"kind":"reserved"}])
+        );
+        assert_eq!(first["hasMore"], true);
+        let epoch = first["cursor"]["epoch"].as_u64().unwrap();
+        query["cursor"] = first["cursor"].clone();
+        let second = c.events(&packet, &query);
+        assert_eq!(
+            second["events"],
+            json!([{"streamId":id,"sequence":2,"kind":"result_available"}])
+        );
+        assert_eq!(second["hasMore"], false);
+        assert_eq!(c.events(&packet, &query), second);
+        query["cursor"] = second["cursor"].clone();
+        assert_eq!(c.events(&packet, &query)["events"], json!([]));
+        let receipt = c.file("receipt.json", &c.settle(&result["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        let third = c.events(&packet, &query);
+        assert_eq!(third["after"], 2);
+        assert_eq!(
+            third["events"],
+            json!([{"streamId":id,"sequence":3,"kind":"receipt_verified"}])
+        );
+        assert_eq!(third["hasMore"], false);
+        assert_eq!(third.as_object().unwrap().len(), 7);
+        assert_eq!(
+            third["cursor"],
+            json!({"streamId":id,"sequence":3,"epoch":epoch})
+        );
+        for (field, value, denial) in [
+            ("sequence", json!(4), "cursor_ahead"),
+            (
+                "streamId",
+                json!(format!("sha256:{}", "0".repeat(64))),
+                "correlation_conflict",
+            ),
+            ("epoch", json!(epoch - 1), "cursor_expired"),
+        ] {
+            let mut bad = query.clone();
+            bad["cursor"][field] = value;
+            assert_eq!(c.events(&packet, &bad), json!({"status":denial}));
+        }
+        for (field, value, denial) in [
+            ("limit", json!(9), "invalid_event_request"),
+            (
+                "profile",
+                json!("psyche.automation.events.request.v2"),
+                "unsupported_event_profile",
+            ),
+        ] {
+            let mut bad = query.clone();
+            bad[field] = value;
+            assert_eq!(c.events(&packet, &bad), json!({"status":denial}));
+        }
+        query["cursor"] = Value::Null;
+        query["limit"] = json!(8);
+        let reset = c.events(&packet, &query);
+        assert_eq!(
+            reset["events"],
+            json!([first["events"][0], second["events"][0], third["events"][0]])
+        );
+        assert_eq!(c.count(), 1);
+        let mut revoked = c.pin.clone();
+        revoked["revokedAt"] = json!("2026-09-03T12:00:00Z");
+        c.write_config(&revoked);
+        assert_eq!(
+            c.events(&packet, &query),
+            json!({"status":"untrusted_producer"})
+        );
+    }
+
+    #[test]
+    fn event_pages_require_committed_result_and_receipt_evidence() {
+        let c = Case::new();
+        let packet = c.file("packet.json", &c.receipt["packet"]);
+        let first = c.call("adopt", Some(&packet));
+        let query = json!({"profile":"psyche.automation.events.request.v1",
+            "executionId":first["executionId"],"cursor":null,"limit":8});
+        let data = c.dir.path().join("data/automation-host.sqlite3");
+        let db = rusqlite::Connection::open(data).unwrap();
+        let (entry, result): (i64, Vec<u8>) = db
+            .query_row("SELECT entry,result FROM results", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        db.execute("DELETE FROM results", []).unwrap();
+        let reserved = c.events(&packet, &query);
+        assert_eq!(
+            reserved["events"],
+            json!([{"kind":"reserved","streamId":reserved["streamId"],"sequence":1}])
+        );
+        db.execute(
+            "INSERT INTO results VALUES (?,?)",
+            rusqlite::params![entry, result],
+        )
+        .unwrap();
+        let receipt = c.file("receipt.json", &c.settle(&first["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        db.execute("DELETE FROM results", []).unwrap();
+        assert_eq!(
+            c.events(&packet, &query),
+            json!({"status":"invalid_host_evidence"})
+        );
+        db.execute(
+            "INSERT INTO results VALUES (?,?)",
+            rusqlite::params![entry, result],
+        )
+        .unwrap();
+        let ledger =
+            rusqlite::Connection::open(c.dir.path().join("data/automation.sqlite3")).unwrap();
+        ledger
+            .execute("UPDATE terminals SET receipt=?", [b"{}".as_slice()])
+            .unwrap();
+        assert_eq!(
+            c.events(&packet, &query),
+            json!({"status":"invalid_packet"})
+        );
+        assert_eq!(c.count(), 1);
+    }
+
     #[test]
     fn restarted_processes_replay_one_host_entry_and_authenticate_retained_result() {
         let c = Case::new();
