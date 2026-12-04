@@ -312,3 +312,5 @@ pub fn host_count(dir: &Path) -> Result<u64> {
     let count: i64 = db.query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?;
     u64::try_from(count).map_err(|_| Error::Storage)
 }
+
+pub mod pair;

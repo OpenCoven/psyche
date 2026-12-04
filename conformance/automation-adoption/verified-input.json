@@ -38,6 +38,7 @@
   ],
   "validUntil": "2026-11-20T08:05:00Z",
   "revoked": false,
+  "requestSha256": "5e24dd01a9248d6b1e11c5cdc27ba9679d58028115588b523d8af3411ab2f7d5",
   "payloadSha256": "5e28de6196341bdb0260c00b44f43d57e82e5c803bd72d4afa2e59f5277ffa9f",
   "invocationKey": "psyche-adoption-001"
 }
