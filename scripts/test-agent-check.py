@@ -57,9 +57,10 @@ def check_case(mode, state, mutation, expected):
         tools.mkdir()
         helpers = work / "scripts"
         helpers.mkdir()
-        for name in ("agent-check", "agent-bootstrap"):
+        for name in ("agent-check", "agent-bootstrap", "task-worktree.py"):
             content = (repo / "scripts" / name).read_text()
             write_executable(helpers / name, content)
+        (helpers / "test-task-worktree.py").write_text("pass\n")
         (helpers / "check-g2-evidence-test.py").write_text("pass\n")
         (helpers / "check-g2-attestation-scope-test.py").write_text("pass\n")
         vectors = work / "conformance" / "automation-adoption"
@@ -145,9 +146,14 @@ exit 0
         start_content = {
             path: path.read_bytes() for path in (tracked, loose, nested) if path.exists()
         }
+        if mode == "hygiene":
+            for n in range(34):
+                git("branch", f"fixture/{n}")
         result = command(
             bash, "scripts/agent-check", mode, cwd=work, env=env, check=False
         )
+        if mode == "hygiene":
+            assert "local branches" in result.stdout
         end = git("status", "--porcelain")
         assert result.returncode == expected, (
             mode,
@@ -216,3 +222,5 @@ for mode in ("fast", "full"):
     check_case(mode, "nested", "none", 0)
     check_case(mode, "clean", "fail-write", 1)
     check_case(mode, "clean", "ignored", 0)
+
+check_case("hygiene", "clean", "none", 1)

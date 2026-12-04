@@ -130,6 +130,10 @@ Psyche #12 and Coven #1230 track the producer evidence for deferred rows 12 (can
 
 The merged experimental lifecycle producer and Build's pinned native canary provide evidence for their exercised fixture paths. The released receipt-binding verifier, stable consumer profile and live Build activation remain open. The roadmap lists the exact producer and consumer pins, owners, prerequisites and acceptance gates. [Roadmap](ROADMAP.md)
 
+## Owner-local authenticated automation
+
+Coven owns the online permit, occurrence fence, attempt, signed invocation, live host-admission challenge response, base receipt and signed terminal evidence. Psyche owns the unique mapping to a local execution and verifies the result against its independent digest host ledger. The operator pins the producer key out of band. The optional v1 profile affects the paired Coven and Psyche candidates. [Psyche #93](https://github.com/OpenCoven/psyche/issues/93) · [Coven #1879](https://github.com/OpenCoven/coven/issues/1879) · [Verification and rollback](../profiles/authenticated-automation/README.md)
+
 ## Read-only SDK conformance
 
 BunsDev admitted the experimental first Build intent vector at Psyche `070f8c74357c1d78bfbcc59745034c1b48b028ec` for read-only SDK conformance. The admitted bytes have SHA-256 `8ef6700f6d72a7666b57cc051342bc04491c47782f73950cc60fb2666071f5ed`. Psyche’s verifier produces the result and denial code. The SDK observes them and preserves `redispatch: false`. A public SDK API or execution authority requires a separate decision. [Owner admission](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7284554730) · [Pinned producer instructions](https://github.com/OpenCoven/psyche/blob/070f8c74357c1d78bfbcc59745034c1b48b028ec/profiles/first-build-profile/CONSUMER.md)

@@ -141,6 +141,7 @@ impl Store {
         document
             .persistable_record_id()
             .ok_or(StoreError::NonPersistableKind { kind })?;
+        crate::admission::refuse_generic_write(document)?;
         if let CanonicalDocument::ExecutionBinding(binding) = document {
             return execution_bindings::insert(&mut self.connection, binding);
         }
@@ -265,6 +266,80 @@ fn validate_stored_canonical_record(
     Ok(())
 }
 
+/// Loads and validates one stored canonical document inside any connection
+/// or transaction.
+pub(crate) fn load_document(
+    connection: &rusqlite::Connection,
+    kind: SchemaKind,
+    id: &RecordId,
+) -> Result<Option<CanonicalDocument>, StoreError> {
+    validate_kind_id(kind, id)?;
+    let Some(stored) = stored_canonical_record(connection, kind, id)? else {
+        return Ok(None);
+    };
+    validate_stored_canonical_record(&stored, kind, id)?;
+    decode_document(&stored.canonical_json)
+        .map(Some)
+        .map_err(|_| StoreError::DatabaseCorruption)
+}
+
+/// Every stored document of one canonical kind, in insertion order (SQLite
+/// rowid; `prune` never deletes canonical rows). Each row is validated.
+pub(crate) fn documents_in_storage_order(
+    connection: &rusqlite::Connection,
+    kind: SchemaKind,
+) -> Result<Vec<CanonicalDocument>, StoreError> {
+    Ok(documents_with_storage_key(connection, kind)?
+        .into_iter()
+        .map(|(_, document)| document)
+        .collect())
+}
+
+/// Like `documents_in_storage_order`, with each document's rowid so several
+/// kinds can be merged in one insertion order.
+pub(crate) fn documents_with_storage_key(
+    connection: &rusqlite::Connection,
+    kind: SchemaKind,
+) -> Result<Vec<(i64, CanonicalDocument)>, StoreError> {
+    let record_kind = kind
+        .record_kind()
+        .ok_or(StoreError::NonPersistableKind { kind })?;
+    let mut statement = connection.prepare(
+        "
+        SELECT kind, record_id, schema_version, digest, canonical_json, created_at, rowid
+        FROM canonical_records
+        WHERE kind = ?1
+        ORDER BY rowid
+        ",
+    )?;
+    let rows = statement
+        .query_map([kind_key(kind)], |row| {
+            Ok((
+                row.get::<_, i64>(6)?,
+                StoredCanonicalRecord {
+                    kind: row.get(0)?,
+                    record_id: row.get(1)?,
+                    schema_version: row.get(2)?,
+                    digest: row.get(3)?,
+                    canonical_json: row.get(4)?,
+                    created_at: row.get(5)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| StoreError::DatabaseCorruption)?;
+    rows.into_iter()
+        .map(|(rowid, row)| {
+            let id = RecordId::parse(record_kind, &row.record_id)
+                .map_err(|_| StoreError::DatabaseCorruption)?;
+            validate_stored_canonical_record(&row, kind, &id)?;
+            let document =
+                decode_document(&row.canonical_json).map_err(|_| StoreError::DatabaseCorruption)?;
+            Ok((rowid, document))
+        })
+        .collect()
+}
+
 pub(crate) fn kind_key(kind: SchemaKind) -> &'static str {
     match kind {
         SchemaKind::IdentitySnapshot => "identity_snapshot",
@@ -284,6 +359,8 @@ pub(crate) fn kind_key(kind: SchemaKind) -> &'static str {
         SchemaKind::Delivery => "delivery",
         SchemaKind::ApprovalResponse => "approval_response",
         SchemaKind::ApprovalConsumption => "approval_consumption",
+        SchemaKind::Lease => "lease",
+        SchemaKind::LeaseRevocation => "lease_revocation",
         SchemaKind::Error => "error",
     }
 }
@@ -307,6 +384,8 @@ pub(crate) fn parse_kind_key(value: &str) -> Result<SchemaKind, StoreError> {
         "delivery" => Ok(SchemaKind::Delivery),
         "approval_response" => Ok(SchemaKind::ApprovalResponse),
         "approval_consumption" => Ok(SchemaKind::ApprovalConsumption),
+        "lease" => Ok(SchemaKind::Lease),
+        "lease_revocation" => Ok(SchemaKind::LeaseRevocation),
         "error" => Ok(SchemaKind::Error),
         _ => Err(StoreError::DatabaseCorruption),
     }
@@ -333,6 +412,8 @@ pub(crate) fn schema_kind_for_id(id: &RecordId) -> SchemaKind {
         RecordKind::Delivery => SchemaKind::Delivery,
         RecordKind::ApprovalResponse => SchemaKind::ApprovalResponse,
         RecordKind::ApprovalConsumption => SchemaKind::ApprovalConsumption,
+        RecordKind::Lease => SchemaKind::Lease,
+        RecordKind::LeaseRevocation => SchemaKind::LeaseRevocation,
     }
 }
 

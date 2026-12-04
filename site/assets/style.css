@@ -1076,6 +1076,17 @@ kbd {
   box-shadow: 0 24px 64px rgb(0 0 0 / 0.35);
 }
 
+/* Keep the painted edges aligned with whole-pixel pointer coordinates. */
+@supports (translate: round(up, -50%, 1px) 0) {
+  #ct-search {
+    margin-top: round(12vh, 1px);
+    margin-inline: 0;
+    left: round(down, 50%, 1px);
+    right: auto;
+    translate: round(up, -50%, 1px) 0;
+  }
+}
+
 #ct-search[open] {
   display: flex;
   flex-direction: column;

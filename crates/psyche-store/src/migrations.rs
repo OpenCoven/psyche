@@ -3,7 +3,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use crate::StoreError;
 
 /// Latest SQLite schema version understood by this build.
-pub const CURRENT_DATABASE_VERSION: u32 = 1;
+pub const CURRENT_DATABASE_VERSION: u32 = 2;
 
 const FOUNDATION_TABLES: [&str; 6] = [
     "schema_migrations",
@@ -15,6 +15,12 @@ const FOUNDATION_TABLES: [&str; 6] = [
 ];
 
 const FOUNDATION_SQL: &str = include_str!("../migrations/001_foundation.sql");
+const TRANSITION_EVIDENCE_SQL: &str = include_str!("../migrations/002_transition_evidence.sql");
+
+/// The column migration 2 adds, as SQLite records it after `ADD COLUMN`:
+/// after the last column definition and before the table constraints.
+const TRANSITION_EVIDENCE_ANCHOR: &str = "created_at TEXT NOT NULL,";
+const TRANSITION_EVIDENCE_COLUMN: &str = "created_at TEXT NOT NULL, evidence_record_id TEXT,";
 
 pub(super) fn apply_migration_sql(
     transaction: &Transaction<'_>,
@@ -22,6 +28,7 @@ pub(super) fn apply_migration_sql(
 ) -> Result<(), StoreError> {
     let sql = match version {
         1 => FOUNDATION_SQL,
+        2 => TRANSITION_EVIDENCE_SQL,
         _ => return Err(StoreError::MigrationUnavailable { version }),
     };
 
@@ -37,16 +44,28 @@ pub(super) fn apply_migration_sql(
 }
 
 pub(super) fn validate_current_schema(transaction: &Transaction<'_>) -> Result<(), StoreError> {
-    match current_schema_matches(transaction) {
+    validate_schema_at(transaction, CURRENT_DATABASE_VERSION)
+}
+
+/// Requires the exact schema and migration ledger of a known `version`, so
+/// an older database is upgraded or read only when it is genuine.
+pub(super) fn validate_schema_at(
+    transaction: &Transaction<'_>,
+    version: u32,
+) -> Result<(), StoreError> {
+    if version == 0 || version > CURRENT_DATABASE_VERSION {
+        return Err(StoreError::DatabaseCorruption);
+    }
+    match schema_matches(transaction, version) {
         Ok(true) => Ok(()),
         Ok(false) | Err(_) => Err(StoreError::DatabaseCorruption),
     }
 }
 
-fn current_schema_matches(transaction: &Transaction<'_>) -> rusqlite::Result<bool> {
+fn schema_matches(transaction: &Transaction<'_>, version: u32) -> rusqlite::Result<bool> {
     let user_version =
         transaction.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
-    if user_version != CURRENT_DATABASE_VERSION {
+    if user_version != version {
         return Ok(false);
     }
 
@@ -66,10 +85,10 @@ fn current_schema_matches(transaction: &Transaction<'_>) -> rusqlite::Result<boo
         let Some(actual_sql) = actual_sql else {
             return Ok(false);
         };
-        let Some(expected_sql) = foundation_table_sql(table) else {
+        let Some(expected_sql) = table_sql_at(table, version) else {
             return Ok(false);
         };
-        if normalize_sql(&actual_sql) != normalize_sql(expected_sql) {
+        if normalize_sql(&actual_sql) != expected_sql {
             return Ok(false);
         }
 
@@ -89,7 +108,7 @@ fn current_schema_matches(transaction: &Transaction<'_>) -> rusqlite::Result<boo
     let versions = statement
         .query_map([], |row| row.get::<_, u32>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(versions == [CURRENT_DATABASE_VERSION])
+    Ok(versions == (1..=version).collect::<Vec<_>>())
 }
 
 fn persisted_objects_are_inert(transaction: &Transaction<'_>) -> rusqlite::Result<bool> {
@@ -162,6 +181,16 @@ fn foundation_table_sql(table: &str) -> Option<&'static str> {
         .split(';')
         .map(str::trim)
         .find(|statement| statement.starts_with(&prefix))
+}
+
+/// A table's normalized SQL after every migration up to `version`.
+fn table_sql_at(table: &str, version: u32) -> Option<String> {
+    let foundation = normalize_sql(foundation_table_sql(table)?);
+    if table != "transitions" || version < 2 {
+        return Some(foundation);
+    }
+    (foundation.matches(TRANSITION_EVIDENCE_ANCHOR).count() == 1)
+        .then(|| foundation.replace(TRANSITION_EVIDENCE_ANCHOR, TRANSITION_EVIDENCE_COLUMN))
 }
 
 fn normalize_sql(sql: &str) -> String {

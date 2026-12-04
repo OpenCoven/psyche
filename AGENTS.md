@@ -15,9 +15,10 @@ Psyche Build is the first planned reference client; it is not the protocol owner
 3. Read `docs/PROTOCOL-OWNERSHIP.md` before changing a cross-repository boundary.
 4. Read the scoped architecture/testing documents relevant to the change.
 5. Look up the type, table or test in `docs/CODEMAP.md` before searching the tree.
-6. Run `./scripts/agent-bootstrap`.
-7. Run `./scripts/agent-check fast` before editing and after each bounded slice.
-8. Run `./scripts/agent-check full` before requesting review.
+6. Follow the [worktree lifecycle](docs/WORKTREE-LIFECYCLE.md). Run inventory at session start. For a new lane, refresh origin, check capacity, and use the allocator.
+7. Run `./scripts/agent-bootstrap` and `./scripts/agent-check fast` before editing. Rerun fast after each bounded slice.
+8. Run `./scripts/agent-check full` before requesting review. Use the lifecycle publisher for topic branches.
+9. After delivery, retire only your released work using exact refs and a verified recovery bundle. Recheck capacity and record any retained work on the owning issue.
 
 ## Canonical documents
 

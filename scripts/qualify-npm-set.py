@@ -138,6 +138,7 @@ def assemble_set(inputs, label, checkout, expected_source, output):
         output / "set.json",
         {
             "source": source,
+            "requires_migration_replay": label == "current",
             "wrapper_sha256": sha256(archive),
             "lockfile_sha256": sha256(output / "package-lock.json"),
             "native": deps,
@@ -225,6 +226,8 @@ def main():
     standalone.add_argument("--set", type=Path, required=True)
     standalone.add_argument("--work", type=Path, required=True)
     replay = commands.add_parser("replay")
+    replay.add_argument("--require-migration", action="store_true",
+                        help="require the migrated checkpoint when qualifying a fresh package pair")
     replay.add_argument("--bundle", type=Path, required=True)
     replay.add_argument("--work", type=Path, required=True)
     replay.add_argument("--platform", required=True)
@@ -249,6 +252,10 @@ def main():
         current = install(args.bundle / "current", work / "current", args.source)
         install(args.bundle / "current", work / "wrong-integrity", args.source, wrong_integrity=True)
         outcome = qualify(earlier, current, (args.bundle / "rollback-fixtures").resolve(), work / "rollback")
+        required = read_json(args.bundle / "current" / "set.json").get("requires_migration_replay", False)
+        require(isinstance(required, bool), "invalid package migration replay declaration")
+        if args.require_migration or required:
+            require("migration" in outcome, "fresh package replay requires the v2 migration checkpoint")
         summary = {
             "platform": key,
             "node": run(["node", "-v"], work, os.environ).stdout.strip(),

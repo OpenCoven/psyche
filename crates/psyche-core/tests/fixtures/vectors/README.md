@@ -1,6 +1,6 @@
 # Canonical document vectors (experimental)
 
-One file per registered Psyche v1 schema kind: the seventeen durable record
+One file per registered Psyche v1 schema kind: the nineteen durable record
 kinds and the unstored error envelope. `psyche.<kind>.v1.json` holds exactly
 the canonical bytes of one valid, synthetic document of that kind, with no
 trailing newline.
@@ -23,10 +23,11 @@ store-acceptable records and not a consistent data set.
   real content: it is the SHA-256 of that vector's canonical `effect`, and
   the decoder re-checks it.
 - IDs do not resolve across vectors. For example, the intent vector's
-  `surface_event_id` is not the surface event vector's ID. The one
-  exception is row 7: the approval response and consumption vectors
+  `surface_event_id` is not the surface event vector's ID. There are two
+  exceptions. In row 7 the approval response and consumption vectors
   answer and consume the approval vector, so the three together pass
-  `verify_approval_consumption`.
+  `verify_approval_consumption`. In row 6 the lease revocation vector
+  revokes the lease vector at its epoch.
 
 ## What produced them
 
@@ -46,13 +47,13 @@ entry, including a directory or link with either name, fails it.
 
 ## Verify an offline copy
 
-Copy this directory from an independently pinned revision. Its `SHA256SUMS` file lists the eighteen experimental vector files in filename order and pins SHA-256 over their exact bytes. From the copied directory, run:
+Copy this directory from an independently pinned revision. Its `SHA256SUMS` file lists the twenty experimental vector files in filename order and pins SHA-256 over their exact bytes. From the copied directory, run:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ```
 
-GNU systems can also use `sha256sum -c SHA256SUMS`. A complete copy reports eighteen successful checks and exits zero. A missing or modified listed vector makes the command fail. The Rust suite additionally rejects unexpected directory entries. These byte checks rely on the consumer obtaining the index from the trusted pin.
+GNU systems can also use `sha256sum -c SHA256SUMS`. A complete copy reports twenty successful checks and exits zero. A missing or modified listed vector makes the command fail. The Rust suite additionally rejects unexpected directory entries. These byte checks rely on the consumer obtaining the index from the trusted pin.
 
 ## Regenerating
 
@@ -64,7 +65,7 @@ PSYCHE_REGENERATE_VECTORS=1 cargo test --locked -p psyche-core --test canonical_
 
 The generator exports `SHA256SUMS` from the reviewed digest literals.
 
-The run encodes all eighteen typed constructions, compares each with the file
+The run encodes all twenty typed constructions, compares each with the file
 on disk, and writes only the files that are missing or differ. It prints each
 file's size, digest and action (`unchanged`, `changed` or `created`) and the
 `pinned_digest` arms for the current constructions.

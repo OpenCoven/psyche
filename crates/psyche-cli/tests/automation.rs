@@ -1,0 +1,688 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "fixture construction and child-process assertions in this integration test"
+)]
+//! The opt-in profile must refuse operator traffic before creating local state.
+use std::fs;
+
+#[test]
+fn unprovisioned_bridge_refuses_before_creating_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("psyche.toml");
+    let data = temp.path().join("data");
+    fs::write(&config, format!("schema_version = 'psyche.config.v1'\ndata_dir = '{}'\n[coven]\nsocket = 'local.sock'\nrequired_api_version = 'coven.daemon.v1'\n",data.display())).unwrap();
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("psyche"))
+        .arg("--config")
+        .arg(config)
+        .args(["automation", "host-count"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "trust_unavailable");
+    assert!(!data.exists());
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::fs;
+    use psyche_core::digest::canonical_bytes;
+    use ring::signature::Ed25519KeyPair;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        path::{Path, PathBuf},
+        process::{Child, Command, Output, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    const BINDING: &str = "opencoven:coven-automations-authority-binding:v1";
+    const INVOCATION: &str = "opencoven:coven-psyche-invocation:v1";
+    const TERMINAL: &str = "opencoven:coven-automations-authority-receipt-evidence:v1";
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    fn digest_of(v: &Value) -> String {
+        digest(&canonical_bytes(v).unwrap())
+    }
+    fn seal(v: &mut Value, domain: &str) {
+        // The fixture seed is intentionally public. No production key material enters tests.
+        let key = Ed25519KeyPair::from_seed_unchecked(&Sha256::digest(
+            b"public synthetic OpenCoven paired automation v1 fixture",
+        ))
+        .unwrap();
+        let obj = v.as_object_mut().unwrap();
+        let mut integrity = obj.remove("integrity").unwrap();
+        let mut auth = obj.remove("authentication").unwrap();
+        let digest = Sha256::new()
+            .chain_update(domain)
+            .chain_update([0])
+            .chain_update(canonical_bytes(v).unwrap())
+            .finalize();
+        let hex = format!("{digest:x}");
+        integrity["value"] = json!(hex);
+        auth["signedDigest"] = json!(hex);
+        auth["signature"] = json!(
+            key.sign(&digest)
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        v["integrity"] = integrity;
+        v["authentication"] = auth;
+    }
+    fn packet_sign(packet: &mut Value) {
+        seal(&mut packet["executionBinding"], BINDING);
+        let b = &packet["executionBinding"];
+        let mut i = packet["invocation"].clone();
+        for k in [
+            "automationId",
+            "automationRevision",
+            "definitionDigest",
+            "occurrenceId",
+            "occurrenceFenceGeneration",
+            "runId",
+            "attemptId",
+            "attemptNumber",
+        ] {
+            i[k] = b["base"][k].clone();
+        }
+        i["invocationKey"] = b["base"]["adoptionKey"].clone();
+        i["bindingDigest"] = json!(format!(
+            "sha256:{}",
+            b["integrity"]["value"].as_str().unwrap()
+        ));
+        i["requestDigest"] = json!(format!("sha256:{}", digest_of(&packet["request"])));
+        seal(&mut i, INVOCATION);
+        packet["invocation"] = i;
+    }
+    fn timestamp(at: OffsetDateTime) -> String {
+        let seconds = at.replace_nanosecond(0).unwrap().format(&Rfc3339).unwrap();
+        format!("{}.{:03}Z", seconds.trim_end_matches('Z'), at.millisecond())
+    }
+    enum Reply {
+        Live,
+        Expired,
+        WrongNonce,
+        OtherRequest,
+        WithholdAndRecord(PathBuf),
+        Replay(Value),
+    }
+    fn authorize(i: &Value, nonce: &Value, reply: Reply) -> Option<Value> {
+        if let Reply::Replay(v) = reply {
+            return Some(v);
+        }
+        let mut permit = json!({"profile":"coven.psyche.host-admission.v1","audience":"psyche.automation.v1","producerInstance":i["producerInstance"],"invocationKey":i["invocationKey"],"attemptId":i["attemptId"],"requestDigest":i["requestDigest"],"bindingDigest":i["bindingDigest"],"invocationDigest":format!("sha256:{}",i["integrity"]["value"].as_str().unwrap()),"nonce":nonce,"issuedAt":timestamp(OffsetDateTime::now_utc()),"integrity":i["integrity"],"authentication":i["authentication"]});
+        match reply {
+            Reply::Expired => {
+                permit["issuedAt"] = json!(timestamp(
+                    OffsetDateTime::now_utc() - time::Duration::seconds(11)
+                ))
+            }
+            Reply::WrongNonce => permit["nonce"] = json!("00".repeat(32)),
+            Reply::OtherRequest => {
+                permit["requestDigest"] = json!(format!("sha256:{}", "11".repeat(32)))
+            }
+            _ => {}
+        }
+        seal(&mut permit, "opencoven:coven-psyche-host-admission:v1");
+        if let Reply::WithholdAndRecord(path) = reply {
+            fs::write(path, canonical_bytes(&permit).unwrap()).unwrap();
+            None
+        } else {
+            Some(permit)
+        }
+    }
+    struct ExchangeChild {
+        child: Child,
+        stdout: thread::JoinHandle<Vec<u8>>,
+    }
+    impl ExchangeChild {
+        fn wait_with_output(self) -> std::io::Result<Output> {
+            let mut out = self.child.wait_with_output()?;
+            out.stdout = self.stdout.join().unwrap();
+            Ok(out)
+        }
+    }
+    struct Case {
+        dir: tempfile::TempDir,
+        config: PathBuf,
+        pin: Value,
+        receipt: Value,
+    }
+    impl Case {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("psyche.toml");
+            let f: Value = serde_json::from_slice(include_bytes!(
+                "../../psyche-coven/tests/fixtures/automation/paired.json"
+            ))
+            .unwrap();
+            let mut receipt = f["receipt"].clone();
+            let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+            let at = |n: i64| json!((now + time::Duration::seconds(n)).format(&Rfc3339).unwrap());
+            let b = &mut receipt["packet"]["executionBinding"];
+            b["decisionTimestamp"] = at(-1);
+            for k in ["verifiedAt", "revocation", "retirement"] {
+                if k == "verifiedAt" {
+                    b["familiar"][k] = at(-1)
+                } else {
+                    b["familiar"][k]["checkedAt"] = at(-1)
+                }
+            }
+            b["familiar"]["validTime"] = json!({"notBefore":at(-60),"notAfter":at(300)});
+            b["authorization"]["issuedAt"] = at(-60);
+            b["authorization"]["validFrom"] = at(-60);
+            b["authorization"]["validUntil"] = at(300);
+            receipt["baseReceipt"]["producedAt"] = at(0);
+            packet_sign(&mut receipt["packet"]);
+            let mut pin = f["pin"].clone();
+            pin["validFrom"] = at(-600);
+            let case = Self {
+                dir,
+                config,
+                pin,
+                receipt,
+            };
+            case.write_config(&case.pin);
+            case
+        }
+        fn write_config(&self, pin: &Value) {
+            let mut public = pin.clone();
+            public.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            let config = json!({"schema_version":"psyche.config.v1","data_dir":self.dir.path().join("data"),"coven":{"socket":"local.sock","required_api_version":"coven.daemon.v1"},"extensions":{"psyche.automation.v1":{"pins":[public]}}});
+            fs::write(&self.config, toml::to_string(&config).unwrap()).unwrap();
+        }
+        fn file(&self, name: &str, v: &Value) -> PathBuf {
+            let p = self.dir.path().join(name);
+            fs::write(&p, canonical_bytes(v).unwrap()).unwrap();
+            p
+        }
+        fn spawn(&self, cmd: &str, file: Option<&Path>) -> ExchangeChild {
+            self.spawn_with(cmd, file, (cmd == "adopt").then_some(Reply::Live))
+        }
+        fn spawn_with(
+            &self,
+            cmd: &str,
+            file: Option<&Path>,
+            reply: Option<Reply>,
+        ) -> ExchangeChild {
+            let mut c = Command::new(assert_cmd::cargo::cargo_bin!("psyche"));
+            c.env("TOKIO_WORKER_THREADS", "1")
+                .arg("--config")
+                .arg(&self.config)
+                .args(["automation", cmd]);
+            if let Some(p) = file {
+                c.arg(if cmd == "verify" {
+                    "--receipt"
+                } else {
+                    "--packet"
+                })
+                .arg(p);
+            }
+            if reply.is_some() {
+                c.arg("--live");
+            }
+            let mut child = c
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stream = child.stdout.take().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let file = file.map(Path::to_owned);
+            let stdout = thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut frame = Vec::new();
+                reader.read_until(b'\n', &mut frame).unwrap();
+                if let Ok(v) = serde_json::from_slice::<Value>(&frame)
+                    && v["status"] == "admission_challenge"
+                {
+                    let packet: Value =
+                        serde_json::from_slice(&fs::read(file.unwrap()).unwrap()).unwrap();
+                    if let Some(permit) =
+                        authorize(&packet["invocation"], &v["nonce"], reply.unwrap())
+                    {
+                        writeln!(input, "{permit}").unwrap();
+                        input.flush().unwrap();
+                    }
+                    frame.clear();
+                }
+                drop(input);
+                reader.read_to_end(&mut frame).unwrap();
+                frame
+            });
+            ExchangeChild { child, stdout }
+        }
+        fn call(&self, cmd: &str, file: Option<&Path>) -> Value {
+            report(self.spawn(cmd, file).wait_with_output().unwrap())
+        }
+        fn count(&self) -> u64 {
+            self.call("host-count", None)["count"].as_u64().unwrap()
+        }
+        fn settle(&self, result: &Value) -> Value {
+            let mut receipt = self.receipt.clone();
+            receipt["result"] = result.clone();
+            let r = &mut receipt["baseReceipt"];
+            r["producedAt"] = json!(timestamp(OffsetDateTime::now_utc()));
+            let mut integrity = r.as_object_mut().unwrap().remove("integrity").unwrap();
+            r["resultDigest"]["value"] = json!(digest_of(result));
+            integrity["value"] = json!(digest_of(r));
+            r["integrity"] = integrity;
+            let b = receipt["packet"]["executionBinding"].clone();
+            let base_hash = receipt["baseReceipt"]["integrity"]["value"].clone();
+            let e = &mut receipt["receiptEvidence"];
+            e["baseReceiptDigest"]["value"] = base_hash;
+            e["bindingDigest"] = b["integrity"].clone();
+            e["decisionTimestamp"] = b["decisionTimestamp"].clone();
+            for k in ["validTime", "verifiedAt", "revocation", "retirement"] {
+                e["familiar"][k] = b["familiar"][k].clone();
+            }
+            seal(e, TERMINAL);
+            receipt
+        }
+    }
+    fn report(out: Output) -> Value {
+        let v: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("no JSON report: {}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(
+            out.status.success(),
+            matches!(
+                v["status"].as_str(),
+                Some("verified" | "result_available" | "observed")
+            ),
+            "{v}"
+        );
+        v
+    }
+    #[test]
+    fn restarted_processes_replay_one_host_entry_and_authenticate_retained_result() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        assert_eq!(c.count(), 0);
+        assert_eq!(c.call("lookup", Some(&p))["status"], "not_found");
+        let children: Vec<_> = (0..4).map(|_| c.spawn("adopt", Some(&p))).collect();
+        let results: Vec<_> = children
+            .into_iter()
+            .map(|ch| report(ch.wait_with_output().unwrap()))
+            .collect();
+        let first = c.call("lookup", Some(&p));
+        assert_eq!(first["status"], "result_available", "{results:?} {first}");
+        assert!(
+            results
+                .iter()
+                .all(|r| r["executionId"] == first["executionId"]),
+            "{results:?}, reopened {first}"
+        );
+        assert_eq!(c.count(), 1);
+        let receipt = c.settle(&first["result"]);
+        let r = c.file("receipt.json", &receipt);
+        assert_eq!(c.call("verify", Some(&r))["status"], "verified");
+        assert_eq!(c.call("adopt", Some(&p))["status"], "verified");
+        assert_eq!(
+            c.call("lookup", Some(&p))["receiptId"],
+            receipt["baseReceipt"]["receiptId"]
+        );
+        let mut other = first["result"].clone();
+        other["executionId"] = json!("psyche-execution:01K4X7VWMG0000000000000001");
+        let r = c.file("other.json", &c.settle(&other));
+        assert_eq!(c.call("verify", Some(&r))["status"], "correlation_conflict");
+        let mut revoked = c.pin.clone();
+        revoked["revokedAt"] = json!("2026-09-03T12:00:00Z");
+        c.write_config(&revoked);
+        assert_eq!(c.call("lookup", Some(&p))["status"], "untrusted_producer");
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn signed_divergent_races_preserve_one_request_and_refuse_a_second_key_for_one_attempt() {
+        let c = Case::new();
+        let original = &c.receipt["packet"];
+        let a = c.file("a.json", original);
+        let mut other = original.clone();
+        other["request"]["text"] = json!("other");
+        packet_sign(&mut other);
+        let b = c.file("b.json", &other);
+        let children = [c.spawn("adopt", Some(&a)), c.spawn("adopt", Some(&b))];
+        let results: Vec<_> = children
+            .into_iter()
+            .map(|ch| report(ch.wait_with_output().unwrap()))
+            .collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| r["status"] == "correlation_conflict")
+                .count(),
+            1,
+            "{results:?}"
+        );
+        let winner = if results[0]["status"] == "correlation_conflict" {
+            &b
+        } else {
+            &a
+        };
+        assert_eq!(c.call("lookup", Some(winner))["status"], "result_available");
+        other["executionBinding"]["base"]["adoptionKey"] = json!("adopt:other");
+        packet_sign(&mut other);
+        assert_eq!(
+            c.call("adopt", Some(&c.file("second-key.json", &other)))["status"],
+            "correlation_conflict"
+        );
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn process_killed_after_reservation_before_host_entry_remains_indeterminate() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let data = c.dir.path().join("data");
+        psyche_store::prepare_data_dir(&data).unwrap();
+        let hold = rusqlite::Connection::open(data.join("automation-host.sqlite3")).unwrap();
+        hold.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let mut child = c.spawn("adopt", Some(&p));
+        let start = Instant::now();
+        loop {
+            let n = rusqlite::Connection::open_with_flags(
+                data.join("automation.sqlite3"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .and_then(|conn| {
+                conn.query_row("SELECT count(*) FROM reservations", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            });
+            if n == Ok(1) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "reservation missing"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        child.child.kill().unwrap();
+        child.wait_with_output().unwrap();
+        hold.execute_batch("ROLLBACK").unwrap();
+        drop(hold);
+        // The locked, empty sqlite file represents the unavailable host. Restoring the absent host permits a real independent count.
+        fs::remove_file(data.join("automation-host.sqlite3")).unwrap();
+        let replay = c.call("adopt", Some(&p));
+        assert_eq!(replay["status"], "indeterminate");
+        assert_eq!(c.call("lookup", Some(&p)), replay);
+        assert_eq!(c.count(), 0);
+    }
+
+    #[test]
+    fn fresh_execution_requires_current_producer_response_to_unique_challenge() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let attempt = |reply| {
+            report(
+                c.spawn_with("adopt", Some(&p), reply)
+                    .wait_with_output()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(attempt(None)["status"], "live_authorization_required");
+        for (reply, expected) in [
+            (Reply::WrongNonce, "correlation_conflict"),
+            (Reply::OtherRequest, "correlation_conflict"),
+            (Reply::Expired, "grant_expired"),
+        ] {
+            assert_eq!(attempt(Some(reply))["status"], expected);
+        }
+        let saved = c.dir.path().join("old-permit.json");
+        assert_eq!(
+            attempt(Some(Reply::WithholdAndRecord(saved.clone())))["status"],
+            "live_authorization_unavailable"
+        );
+        let reused = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+        assert_eq!(
+            attempt(Some(Reply::Replay(reused)))["status"],
+            "correlation_conflict"
+        );
+        assert!(!c.dir.path().join("data").exists());
+        assert_eq!(attempt(Some(Reply::Live))["status"], "result_available");
+        assert_eq!(attempt(None)["status"], "result_available");
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn rotation_preserves_verification_only_with_same_original_key_and_covering_window() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let result = c.call("adopt", Some(&p));
+        let receipt = c.settle(&result["result"]);
+        let r = c.file("receipt.json", &receipt);
+        assert_eq!(c.call("verify", Some(&r))["status"], "verified");
+        let mut old = c.pin.clone();
+        old["validUntil"] = json!(timestamp(
+            OffsetDateTime::now_utc() + time::Duration::milliseconds(1)
+        ));
+        c.write_config(&old);
+        let mut config: toml::Value =
+            toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        let pins = config["extensions"]["psyche.automation.v1"]["pins"]
+            .as_array_mut()
+            .unwrap();
+        let mut new = pins[0].clone();
+        new["keyId"] = toml::Value::String("key:rotation".into());
+        new["proofRef"] = toml::Value::String("proof:rotation".into());
+        new["publicKeyDerHex"] =
+            toml::Value::String(format!("302a300506032b6570032100{}", "22".repeat(32)));
+        pins.push(new);
+        fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+        old["validUntil"] = receipt["baseReceipt"]["producedAt"].clone();
+        c.write_config(&old);
+        assert_eq!(c.call("lookup", Some(&p))["status"], "untrusted_producer");
+        assert_eq!(c.count(), 1);
+    }
+    #[test]
+    fn changed_host_indexes_cannot_reopen_or_verify_the_original_receipt() {
+        let c = Case::new();
+        let packet = &c.receipt["packet"];
+        let p = c.file("packet.json", packet);
+        let first = c.call("adopt", Some(&p));
+        let receipt = c.settle(&first["result"]);
+        let r = c.file("receipt.json", &receipt);
+        assert_eq!(c.call("verify", Some(&r))["status"], "verified");
+        let data = c.dir.path().join("data/automation-host.sqlite3");
+        for (column, field) in [
+            ("producer", "producerInstance"),
+            ("invocation", "invocationKey"),
+            ("attempt", "attemptId"),
+        ] {
+            let db = rusqlite::Connection::open(&data).unwrap();
+            let sql = format!("UPDATE entries SET {column}=? WHERE execution=?");
+            let id = first["executionId"].as_str().unwrap();
+            assert_eq!(db.execute(&sql, ["test:changed", id]).unwrap(), 1);
+            drop(db);
+            for (cmd, file) in [("lookup", &p), ("adopt", &p), ("verify", &r)] {
+                assert_eq!(
+                    c.call(cmd, Some(file))["status"],
+                    "correlation_conflict",
+                    "{column} {cmd}"
+                );
+            }
+            assert_eq!(c.count(), 1);
+            let db = rusqlite::Connection::open(&data).unwrap();
+            let changed: String = db
+                .query_row(
+                    &format!("SELECT {column} FROM entries WHERE execution=?"),
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(changed, "test:changed");
+            assert_eq!(
+                db.execute(&sql, [packet["invocation"][field].as_str().unwrap(), id])
+                    .unwrap(),
+                1
+            );
+            drop(db);
+            assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+        }
+        assert_eq!(c.count(), 1);
+    }
+    #[test]
+    fn packet_paths_and_nonprivate_stores_refuse_before_reservation() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let link = c.dir.path().join("link");
+        symlink(&p, &link).unwrap();
+        let fifo = c.dir.path().join("fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for path in [&link, &fifo, c.dir.path()] {
+            assert_eq!(c.call("adopt", Some(path))["status"], "packet_unavailable");
+        }
+        let data = c.dir.path().join("data");
+        assert!(!data.exists());
+        fs::create_dir(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(c.call("adopt", Some(&p))["status"], "storage_unavailable");
+        assert_eq!(fs::read_dir(data).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn valid_signatures_cannot_promote_another_grant_scope_or_audience() {
+        let c = Case::new();
+        for (path, value) in [
+            (
+                "/executionBinding/authorization/outcome",
+                json!("requires_approval"),
+            ),
+            (
+                "/executionBinding/runtime/descriptorVersion",
+                json!("other"),
+            ),
+            (
+                "/executionBinding/familiar/statusAtDecision",
+                json!("revoked"),
+            ),
+            (
+                "/executionBinding/capabilities/granted",
+                json!(["analysis.read", "artifact.write"]),
+            ),
+            (
+                "/executionBinding/threads/decisionId",
+                json!("decision:other"),
+            ),
+            ("/invocation/audience", json!("elsewhere")),
+        ] {
+            let mut packet = c.receipt["packet"].clone();
+            *packet.pointer_mut(path).unwrap() = value;
+            packet_sign(&mut packet);
+            let report = c.call("adopt", Some(&c.file("scope.json", &packet)));
+            assert!(
+                matches!(
+                    report["status"].as_str(),
+                    Some("grant_denied" | "correlation_conflict" | "invalid_packet")
+                ),
+                "{path}: {report}"
+            );
+        }
+        assert!(!c.dir.path().join("data").exists());
+    }
+
+    #[test]
+    fn suspended_admissions_reopen_only_existing_results() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let first = c.call("adopt", Some(&p));
+        assert_eq!(first["status"], "result_available");
+        let mut config: toml::Value =
+            toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        config["extensions"]["psyche.automation.v1"]
+            .as_table_mut()
+            .unwrap()
+            .insert("allowFresh".to_owned(), toml::Value::Boolean(false));
+        fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(c.call("adopt", Some(&p)), first);
+        let mut other = c.receipt["packet"].clone();
+        other["executionBinding"]["base"]["attemptId"] = json!("attempt.new");
+        other["executionBinding"]["base"]["adoptionKey"] = json!("adopt:new");
+        packet_sign(&mut other);
+        assert_eq!(
+            c.call("adopt", Some(&c.file("new.json", &other)))["status"],
+            "admissions_disabled"
+        );
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn interrupted_result_lookup_preserves_one_observation_and_verifies_after_restore() {
+        let c = Case::new();
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let first = c.call("adopt", Some(&p));
+        assert_eq!(first["status"], "result_available");
+        let path = c.dir.path().join("data/automation-host.sqlite3");
+        let host = rusqlite::Connection::open(path).unwrap();
+        host.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE")
+            .unwrap();
+        let interrupted = c.call("lookup", Some(&p));
+        assert_eq!(interrupted["status"], "indeterminate");
+        assert_eq!(interrupted["executionId"], first["executionId"]);
+        host.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(c.call("adopt", Some(&p)), first);
+        assert_eq!(c.count(), 1);
+        let r = c.file("receipt.json", &c.settle(&first["result"]));
+        assert_eq!(c.call("verify", Some(&r))["status"], "verified");
+    }
+    #[test]
+    fn future_adjunct_and_partial_schema_refuse_without_replacing_data() {
+        for sql in [
+            "PRAGMA user_version=2",
+            "CREATE TABLE interrupted(kept TEXT)",
+        ] {
+            let c = Case::new();
+            let data = c.dir.path().join("data");
+            psyche_store::prepare_data_dir(&data).unwrap();
+            let path = data.join("automation.sqlite3");
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(sql).unwrap();
+            drop(db);
+            let before = fs::read(&path).unwrap();
+            let p = c.file("packet.json", &c.receipt["packet"]);
+            assert_eq!(c.call("adopt", Some(&p))["status"], "storage_unavailable");
+            assert_eq!(fs::read(path).unwrap(), before);
+            assert!(!data.join("automation-host.sqlite3").exists());
+        }
+    }
+}
+#[cfg(not(unix))]
+#[test]
+fn packet_transport_explicitly_refuses_unsupported_platform() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("psyche.toml");
+    let mut pin = serde_json::from_slice::<serde_json::Value>(include_bytes!(
+        "../../psyche-coven/tests/fixtures/automation/paired.json"
+    ))
+    .unwrap()["pin"]
+        .clone();
+    pin.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    fs::write(&config,toml::to_string(&serde_json::json!({"schema_version":"psyche.config.v1","data_dir":root.path().join("data"),"coven":{"socket":"local","required_api_version":"coven.daemon.v1"},"extensions":{"psyche.automation.v1":{"pins":[pin]}}})).unwrap()).unwrap();
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("psyche"))
+        .arg("--config")
+        .arg(config)
+        .args(["automation", "lookup", "--packet", "device"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["status"],
+        "unsupported_platform"
+    );
+}

@@ -26,6 +26,7 @@ use psyche_core::contracts::foundation::{
 use psyche_core::contracts::graph::{Graph, GraphNode, GraphState, NodeState};
 use psyche_core::contracts::identity::{IdentityProvenance, IdentitySnapshot};
 use psyche_core::contracts::intent::Intent;
+use psyche_core::contracts::lease::{Lease, LeaseRevocation, LeaseRevocationReason};
 use psyche_core::contracts::surface::{
     Delivery, DeliveryDecisionState, DeliveryRelationship, DeliveryState, DeliverySurfaceDecision,
     DeliveryTopic, SurfaceEffect, SurfaceEvent,
@@ -87,6 +88,8 @@ registered_schema_kinds!(
     Delivery,
     ApprovalResponse,
     ApprovalConsumption,
+    Lease,
+    LeaseRevocation,
     Error,
 );
 
@@ -144,6 +147,12 @@ fn pinned_digest(kind: SchemaKind) -> &'static str {
         SchemaKind::ApprovalConsumption => {
             "sha256:50bf6ff11718787cb829d183563c17e8df9a12d78ed71be59c6e519d199a3df6"
         }
+        SchemaKind::Lease => {
+            "sha256:308a9822779bb5aee6dd6bc56c34ec2895f54281d4ee0e209168c35560219535"
+        }
+        SchemaKind::LeaseRevocation => {
+            "sha256:4986a10365e3a1a212f67561a54de4ed36070ace8e38587911583bf16f58665a"
+        }
         SchemaKind::Error => {
             "sha256:9b33c0f2d972ce9496ff2c4d02938712572ac68b87eb2a54c6d375b5a3035f97"
         }
@@ -188,6 +197,14 @@ fn single_byte_mutation(kind: SchemaKind) -> (&'static str, &'static str) {
         SchemaKind::ApprovalConsumption => (
             r#""consumed_at":"2026-08-01T00:20:00Z""#,
             r#""consumed_at":"2026-08-01T00:21:00Z""#,
+        ),
+        SchemaKind::Lease => (
+            r#""policy_revision":"policy-synthetic-1""#,
+            r#""policy_revision":"policy-synthetic-2""#,
+        ),
+        SchemaKind::LeaseRevocation => (
+            r#""revoked_by_principal_id":"principal:synthetic-3""#,
+            r#""revoked_by_principal_id":"principal:synthetic-4""#,
         ),
         SchemaKind::Error => (
             r#""correlation_id":"corr-synthetic-1""#,
@@ -548,6 +565,31 @@ fn construct(kind: SchemaKind) -> CanonicalDocument {
                 consumed_at: timestamp("2026-08-01T00:20:00Z"),
             })
         }
+        // A renewal (epoch 2, naming its epoch 1 predecessor) and the
+        // revocation of that renewal at its epoch.
+        SchemaKind::Lease => CanonicalDocument::Lease(Lease {
+            schema_version,
+            lease_id: record_id(RecordKind::Lease, 2),
+            predecessor_lease_id: Some(record_id(RecordKind::Lease, 1)),
+            holder_principal_id: "principal:synthetic-1".into(),
+            node_id: record_id(RecordKind::GraphNode, 2),
+            policy_revision: "policy-synthetic-1".into(),
+            epoch: 2,
+            capability: "workspace_write".into(),
+            scope_digest: hex_digest('7'),
+            issued_at: timestamp("2026-07-31T12:00:00Z"),
+            expires_at: timestamp("2026-08-01T12:00:00Z"),
+        }),
+        SchemaKind::LeaseRevocation => CanonicalDocument::LeaseRevocation(LeaseRevocation {
+            schema_version,
+            lease_revocation_id: record_id(RecordKind::LeaseRevocation, 1),
+            lease_id: record_id(RecordKind::Lease, 2),
+            node_id: record_id(RecordKind::GraphNode, 2),
+            epoch: 2,
+            reason: LeaseRevocationReason::AuthorityRevoked,
+            revoked_by_principal_id: "principal:synthetic-3".into(),
+            revoked_at: timestamp("2026-08-01T00:10:00Z"),
+        }),
         SchemaKind::ExecutionBinding => {
             // The shape of `valid_binding(AcknowledgedTerminated)` in
             // `contracts.rs`, at a second revision with every optional field
@@ -938,7 +980,7 @@ fn vector_directory_holds_exactly_one_file_per_registered_kind() {
     }
     let distinct: BTreeSet<String> = SCHEMA_KINDS.iter().map(|k| vector_file_name(*k)).collect();
     assert_eq!(distinct.len(), SCHEMA_KINDS.len(), "duplicate kind");
-    assert_eq!(SCHEMA_KINDS.len(), 18);
+    assert_eq!(SCHEMA_KINDS.len(), 20);
 
     // Every durable record kind is claimed by exactly one vector, and the
     // error envelope is the only kind without one.
