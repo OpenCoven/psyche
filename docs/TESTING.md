@@ -137,3 +137,14 @@ These cover the #11 owner decision of 30 November 2026. None of them is a G2 mat
 - Lease admission (#87): `cargo test --locked -p psyche-store --test lease_admission`.
   - Positive: a renewal chain is admitted, presented and survives restart and prune. A revoked lease frees its node.
   - Negative: the generic paths refuse both kinds. Each of the following is refused with its own code: an epoch conflict, a skipped epoch, a grant while a lease is live, a renewal of a superseded lease, a wider or late renewal, a missing predecessor, a stale, wider or expired presentation, a revocation that does not match its lease, and a second revocation. Of two concurrent grants for one node, exactly one is admitted. The audit reports forked epochs and inconsistent revocations in insertion order.
+
+## Owner-local authenticated event replay
+
+Run the following from the Psyche repository root. The CLI tests start fresh processes against private test homes, perform live admission with the paired test issuer, verify the independent host result and receipt and then exercise event pagination, bad correlation, revocation, expiry, explicit reset and read-only rollback behavior. The schema test checks the installed golden and rejects changed event fields. The query unit test exercises strict JSON wire types.
+
+```sh
+cargo test --locked -p psyche-cli --test automation -p psyche-coven --test automation
+cargo test --locked -p psyche-runtime event_queries_require_closed
+```
+
+For an installed pair, run `python3 -IB profiles/authenticated-automation/qualify_installed.py --coven "$COVEN_BIN" --psyche "$PSYCHE_BIN" --evidence-dir "$NEW_PROOF_DIR"` with a new evidence directory. This exercises the original digest protocol and preserves closed-store backups, the signed receipt and the independent public pin. For event qualification, use the public receipt’s packet and execution ID, verify the host’s advertised `eventProfile`, and invoke the documented events command with a null cursor and a limit of one. Reopen a new process with each returned cursor, repeat a page, verify all three kind/sequence pairs, and explicitly reset after crossing an epoch. Compare the original lookup, verified receipt and host count before and after. The scenario matrix records the installed subscriber and older-reader checks. [Wire fields and operator command](../profiles/authenticated-automation/README.md#read-the-authenticated-event-stream) · [Scenario evidence](../conformance/automation-adoption/SCENARIOS.md#owner-local-event-replay-evidence)
