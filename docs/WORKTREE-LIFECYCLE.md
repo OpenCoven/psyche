@@ -2,6 +2,14 @@
 
 Psyche follows Coven’s bounded allocation and owner-released retirement model. The budgets are 12 linked worktrees, 32 local topic branches, 48 origin topic branches, and zero tracking refs in unconfigured namespaces. The worktree budget includes detached, locked and missing registrations. Branch budgets exclude `main` and the symbolic `origin/HEAD`. Configured non-origin remotes have their own namespaces.
 
+## Ownership and handoff
+
+Each active lane has one accountable owner and one owning issue. The owner records the branch, exact tip, PR and dependency links, next verification step, and any evidence that lives outside Git. Keep local paths and recovery manifests in the private handoff. Use the owning issue for a sanitized record that another maintainer can check.
+
+The current owner may release the lane at an exact SHA or transfer it to a named successor who accepts the handoff. If the owner cannot be reached, the repository maintainer must resolve ownership from the recorded claim and dependencies before authorizing any cleanup. Silence, age, and a squash merge alone leave the lane retained. An ownership transfer identifies the exact tips and checkout, the status of outstanding edits and processes, the evidence location, and the next action. Retirement also requires explicit authorization to remove the specified refs or checkout.
+
+When multiple lanes contain related work, check each exact tip against delivered main, active PR heads and bases, and dependent consumers. Use patch comparison to locate duplicates and preserve differences until their owner explains them. An exact merged PR and its integration commit establish squash delivery. Keep one canonical lane for each intended change and link superseded records to the evidence that replaced them.
+
 ## Start, allocate and publish
 
 1. Run `python3 -IB scripts/task-worktree.py inventory` at session start and after delivery. Add `--live` for current origin heads and paginated GitHub PR evidence. Add `--json` to retain a snapshot with exact refs and registered paths. The live inventory and retirement need GitHub CLI access to the repository. The strict live capacity check uses Git’s live origin head listing.

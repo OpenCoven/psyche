@@ -100,6 +100,7 @@ jobs:
         shell: bash
         run: |
           bundle="$RUNNER_TEMP/native-bundle"
+          python -B current/scripts/npm_package_rollback_test.py
           python current/scripts/qualify-npm-set.py assemble --current current --previous previous --source "$CURRENT" --inputs "$RUNNER_TEMP/inputs" --out "$bundle"
           python current/scripts/qualify-npm-set.py install --set "$bundle/previous" --source "$PREVIOUS" --work "$RUNNER_TEMP/old"
           python current/scripts/qualify-npm-set.py install --set "$bundle/current" --source "$CURRENT" --work "$RUNNER_TEMP/new"
@@ -134,7 +135,7 @@ jobs:
           TARGET: ${{ matrix.platform }}
         shell: bash
         run: |
-          python "$RUNNER_TEMP/bundle/qualify-npm-set.py" replay --source "$CURRENT" --platform "$TARGET" --bundle "$RUNNER_TEMP/bundle" --work "$RUNNER_TEMP/replay"
+          python "$RUNNER_TEMP/bundle/qualify-npm-set.py" replay --require-migration --source "$CURRENT" --platform "$TARGET" --bundle "$RUNNER_TEMP/bundle" --work "$RUNNER_TEMP/replay"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-consumer-${{ matrix.platform }}

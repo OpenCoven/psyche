@@ -28,13 +28,19 @@ fn fresh_store_applies_v1_once_and_reopens() {
 
     assert_eq!(user_version(&path), CURRENT_DATABASE_VERSION);
     assert_eq!(foundation_tables(&path), FOUNDATION_TABLES);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
     assert_eq!(journal_mode(&path), "wal");
 
     let reopened = Store::open(&path).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(reopened);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 
     assert_private_directory(&parent);
     assert_private_file(&path);
@@ -93,7 +99,7 @@ fn version_zero_fixture_migrates_without_losing_existing_data() {
     let path = fixture_db(dir.path(), Fixture::Version0);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(store);
 
     assert_eq!(
@@ -101,7 +107,10 @@ fn version_zero_fixture_migrates_without_losing_existing_data() {
         "preserve-me"
     );
     assert_eq!(foundation_tables(&path), FOUNDATION_TABLES);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 }
 
 #[test]
@@ -110,11 +119,122 @@ fn existing_v1_fixture_opens_without_reapplying_migration() {
     let path = fixture_db(dir.path(), Fixture::Version1);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(store);
 
-    assert_eq!(schema_migrations(&path), vec![(1, "fixture-v1".to_owned())]);
+    // Migration 1 is kept as recorded; only migration 2 is applied.
+    let ledger = schema_migrations(&path);
+    assert_eq!(ledger.len(), 2);
+    assert_eq!(ledger[0], (1, "fixture-v1".to_owned()));
+    assert_eq!(ledger[1].0, 2);
     assert_eq!(foundation_tables(&path), FOUNDATION_TABLES);
+    assert!(
+        table_columns(&path, "transitions")
+            .iter()
+            .any(|column| column == "evidence_record_id")
+    );
+}
+
+/// A v1 transition row written as a v1 build writes it (no evidence column).
+fn v1_transition() -> psyche_store::Transition {
+    psyche_store::Transition::new(
+        psyche_core::contracts::SchemaKind::ExecutionBinding,
+        psyche_core::id::RecordId::parse(
+            psyche_core::contracts::RecordKind::Attempt,
+            "att_01J00000000000000000000009",
+        )
+        .unwrap(),
+        1,
+        None,
+        "admitted".to_owned(),
+        time::OffsetDateTime::parse(
+            "2026-08-05T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn v1_transitions_survive_migration_2_with_their_digests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_db(dir.path(), Fixture::Version1);
+    let transition = v1_transition();
+    execute_batch(
+        &path,
+        &format!(
+            "INSERT INTO transitions (kind, record_id, from_state, to_state, record_version,
+                transition_digest, created_at)
+             VALUES ('execution_binding', '{}', NULL, 'admitted', 1, '{}', '2026-08-05T12:00:00Z');",
+            transition.record_id.as_str(),
+            transition.transition_digest.as_str(),
+        ),
+    );
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(
+        store.transitions(&transition.record_id).unwrap(),
+        vec![transition]
+    );
+    drop(store);
+    assert_eq!(
+        scalar_text(
+            &path,
+            "SELECT coalesce(evidence_record_id, 'null') FROM transitions"
+        ),
+        "null"
+    );
+}
+
+#[test]
+fn forged_v1_with_the_evidence_column_is_refused_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_db(dir.path(), Fixture::Version1);
+    execute_batch(
+        &path,
+        "ALTER TABLE transitions ADD COLUMN evidence_record_id TEXT;",
+    );
+
+    assert_database_corruption(Store::open(&path));
+    assert_eq!(user_version(&path), 1);
+    assert_eq!(schema_migrations(&path), vec![(1, "fixture-v1".to_owned())]);
+}
+
+#[test]
+fn version_2_without_its_ledger_row_or_column_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    set_mode(dir.path(), 0o700);
+    let path = dir.path().join("psyche.sqlite3");
+    drop(Store::open(&path).unwrap());
+    execute_batch(&path, "DELETE FROM schema_migrations WHERE version = 2;");
+    assert_database_corruption(Store::open(&path));
+
+    let other = dir.path().join("other.sqlite3");
+    drop(Store::open(&other).unwrap());
+    execute_batch(
+        &other,
+        "ALTER TABLE transitions DROP COLUMN evidence_record_id;",
+    );
+    assert_database_corruption(Store::open(&other));
+    assert_eq!(user_version(&other), 2);
+}
+
+#[test]
+fn read_only_handoff_queries_read_a_v1_database_without_upgrading_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_db(dir.path(), Fixture::Version1);
+    let page = psyche_store::receipt_verification::list(&path, None, 10).unwrap();
+    assert!(page.entries.is_empty());
+    assert_eq!(user_version(&path), 1);
+    assert_eq!(schema_migrations(&path), vec![(1, "fixture-v1".to_owned())]);
+    assert!(
+        !table_columns(&path, "transitions")
+            .iter()
+            .any(|column| column == "evidence_record_id")
+    );
 }
 
 #[test]
@@ -320,7 +440,7 @@ fn future_database_version_fails_before_any_migration() {
     ));
     assert_eq!(
         error.to_string(),
-        "unsupported database version 99; maximum supported version is 1"
+        "unsupported database version 99; maximum supported version is 2"
     );
 
     assert_eq!(user_version(&path), 99);
@@ -396,7 +516,7 @@ fn crash_left_wal_future_version_is_rejected_without_mutating_any_database_file(
     );
     assert_eq!(
         error.to_string(),
-        "unsupported database version 99; maximum supported version is 1"
+        "unsupported database version 99; maximum supported version is 2"
     );
     assert_snapshot_unchanged("database", &before[0], &snapshot_file(&path));
     assert_snapshot_unchanged("WAL", &before[1], &snapshot_file(wal_path));
@@ -473,16 +593,22 @@ fn partially_applied_v1_transaction_rolls_back_and_recovers() {
     assert!(!table_exists(&path, "canonical_records"));
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(store);
 
     assert_eq!(foundation_tables(&path), FOUNDATION_TABLES);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 
     let reopened = Store::open(&path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 1);
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(reopened);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 }
 
 #[test]
@@ -515,16 +641,22 @@ fn production_migration_failure_rolls_back_and_recovers() {
     execute_batch(&path, "DROP TABLE canonical_records;");
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(store);
 
     assert_eq!(foundation_tables(&path), FOUNDATION_TABLES);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 
     let reopened = Store::open(&path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 1);
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
     drop(reopened);
-    assert_eq!(schema_migrations(&path).len(), 1);
+    assert_eq!(
+        schema_migrations(&path).len(),
+        CURRENT_DATABASE_VERSION as usize
+    );
 }
 
 #[test]
@@ -573,7 +705,10 @@ fn concurrent_first_open_applies_migration_once() {
         for handle in handles {
             assert_eq!(handle.join().unwrap().unwrap(), CURRENT_DATABASE_VERSION);
         }
-        assert_eq!(schema_migrations(&path).len(), 1);
+        assert_eq!(
+            schema_migrations(&path).len(),
+            CURRENT_DATABASE_VERSION as usize
+        );
     }
 }
 

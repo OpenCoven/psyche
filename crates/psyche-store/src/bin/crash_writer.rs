@@ -4,7 +4,7 @@ use std::path::Path;
 
 use psyche_store::migration_test_support::{
     MigrationFaultPoint, StoreFaultPoint, run_admission_with_fault, run_migration_with_fault,
-    run_store_with_fault,
+    run_store_with_fault, run_transition_with_fault,
 };
 
 const EXIT_BEFORE_COMMIT: &str = "exit-before-commit";
@@ -13,6 +13,7 @@ const EXIT_AFTER_BINDING_REVISION_BEFORE_COMMIT: &str = "exit-after-binding-revi
 const EXIT_AFTER_COMMIT_BEFORE_CHECKPOINT: &str = "exit-after-commit-before-checkpoint";
 const EXIT_DURING_MIGRATION: &str = "exit-during-migration";
 const EXIT_AFTER_ADMISSION_BEFORE_COMMIT: &str = "exit-after-admission-before-commit";
+const EXIT_AFTER_TRANSITION_BEFORE_COMMIT: &str = "exit-after-transition-before-commit";
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -29,8 +30,11 @@ fn main() {
     let Some(mode) = mode.to_str() else {
         fail("unknown crash mode");
     };
-    // Only the admission mode takes a third argument: the document file.
-    if (mode == EXIT_AFTER_ADMISSION_BEFORE_COMMIT) != extra.is_some() {
+    // Only the admission and transition modes take a third argument: the
+    // document or transition file.
+    let takes_file =
+        mode == EXIT_AFTER_ADMISSION_BEFORE_COMMIT || mode == EXIT_AFTER_TRANSITION_BEFORE_COMMIT;
+    if takes_file != extra.is_some() {
         fail("expected crash mode and database path");
     }
 
@@ -58,6 +62,15 @@ fn main() {
                 fail("unreadable document file");
             };
             run_admission_with_fault(database, &bytes)
+        }
+        EXIT_AFTER_TRANSITION_BEFORE_COMMIT => {
+            let Some(transition) = extra else {
+                fail("expected a transition file");
+            };
+            let Ok(bytes) = std::fs::read(transition) else {
+                fail("unreadable transition file");
+            };
+            run_transition_with_fault(database, &bytes)
         }
         _ => fail("unknown crash mode"),
     };
