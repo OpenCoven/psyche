@@ -4,7 +4,7 @@ The approved design is the shared acceptance contract for the two branches. Deli
 
 ## Delivered baseline and remaining acceptance
 
-Use this plan as the historical implementation record. Psyche's single-worker canary landed in #94 at `92396d457d571fb64f23f4f5bb46cd8e2ef3bf98`, and the installed pair recovered the original receipt with one observed host entry. Follow the current roadmap for the event stream and its separate subscriber proof. The two-worker registration, authority narrowing, and restart observation remain in #98. Cancellation, timeout, and ambiguity acceptance remain in #99, with containment evidence owned by the worker host. [Delivered canary](https://github.com/OpenCoven/psyche/pull/94) · [Current roadmap](../../ROADMAP.md) · [Two-worker gate](https://github.com/OpenCoven/psyche/issues/98) · [Cancellation gate](https://github.com/OpenCoven/psyche/issues/99)
+Use this plan as the historical implementation record. Psyche's single-worker canary landed in #94 at `92396d457d571fb64f23f4f5bb46cd8e2ef3bf98`, and the installed pair recovered the original receipt with one observed host entry. Follow the current roadmap for the event stream and its separate subscriber proof. The signed two-worker registration candidate passed creation, readback and replay. #98 now tracks independently enrolled workers, narrowed grants and installed recovery of the aggregate. Cancellation, timeout, and ambiguity acceptance remain in #99, with containment evidence owned by the worker host. [Delivered canary](https://github.com/OpenCoven/psyche/pull/94) · [Current roadmap](../../ROADMAP.md) · [Two-worker gate](https://github.com/OpenCoven/psyche/issues/98) · [Cancellation gate](https://github.com/OpenCoven/psyche/issues/99)
 
 ## Common wire format
 
