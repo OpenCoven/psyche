@@ -1,0 +1,314 @@
+//! Installed opt-in pair with worker process evidence separate from receipt storage.
+use super::pair_worker::{self as io_wire, Entry, Input, Output, Role};
+use super::{Association, Error, Packet, Permit, canonical_bytes};
+use psyche_core::digest::digest;
+use psyche_coven::automation::{Challenge, pair::Workers};
+use psyche_store::automation::pair::{self as db, Worker};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use time::OffsetDateTime;
+
+pub(super) const CONFIG_KEY: &str = "psyche.automation.two-lane.v1";
+const SANDBOX: &str = r#"(version 1)
+(deny default)
+(import "dyld-support.sb")
+(allow syscall*)
+(allow sysctl-read)
+(allow file-map-executable (literal (param "WORKER")) (subpath "/usr/lib"))
+(deny network*)
+(deny file-write*)
+(allow process-exec (literal (param "WORKER")))
+(allow file-read* (literal (param "WORKER")))"#;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Configuration {
+    pub(super) enrollment: Workers,
+    digest_executable: PathBuf,
+    verifier_executable: PathBuf,
+}
+
+pub(super) struct Installation {
+    _snapshot: tempfile::TempDir,
+    digest: PathBuf,
+    verifier: PathBuf,
+}
+
+impl Configuration {
+    pub(super) fn prepare(&self) -> Result<Installation, Error> {
+        if !cfg!(target_os = "macos") {
+            return Err(Error::Platform);
+        }
+        self.enrollment.validate()?;
+        if !self.digest_executable.is_absolute() || !self.verifier_executable.is_absolute() {
+            return Err(Error::Trust);
+        }
+        let snapshot = tempfile::tempdir().map_err(|_| Error::Host)?;
+        let directory = snapshot.path().canonicalize().map_err(|_| Error::Host)?;
+        let digest = directory.join("digest");
+        let verifier = directory.join("verifier");
+        for (input, installed, expected) in [
+            (
+                &self.digest_executable,
+                &digest,
+                &self.enrollment.digest.executable_digest,
+            ),
+            (
+                &self.verifier_executable,
+                &verifier,
+                &self.enrollment.verifier.executable_digest,
+            ),
+        ] {
+            let bytes = crate::snapshot::read(input, 32 * 1024 * 1024).map_err(|_| Error::Trust)?;
+            if format!("sha256:{:x}", Sha256::digest(&bytes)) != *expected {
+                return Err(Error::Trust);
+            }
+            fs::write(installed, bytes).map_err(|_| Error::Host)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(installed, fs::Permissions::from_mode(0o500))
+                    .map_err(|_| Error::Host)?;
+            }
+        }
+        Ok(Installation {
+            _snapshot: snapshot,
+            digest,
+            verifier,
+        })
+    }
+}
+
+enum Frame {
+    Entry(Entry),
+    Output(Output),
+    Eof,
+}
+
+fn run_worker(
+    binary: &Path,
+    role: Role,
+    input: &Input,
+    claim: db::Claim,
+    fresh: impl FnOnce() -> bool,
+) -> Result<Value, Error> {
+    let challenge = Challenge::new()?;
+    let challenge = &challenge.nonce()[..32];
+    let mut argument = std::ffi::OsString::from("WORKER=");
+    argument.push(binary);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut child = Command::new("/usr/bin/sandbox-exec")
+        .env_clear()
+        .current_dir("/")
+        .arg("-D")
+        .arg(argument)
+        .arg("-p")
+        .arg(SANDBOX)
+        .arg(binary)
+        .arg(challenge)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| Error::Host)?;
+
+    let attempt = (|| {
+        let stdout = child.stdout.take().ok_or(Error::Host)?;
+        let stdin = child.stdin.take().ok_or(Error::Host)?;
+        let (send, receive) = mpsc::sync_channel(3);
+        thread::spawn(move || {
+            let mut stream = BufReader::new(stdout);
+            let Ok(entry) = io_wire::read_frame(&mut stream) else {
+                return;
+            };
+            if send.send(Frame::Entry(entry)).is_err() {
+                return;
+            }
+            let Ok(output) = io_wire::read_frame(&mut stream) else {
+                return;
+            };
+            if send.send(Frame::Output(output)).is_err() {
+                return;
+            }
+            if stream.fill_buf().is_ok_and(<[u8]>::is_empty) {
+                let _ = send.send(Frame::Eof);
+            }
+        });
+        let read = || {
+            receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| Error::Host)
+        };
+        let Frame::Entry(entry) = read()? else {
+            return Err(Error::Host);
+        };
+        if !entry.matches(role, challenge) {
+            return Err(Error::Host);
+        }
+        let entry_bytes = canonical_bytes(&entry).map_err(|_| Error::Host)?;
+        let entered = claim.observe_entry(&entry_bytes)?;
+        if !fresh() {
+            return Err(Error::Disabled);
+        }
+        let mut bytes = Vec::new();
+        io_wire::write_frame(&mut bytes, input).map_err(|_| Error::Host)?;
+        thread::spawn(move || {
+            use std::io::Write;
+            let _ = {
+                let mut stdin = stdin;
+                stdin.write_all(&bytes)
+            };
+        });
+        let Frame::Output(output) = read()? else {
+            return Err(Error::Host);
+        };
+        if !matches!(read()?, Frame::Eof) {
+            return Err(Error::Host);
+        }
+        loop {
+            if let Some(status) = child.try_wait().map_err(|_| Error::Host)? {
+                if !status.success() {
+                    return Err(Error::Host);
+                }
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Host);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        io_wire::validate(role, input, &output).map_err(|_| Error::Host)?;
+        let mut result = serde_json::to_value(output).map_err(|_| Error::Host)?;
+        result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
+        let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
+        entered.retain(&bytes)?;
+        Ok(result)
+    })();
+    if attempt.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    attempt
+}
+
+fn worker(role: Role, enrollment: &[u8]) -> Worker<'_> {
+    Worker {
+        role: match role {
+            Role::Digest => db::Role::Digest,
+            Role::Verifier => db::Role::Verifier,
+        },
+        enrollment,
+    }
+}
+
+fn enrollments(packet: &Packet) -> Result<[Vec<u8>; 2], Error> {
+    let descriptor = packet.workers().ok_or(Error::Trust)?.descriptor();
+    Ok([
+        canonical_bytes(&descriptor["workers"][0]).map_err(|_| Error::Host)?,
+        canonical_bytes(&descriptor["workers"][1]).map_err(|_| Error::Host)?,
+    ])
+}
+
+pub(super) fn launch(
+    dir: &Path,
+    execution: &str,
+    association: &Association<'_>,
+    packet: &Packet,
+    permit: &Permit,
+    installation: &Installation,
+) -> Result<(), Error> {
+    let [digest_worker, verifier_worker] = enrollments(packet)?;
+    let fresh = || permit.fresh(packet, OffsetDateTime::now_utc());
+    let text = std::str::from_utf8(packet.input()?).map_err(|_| Error::Host)?;
+    let digest_input = Input {
+        assignment_digest: packet.assignment_digest(execution, false, None)?,
+        text: text.to_owned(),
+        predecessor_digest: None,
+    };
+    let claim = db::reserve(
+        dir,
+        execution,
+        association,
+        worker(Role::Digest, &digest_worker),
+        None,
+        fresh,
+    )?;
+    let first = run_worker(
+        &installation.digest,
+        Role::Digest,
+        &digest_input,
+        claim,
+        fresh,
+    )?;
+    let first_bytes = canonical_bytes(&first).map_err(|_| Error::Host)?;
+    let first_digest = digest(&first).map_err(|_| Error::Host)?.to_string();
+    let verifier_input = Input {
+        assignment_digest: packet.assignment_digest(execution, true, Some(&first_digest))?,
+        text: text.to_owned(),
+        predecessor_digest: Some(
+            first["outputDigest"]
+                .as_str()
+                .ok_or(Error::Host)?
+                .to_owned(),
+        ),
+    };
+    let claim = db::reserve(
+        dir,
+        execution,
+        association,
+        worker(Role::Verifier, &verifier_worker),
+        Some(&first_bytes),
+        fresh,
+    )?;
+    run_worker(
+        &installation.verifier,
+        Role::Verifier,
+        &verifier_input,
+        claim,
+        fresh,
+    )?;
+    Ok(())
+}
+
+pub(super) fn result(
+    dir: &Path,
+    execution: &str,
+    association: &Association<'_>,
+    packet: &Packet,
+) -> Result<Option<Value>, Error> {
+    let [digest_worker, verifier_worker] = enrollments(packet)?;
+    let retained = |role, enrolled| -> Result<Option<Value>, Error> {
+        let Some(evidence) = db::lookup(dir, execution, association, worker(role, enrolled))?
+        else {
+            return Ok(None);
+        };
+        let (Some(entry), Some(result)) = (evidence.entry, evidence.result) else {
+            return Ok(None);
+        };
+        let entry = super::strict_json(&entry).map_err(|_| Error::Host)?;
+        let result = super::strict_json(&result).map_err(|_| Error::Host)?;
+        if result["entryDigest"] != json!(digest(&entry).map_err(|_| Error::Host)?) {
+            return Err(Error::Host);
+        }
+        Ok(Some(result))
+    };
+    match (
+        retained(Role::Digest, &digest_worker)?,
+        retained(Role::Verifier, &verifier_worker)?,
+    ) {
+        (Some(digest), Some(verifier)) => {
+            Ok(Some(packet.pair_result(execution, &digest, &verifier)?))
+        }
+        _ => Ok(None),
+    }
+}
