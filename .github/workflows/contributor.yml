@@ -55,6 +55,7 @@ jobs:
         run: |
           python3 scripts/check-agent-guide.py
           python3 scripts/test-agent-check.py
+          python3 -IB scripts/test-task-worktree.py
       - uses: Swatinem/rust-cache@v2
         if: steps.gate.outputs.full == 'true'
         id: cargo-cache

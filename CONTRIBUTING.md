@@ -2,6 +2,10 @@
 
 Psyche is a protocol and durable-state repository. Contributions are welcome, but compatibility and failure behavior matter as much as the happy path.
 
+## Branch and worktree lifecycle
+
+Run the [worktree inventory and capacity check](docs/WORKTREE-LIFECYCLE.md) before allocating a new lane. Use the task helper to allocate, publish and retire it. Record release and recovery evidence on the owning issue.
+
 ## Before starting
 
 1. Read `README.md`, `AGENTS.md`, and `docs/ROADMAP.md`.

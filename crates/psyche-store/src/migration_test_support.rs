@@ -116,6 +116,44 @@ pub fn run_store_with_fault(path: &Path, fault_point: StoreFaultPoint) -> Result
     }
 }
 
+/// Admits one record of an admitted kind (approval consumption, lease or
+/// lease revocation) through the production admission primitive inside an
+/// `IMMEDIATE` transaction, then aborts before commit.
+///
+/// The records it references must already be stored.
+pub fn run_admission_with_fault(path: &Path, document: &[u8]) -> Result<(), StoreError> {
+    let document = psyche_core::contracts::decode_document(document)?;
+    let mut store = Store::open(path)?;
+    let transaction = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::admission::admit_document_in_transaction(&transaction, &document)?;
+    let label = match document {
+        CanonicalDocument::ApprovalConsumption(_) => "consumption",
+        CanonicalDocument::Lease(_) => "lease",
+        CanonicalDocument::LeaseRevocation(_) => "lease_revocation",
+        _ => "other",
+    };
+    eprintln!("fault-ready:exit-after-admission-before-commit:{label}");
+    std::process::abort()
+}
+
+/// Opens `path`, appends the JSON transition in `transition` inside an
+/// immediate transaction with every #87 item C rule checked, reports
+/// readiness, and aborts before commit.
+pub fn run_transition_with_fault(path: &Path, transition: &[u8]) -> Result<(), StoreError> {
+    let transition: Transition = serde_json::from_slice(transition).map_err(|_| {
+        StoreError::Contract(psyche_core::contracts::ContractError::CanonicalizationFailed)
+    })?;
+    let mut store = Store::open(path)?;
+    let transaction = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transitions::append_in_transaction(&transaction, &transition)?;
+    eprintln!("fault-ready:exit-after-transition-before-commit");
+    std::process::abort()
+}
+
 /// Exercises the shared binding primitive with a deliberately invalid contract.
 pub fn insert_invalid_binding_with_production_primitive(path: &Path) -> Result<(), StoreError> {
     let mut store = Store::open(path)?;

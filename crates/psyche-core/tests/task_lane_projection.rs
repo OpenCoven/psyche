@@ -770,3 +770,69 @@ fn dispatch_names_the_attempt_and_planning_does_not_claim_one() {
     )));
     assert!(edges["proposed"].contains(&("admitted".to_owned(), None)));
 }
+
+/// The compiled table that `psyche-store` enforces equals the profile, edge
+/// for edge and evidence for evidence (#87 item C).
+#[test]
+fn the_compiled_table_equals_the_profile() {
+    use psyche_core::contracts::SchemaKind;
+    use psyche_core::contracts::transition_table::{
+        GRAPH_EDGES, NODE_EDGES, TransitionEvidence, initial_state, transition_edge,
+    };
+    let doc = profile();
+    for (kind, name, compiled) in [
+        (SchemaKind::Graph, "graph", GRAPH_EDGES.as_slice()),
+        (SchemaKind::GraphNode, "graph_node", NODE_EDGES.as_slice()),
+    ] {
+        let table = &doc["transitions"][name];
+        assert_eq!(initial_state(kind), table["initial"].as_str(), "{name}");
+        let from_profile: BTreeSet<(String, String, Option<String>)> = edges(table)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(from, targets)| {
+                targets
+                    .into_iter()
+                    .map(move |(to, evidence)| (from.clone(), to, evidence))
+            })
+            .collect();
+        let from_code: BTreeSet<(String, String, Option<String>)> = compiled
+            .iter()
+            .map(|edge| {
+                (
+                    edge.from.to_owned(),
+                    edge.to.to_owned(),
+                    edge.evidence.map(|e| e.as_str().to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(from_code, from_profile, "{name}");
+        for edge in compiled {
+            let declared = table["edges"][edge.from]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["to"] == edge.to)
+                .unwrap();
+            let guard =
+                psyche_core::contracts::transition_table::retained_check(kind, edge.from, edge.to);
+            assert_eq!(
+                guard.map(|rule| rule.as_str()),
+                declared["retained_check"].as_str(),
+                "{name} {} -> {}",
+                edge.from,
+                edge.to
+            );
+        }
+
+        assert_eq!(compiled.len(), from_profile.len(), "{name}: duplicate edge");
+        for (from, to, _) in &from_profile {
+            assert!(transition_edge(kind, from, to).is_some());
+        }
+        assert!(transition_edge(kind, "completed", "running").is_none());
+    }
+    assert!(transition_edge(SchemaKind::Intent, "draft", "admitted").is_none());
+    assert_eq!(
+        TransitionEvidence::ALL.map(TransitionEvidence::as_str),
+        EVIDENCE
+    );
+}
