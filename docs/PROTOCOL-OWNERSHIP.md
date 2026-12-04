@@ -36,6 +36,14 @@ Psyche owns the versioned binding from its execution request ID and canonical re
 | Read-only memory access | `OpenCoven/coven-memory` | Cannot become memory mutation authority |
 | Documentation and compatibility ledger | `OpenCoven/coven-docs` | Generated from canonical artifacts; not a contract owner |
 
+## Experimental two-worker automation profile
+
+BunsDev approved `coven.psyche.two-lane-digest.v1` for the owner-local Coven and Psyche integration. Coven owns definition registration, the original occurrence and attempt, current dispatch authority, freshness and signed settlement. Psyche owns the two worker assignments, their dependency and the independently retained entry and result evidence. Familiar Contract and Threads continue to supply the original identity and authorization references. The digest worker receives `analysis.read` scoped to the signed input. The verifier receives the signed input and the retained digest through its bounded interface with empty external capabilities and scopes. [Profile and worker approval](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) · [Coven authority tracking](https://github.com/OpenCoven/coven/issues/857)
+
+Registration creates a definition only. Before a fresh pair dispatch, Coven checks the pinned Psyche executable for the exact pair profile and both worker enrollments. The signed request and descriptor bind those enrollments and their grants to one occurrence and attempt. Psyche verifies the first worker’s terminal evidence before admitting the verifier. An unsupported host refuses the pair before reservation. Existing one-worker definitions retain their original profile and reader. [Registration acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7396962422)
+
+For rollback, disable fresh admission and retain the compatible reader and both host ledgers. The retained reader must authenticate the original aggregate, receipt and per-worker counts from the compatible backup while Coven is stopped. Interruption before the verifier leaves the attempt indeterminate until its canonical reconciliation rule permits a disposition. The installed protocol remains experimental. [Installed draft results and rollback evidence](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401495470)
+
 ## Psyche ownership
 
 Psyche canonically owns:
@@ -115,7 +123,7 @@ Do not merge a change that creates circular release ownership or requires a cons
 
 ## First Build profile decisions
 
-The accountable owner decided the following against revision 3 of the ownership packet. These decisions govern the first Build profile. Stable publication, runtime certification and live client activation each need separate evidence. [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214) · [Packet and row definitions](https://github.com/OpenCoven/psyche/pull/29)
+BunsDev archived the signed revision 3 packet and closed #29 as superseded. The archive on #12 reproduces the 21 historical matrix rows and summarizes the alternatives and source lookup for the four ADRs. The signed packet contains the full rollback and emergency procedures. The accountable owner decided the following against that packet. These decisions govern the first Build profile. Stable publication, runtime certification and live client activation each need separate evidence. [Archived matrix](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7369723706) · [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214) · [Revision 3 packet and row definitions](https://github.com/OpenCoven/psyche/blob/595e715f93820305dcb1ff222d23a4954fa77dbf/docs/protocol/OWNERSHIP-DECISION-PACKET.md)
 
 | Decision | Boundary | Remaining evidence and owner |
 |---|---|---|
@@ -126,6 +134,8 @@ The accountable owner decided the following against revision 3 of the ownership 
 
 Producers are approved for rows 1, 2, 4–9, 15 and 16. Row 4 excludes rebind. Row 9 gives Coven authority over sessions, execution admission, adoption, fencing and native terminal state. Rows 5–7 need released representations. Rows 11 and 13 return for owner approval with fence and receipt-binding evidence respectively. Rows 10, 12, 14 and 17–21 are deferred. The policy requires an exact immutable pin and rollback. Emergency and deprecation procedures remain proposed until exercised. [Decision and row dispositions](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)
 
+Psyche #12 and Coven #1230 track the producer evidence for deferred rows 12 (cancellation acknowledgement and unresolved outcomes) and 14 (result and artifact binding). Row 11 returns to the owner with an authenticated fence from the graph host under #19 and Coven #804. Row 13 returns with receipt-binding verifier and downstream evidence. [Producer handoff](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7277848353) · [Fencing gate](https://github.com/OpenCoven/psyche/issues/19)
+
 The merged experimental lifecycle producer and Build's pinned native canary provide evidence for their exercised fixture paths. The released receipt-binding verifier, stable consumer profile and live Build activation remain open. The roadmap lists the exact producer and consumer pins, owners, prerequisites and acceptance gates. [Roadmap](ROADMAP.md)
 
 ## Owner-local authenticated automation
@@ -133,3 +143,9 @@ The merged experimental lifecycle producer and Build's pinned native canary prov
 Coven owns the online permit, occurrence fence, attempt, signed invocation, live host-admission challenge response, base receipt and signed terminal evidence. Psyche owns the unique mapping to a local execution and verifies the result against its independent digest host ledger. The operator pins the producer key out of band. The optional v1 profile affects the paired Coven and Psyche candidates. [Psyche #93](https://github.com/OpenCoven/psyche/issues/93) · [Coven #1879](https://github.com/OpenCoven/coven/issues/1879) · [Verification and rollback](../profiles/authenticated-automation/README.md)
 
 Psyche owns the owner-local automation event query, stream identity, bounded pages, event sequence and cursor epoch. Coven verifies each page against the authenticated attempt, owns its durable acknowledgement and retains terminal authority through its separately signed receipt. Roll back the subscriber before the Psyche reader. The existing digest and receipt profiles can still reopen the same evidence on both versions. [Event profile and compatibility](../profiles/authenticated-automation/README.md#read-the-authenticated-event-stream) · [Cross-repository qualification](https://github.com/OpenCoven/psyche/issues/97)
+
+## Read-only SDK conformance
+
+BunsDev admitted the experimental first Build intent vector at Psyche `070f8c74357c1d78bfbcc59745034c1b48b028ec` for read-only SDK conformance. The admitted bytes have SHA-256 `8ef6700f6d72a7666b57cc051342bc04491c47782f73950cc60fb2666071f5ed`. Psyche’s verifier produces the result and denial code. The SDK observes them and preserves `redispatch: false`. A public SDK API or execution authority requires a separate decision. [Owner admission](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7284554730) · [Pinned producer instructions](https://github.com/OpenCoven/psyche/blob/070f8c74357c1d78bfbcc59745034c1b48b028ec/profiles/first-build-profile/CONSUMER.md)
+
+From SDK revision `58443cc8f19787118ce57683fbc2fc186fcad075`, the recorded consumer command is `corepack pnpm@10.34.0 run conformance:psyche-compass`. That consumer builds its kit from the admitted Psyche revision and checks the original bytes, changed bytes, an incompatible schema version and a missing familiar snapshot reference. The separately archived arm64 verifier from producer `8171409485b1affb5024d6a71964a627154e844b` verified the same vector bytes. [SDK qualification receipt](https://github.com/OpenCoven/sdk/pull/363#issuecomment-7284637590)

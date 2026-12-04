@@ -74,9 +74,7 @@ pub fn list(path: &Path, after: Option<&str>, limit: u16) -> Result<Verification
                 page.next_after = page.entries.last().map(|(_, s)| s.verification_id.clone());
                 break;
             }
-            let (input, reg) = load_registration(tx, id)?;
-            let summary = read(tx, id, reg.seal)?.summary;
-            page.entries.push((input, summary));
+            page.entries.push(read_summary(tx, id)?);
         }
         if after.is_none() && page.entries.is_empty() {
             // A real empty ledger contains neither requests nor observations. A lost registration
@@ -94,6 +92,24 @@ pub fn list(path: &Path, after: Option<&str>, limit: u16) -> Result<Verification
         Ok(page)
     })?;
     Ok(page.unwrap_or_default())
+}
+
+fn read_summary(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> Result<(VerificationInput, VerificationSummary), StoreError> {
+    let (input, registration) = load_registration(tx, id)?;
+    let summary = read(tx, id, registration.seal)?.summary;
+    Ok((input, summary))
+}
+
+/// Reads the original inputs and validated summary in one existing, read-only snapshot.
+pub fn inspect(
+    path: &Path,
+    id: &str,
+) -> Result<(VerificationInput, VerificationSummary), StoreError> {
+    validate_id(id)?;
+    read_snapshot(path, |tx| read_summary(tx, id))?.ok_or(StoreError::VerificationNotFound)
 }
 
 /// Replays a registration and projects each observation only after validating its evidence link.
@@ -124,7 +140,8 @@ fn read_snapshot<T>(
     if found > CURRENT_DATABASE_VERSION {
         return Err(StoreError::UnsupportedDatabaseVersion { found });
     }
-    migrations::validate_current_schema(&tx)?;
+    // A genuine older schema is read as it is; reading never upgrades.
+    migrations::validate_schema_at(&tx, found)?;
     let result = if schema_present(&tx)? {
         Some(read(&tx)?)
     } else {

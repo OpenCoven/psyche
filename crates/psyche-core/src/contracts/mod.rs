@@ -175,6 +175,7 @@ pub mod identity;
 pub mod intent;
 pub mod lease;
 pub mod surface;
+pub mod transition_table;
 
 pub use approval::{ApprovalConsumption, ApprovalResponse};
 pub use error::ErrorEnvelope;

@@ -46,6 +46,7 @@ REQUEST = {
 VERIFIED = {
     "producer": str, "invocationKey": str, "source": SOURCE, "authority": AUTHORITY,
     "granted": [str], "validUntil": str, "revoked": bool, "payloadSha256": str,
+    "requestSha256": str,
 }
 EXECUTION = {"producer": str, "invocationKey": str, "executionId": str}
 RESULT = {
@@ -208,6 +209,8 @@ def admit(raw, verified, now):
     conform(request, REQUEST, "request")
     try:
         conform(verified, VERIFIED, "verified")
+        if not re.fullmatch(r"[0-9a-f]{64}", verified["requestSha256"]):
+            raise Denied("malformed-digest", "verified.requestSha256")
         valid_until = timestamp(verified["validUntil"], "verified.validUntil")
     except Denied as error:
         raise Denied("verified-input-invalid", f"{error.code} {error.detail}") from None
@@ -248,16 +251,20 @@ def adopt(path, raw, verified, now=NOW, lose_reply=False, hold=None):
     key = (request["producer"], request["invocationKey"])
     with transaction(path, "IMMEDIATE") as db:
         row = db.execute("SELECT request, result FROM executions WHERE producer=? AND invocation_key=?", key).fetchone()
+        if row and row[0] != raw:
+            raise KeyConflict("request-bytes-conflict")
+        if not row:
+            prior = db.execute(
+                "SELECT invocation_key FROM executions WHERE producer=? AND run_id=? AND attempt_id=?",
+                (key[0], source["runId"], source["attemptId"]),
+            ).fetchone()
+            if prior:
+                raise KeyConflict("attempt-already-adopted")
+        request_digest = digest(raw)
+        if request_digest != verified["requestSha256"]:
+            raise Denied("request-digest-mismatch")
         if row:
-            if row[0] != raw:
-                raise KeyConflict("request-bytes-conflict")
             return decode(row[1])
-        prior = db.execute(
-            "SELECT invocation_key FROM executions WHERE producer=? AND run_id=? AND attempt_id=?",
-            (key[0], source["runId"], source["attemptId"]),
-        ).fetchone()
-        if prior:
-            raise KeyConflict("attempt-already-adopted")
         if hold:
             hold()
         inserted = db.execute(
@@ -268,7 +275,7 @@ def adopt(path, raw, verified, now=NOW, lose_reply=False, hold=None):
             "profile": ADOPTION_PROFILE,
             "producer": key[0], "invocationKey": key[1], "executionId": f"fixture-execution-{inserted.lastrowid}",
             "occurrenceId": source["occurrenceId"], "runId": source["runId"],
-            "attemptId": source["attemptId"], "requestSha256": digest(raw), "state": "adopted",
+            "attemptId": source["attemptId"], "requestSha256": request_digest, "state": "adopted",
         }
         db.execute("UPDATE executions SET result=? WHERE id=?",
                    (json.dumps(result).encode(), inserted.lastrowid))
@@ -324,7 +331,9 @@ class Vectors(unittest.TestCase):
         for name, value in edits.items():
             for holder in (request, verified):
                 (holder["source"] if name in SOURCE else holder)[name] = value
-        return json.dumps(request).encode(), verified
+        raw = json.dumps(request).encode()
+        verified["requestSha256"] = digest(raw)
+        return raw, verified
 
     def test_first_adoption_records_one_execution_and_its_initial_event(self):
         self.assertEqual(self.adoption(), self.expected)
@@ -338,6 +347,30 @@ class Vectors(unittest.TestCase):
             "profile": EVENT_PROFILE, "sequence": 1, "kind": "adopted", "data": self.expected,
             "execution": {"producer": "coven:fixture", "invocationKey": "psyche-adoption-001",
                           "executionId": "fixture-execution-1"}})
+
+    def test_first_delivery_requires_the_trusted_request_bytes(self):
+        changes = {
+            "returnTo": self.spliced(b'"result:001"', b'"result:002"'),
+            "cancelChannel": self.spliced(b'"cancel:001"', b'"cancel:002"'),
+            "causeRef": self.spliced(b'"event:fixture"', b'"event:other"'),
+            "cursor": self.spliced(b'"cursor": 1,', b'"cursor": 2,'),
+            "whitespace": self.wire + b" ",
+        }
+        for name, raw in changes.items():
+            with self.subTest(change=name):
+                path = self.path.with_name(name)
+                initialize(path)
+                self.refused(Denied, "request-digest-mismatch", "", adopt, path, raw, self.verified)
+                with connect(path) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM executions").fetchone(), (0,))
+                    self.assertEqual(db.execute("SELECT count(*) FROM observations").fetchone(), (0,))
+                self.assertEqual(adopt(path, self.wire, self.verified), self.expected)
+
+    def test_first_delivery_rejects_a_different_trusted_digest(self):
+        self.refused(Denied, "request-digest-mismatch", "", self.adoption,
+                     verified=dict(self.verified, requestSha256="0" * 64))
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.rows("SELECT * FROM observations"), [])
 
     def test_exact_concurrent_redelivery(self):
         with ThreadPoolExecutor(max_workers=4) as workers:
@@ -373,6 +406,19 @@ class Vectors(unittest.TestCase):
             self.refused(KeyConflict, "request-bytes-conflict", "", self.adoption, raw)
         self.assertEqual(lookup(self.path, "coven:fixture", "psyche-adoption-001"), self.expected)
         self.assertEqual(self.count(), 1)
+
+    def test_retained_request_with_a_different_current_pin_is_lookup_only(self):
+        original = self.spliced(b'"result:001"', b'"result:002"')
+        historical = self.adoption(original, dict(self.verified, requestSha256=digest(original)))
+        key = historical["producer"], historical["invocationKey"]
+        executions = self.rows("SELECT * FROM executions")
+        events = self.rows("SELECT * FROM observations")
+
+        self.refused(Denied, "request-digest-mismatch", "", self.adoption, original)
+        self.refused(KeyConflict, "request-bytes-conflict", "", self.adoption, self.wire)
+        self.assertEqual(lookup(self.path, *key), historical)
+        self.assertEqual(self.rows("SELECT * FROM executions"), executions)
+        self.assertEqual(self.rows("SELECT * FROM observations"), events)
 
     def test_one_adopted_attempt_cannot_fork_by_changing_keys(self):
         self.adoption()
@@ -459,6 +505,7 @@ class Vectors(unittest.TestCase):
         self.assertEqual(self.count(), 0)
         # One second inside every bound, and a deadline equal to the grant, adopt.
         raw, verified, _ = at(now=1, deadline=5, valid_until=5)
+        verified["requestSha256"] = digest(raw)
         latest = datetime(2026, 11, 20, 8, 4, 59, tzinfo=timezone.utc)
         self.assertEqual(self.adoption(raw, verified, now=latest)["state"], "adopted")
 
@@ -563,6 +610,9 @@ class Vectors(unittest.TestCase):
 
     def test_trusted_projection_must_be_well_formed(self):
         vectors = [
+            ("wrong-type verified.requestSha256", dict(requestSha256=None)),
+            ("malformed-digest verified.requestSha256", dict(requestSha256="AB" * 32)),
+            ("malformed-digest verified.requestSha256", dict(requestSha256="abcd")),
             ("wrong-type verified.revoked", dict(revoked=0)),
             ("wrong-type verified.revoked", dict(revoked=1)),
             ("wrong-type verified.revoked", dict(revoked="false")),

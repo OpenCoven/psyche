@@ -1,5 +1,8 @@
 //! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
 mod events;
+mod pair;
+pub mod pair_worker;
+
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
 use psyche_coven::automation::{self as wire, Challenge, Packet, Permit, Terminal, Trust};
@@ -16,12 +19,14 @@ pub enum Operation<'a> {
     Adopt(&'a Path),
     /// Inspect only the original association, host observation and any retained receipt.
     Lookup(&'a Path),
-    /// Inspect a bounded event page for the existing authenticated execution.
-    Events(&'a Path, &'a Path),
     /// Verify and retain a terminal receipt with its exact host result.
     Verify(&'a Path),
+    /// Inspect a bounded event page for the existing authenticated execution.
+    Events(&'a Path, &'a Path),
     /// Count entries at the host independently of results.
     HostCount,
+    /// Advertise the opt-in pair and count separately observed worker entries.
+    PairHostCount,
 }
 
 /// Stable, payload-free refusals across transport, trust and storage.
@@ -54,6 +59,9 @@ pub enum Error {
     /// The producer closed or failed the bounded interactive exchange.
     #[error("live_authorization_unavailable")]
     Exchange,
+    /// Host evidence could not be decoded safely.
+    #[error("invalid_host_evidence")]
+    Host,
     /// Event query shape, size or numeric bounds were invalid.
     #[error("invalid_event_request")]
     EventRequest,
@@ -66,9 +74,6 @@ pub enum Error {
     /// The requested sequence exceeds the known committed stream.
     #[error("cursor_ahead")]
     CursorAhead,
-    /// Host evidence could not be decoded safely.
-    #[error("invalid_host_evidence")]
-    Host,
 }
 
 /// Runs one local operation, returning a bounded operator projection.
@@ -88,7 +93,11 @@ pub fn run(
     if !cfg!(unix) {
         return Err(Error::Platform);
     }
-    dispatch(&config.data_dir, &trust, op, exchange)
+    let pair = config
+        .extensions
+        .get::<pair::Configuration>(pair::CONFIG_KEY)
+        .map_err(|_| Error::Trust)?;
+    dispatch(&config.data_dir, &trust, pair.as_ref(), op, exchange)
 }
 
 /// Bounded challenge/response transport. The signed reply is verified before any reservation.
@@ -108,6 +117,7 @@ enum Action<'a> {
 fn dispatch(
     dir: &Path,
     trust: &Trust,
+    pair: Option<&pair::Configuration>,
     op: Operation<'_>,
     exchange: Option<LiveExchange>,
 ) -> Result<Value, Error> {
@@ -127,11 +137,28 @@ fn dispatch(
                 Operation::Adopt(_) => Action::Adopt(exchange),
                 _ => Action::Lookup,
             };
-            process(dir, trust, &packet, action)
+            process(dir, trust, pair, &packet, action)
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            process(dir, trust, &terminal.packet, Action::Verify(&terminal))
+            process(
+                dir,
+                trust,
+                pair,
+                &terminal.packet,
+                Action::Verify(&terminal),
+            )
+        }
+        Operation::PairHostCount => {
+            let config = pair.ok_or(Error::Trust)?;
+            let _prepared = config.prepare()?;
+            let counts = store::pair::counts(dir)?;
+            Ok(json!({
+                "status": "observed", "profile": wire::pair::PROFILE, "audience": wire::AUDIENCE,
+                "freshAdmission": wire::LIVE_PROFILE,
+                "workerEnrollment": config.enrollment,
+                "counts": counts
+            }))
         }
         Operation::HostCount => Ok(
             json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"eventProfile":events::PAGE,"count":store::host_count(dir)?}),
@@ -139,7 +166,13 @@ fn dispatch(
     }
 }
 
-fn process(dir: &Path, trust: &Trust, packet: &Packet, action: Action<'_>) -> Result<Value, Error> {
+fn process(
+    dir: &Path,
+    trust: &Trust,
+    configuration: Option<&pair::Configuration>,
+    packet: &Packet,
+    action: Action<'_>,
+) -> Result<Value, Error> {
     let terminal = match &action {
         Action::Verify(t) => Some(*t),
         _ => None,
@@ -163,12 +196,20 @@ fn process(dir: &Path, trust: &Trust, packet: &Packet, action: Action<'_>) -> Re
         packet: &bytes,
         pin: &pin,
     };
+    let mut installation = None;
     let reservation = match store::lookup(dir, &assoc)? {
         Some(existing) => existing,
         None if !matches!(action, Action::Adopt(_)) => return Err(Error::Missing),
         None if !trust.allow_fresh => return Err(Error::Disabled),
         None if !packet.fresh(OffsetDateTime::now_utc()) => return Err(wire::Error::Expired.into()),
         None => {
+            if let Some(workers) = packet.workers() {
+                let configuration = configuration.ok_or(Error::Trust)?;
+                if &configuration.enrollment != workers {
+                    return Err(Error::Trust);
+                }
+                installation = Some(configuration.prepare()?);
+            }
             let Action::Adopt(Some(exchange)) = action else {
                 return Err(Error::Live);
             };
@@ -187,24 +228,42 @@ fn process(dir: &Path, trust: &Trust, packet: &Packet, action: Action<'_>) -> Re
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
-    if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
-        return Ok(uncertain(&reservation));
-    }
-    let raw = match store::host_result(dir, id, &assoc) {
-        Ok(Some(raw)) => raw,
-        Ok(None) if matches!(action, Action::Events(_)) && reservation.receipt.is_some() => {
-            return Err(Error::Host);
-        }
-        Ok(None) => match &action {
-            Action::Events(query) => return event_page(query, id, events::Committed::Reservation),
-            _ => return Ok(uncertain(&reservation)),
-        },
-        Err(store::Error::Storage) if !matches!(action, Action::Events(_)) => {
+    let observed = if packet.workers().is_some() {
+        if reservation.first
+            && pair::launch(
+                dir,
+                id,
+                &assoc,
+                packet,
+                &permit,
+                installation.as_ref().ok_or(Error::Trust)?,
+            )
+            .is_err()
+        {
             return Ok(uncertain(&reservation));
         }
-        Err(e) => return Err(e.into()),
+        pair::result(dir, id, &assoc, packet)?
+    } else {
+        if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
+            return Ok(uncertain(&reservation));
+        }
+        match store::host_result(dir, id, &assoc) {
+            Ok(raw) => raw
+                .map(|raw| strict_json(&raw).map_err(|_| Error::Host))
+                .transpose()?,
+            Err(store::Error::Storage) if !matches!(action, Action::Events(_)) => {
+                return Ok(uncertain(&reservation));
+            }
+            Err(e) => return Err(e.into()),
+        }
     };
-    let result = strict_json(&raw).map_err(|_| Error::Host)?;
+    let Some(result) = observed else {
+        return match &action {
+            Action::Events(_) if reservation.receipt.is_some() => Err(Error::Host),
+            Action::Events(query) => event_page(query, id, events::Committed::Reservation),
+            _ => Ok(uncertain(&reservation)),
+        };
+    };
     packet.check_result(id, &result)?;
     let mut report = json!({"status":"result_available","executionId":id,"result":result,"pinDigest":packet.pin_digest()?});
     // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
