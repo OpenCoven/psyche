@@ -1,5 +1,6 @@
 //! Owner-pinned, offline verification of the bounded Coven automation profile.
 mod admission;
+pub mod pair;
 mod schema;
 mod terminal;
 
@@ -189,6 +190,7 @@ pub struct Packet {
     pin: Pin,
     decision: OffsetDateTime,
     fresh_until: OffsetDateTime,
+    workers: Option<pair::Workers>,
 }
 
 impl Packet {
@@ -203,11 +205,13 @@ impl Packet {
         let i = &value["invocation"];
         let b = &value["executionBinding"];
         let r = &value["request"];
-        exact_keys(r, &["operation", "text"])?;
-        require(
-            r["operation"] == "sha256" && text(r, "text")?.len() <= 4096,
-            Error::Grant,
-        )?;
+        let profile = pair::request_profile(r)?;
+        require(text(r, "text")?.len() <= 4096, Error::Grant)?;
+        let workers = if profile == pair::PROFILE {
+            Some(pair::workers(&i["workerEnrollment"])?)
+        } else {
+            None
+        };
         schema::binding(b)?;
         let auth = &i["authentication"];
         let mut matches = trust.pins.iter().filter(|p| {
@@ -227,20 +231,24 @@ impl Packet {
                 && b["producer"]["instanceId"] == pin.producer_instance,
             Error::Trust,
         )?;
-        let mut expected = json!({"profile":PROFILE,"audience":AUDIENCE,"producerInstance":pin.producer_instance,
+        let mut expected = json!({"profile":profile,"audience":AUDIENCE,"producerInstance":pin.producer_instance,
             "invocationKey":b["base"]["adoptionKey"],"requestDigest":wire_digest(r)?,
             "bindingDigest":format!("sha256:{}",text(&b["integrity"],"value")?),
             "integrity":i["integrity"],"authentication":i["authentication"]});
+        if let Some(workers) = &workers {
+            expected["workerEnrollment"] = json!(workers);
+        }
         for k in CORRELATION {
             expected[k] = b["base"][k].clone();
         }
         require(i == &expected, Error::Conflict)?;
-        let fresh_until = validate_grant(b, decision)?;
+        let fresh_until = validate_grant(b, decision, workers.as_ref())?;
         Ok(Self {
             value,
             pin: pin.clone(),
             decision,
             fresh_until,
+            workers,
         })
     }
 
@@ -294,6 +302,9 @@ impl Packet {
     }
     /// Checks a stored result against full correlation and the deterministic public-byte operation.
     pub fn check_result(&self, id: &str, result: &Value) -> Result<()> {
+        if self.workers().is_some() {
+            return self.check_pair_result(id, result);
+        }
         require(
             result == &self.result(id, &format!("sha256:{}", hex_digest(self.input()?))),
             Error::Conflict,
@@ -301,13 +312,23 @@ impl Packet {
     }
 }
 
-fn validate_grant(b: &Value, decision: OffsetDateTime) -> Result<OffsetDateTime> {
+fn validate_grant(
+    b: &Value,
+    decision: OffsetDateTime,
+    workers: Option<&pair::Workers>,
+) -> Result<OffsetDateTime> {
     let a = &b["authorization"];
     let f = &b["familiar"];
     let caps = json!(["analysis.read"]);
     let requested = json!({"requested":caps,"granted":caps,"denied":[],"degraded":[]});
-    let descriptor = json!({"profile":PROFILE,"runtime":"psyche","operation":"sha256","maxTextBytes":4096,"capabilities":caps});
-    let runtime = json!({"runtimeId":"psyche","descriptorVersion":"sha256-text.1","descriptorDigest":digest_value(&hex_digest(&canonical(&descriptor)?)),"capabilities":caps,"selectionRationale":"exact_requirement_match"});
+    let (version, descriptor) = match workers {
+        Some(workers) => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
+        None => (
+            "sha256-text.1",
+            json!({"profile":PROFILE,"runtime":"psyche","operation":"sha256","maxTextBytes":4096,"capabilities":caps}),
+        ),
+    };
+    let runtime = json!({"runtimeId":"psyche","descriptorVersion":version,"descriptorDigest":digest_value(&hex_digest(&canonical(&descriptor)?)),"capabilities":caps,"selectionRationale":"exact_requirement_match"});
     require(
         b["capabilities"] == requested
             && b["runtime"] == runtime

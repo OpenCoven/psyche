@@ -1,4 +1,7 @@
 //! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
+mod pair;
+pub mod pair_worker;
+
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
 use psyche_coven::automation::{self as wire, Challenge, Packet, Permit, Terminal, Trust};
@@ -19,6 +22,8 @@ pub enum Operation<'a> {
     Verify(&'a Path),
     /// Count entries at the host independently of results.
     HostCount,
+    /// Advertise the opt-in pair and count separately observed worker entries.
+    PairHostCount,
 }
 
 /// Stable, payload-free refusals across transport, trust and storage.
@@ -73,7 +78,11 @@ pub fn run(
     if !cfg!(unix) {
         return Err(Error::Platform);
     }
-    dispatch(&config.data_dir, &trust, op, exchange)
+    let pair = config
+        .extensions
+        .get::<pair::Configuration>(pair::CONFIG_KEY)
+        .map_err(|_| Error::Trust)?;
+    dispatch(&config.data_dir, &trust, pair.as_ref(), op, exchange)
 }
 
 /// Bounded challenge/response transport. The signed reply is verified before any reservation.
@@ -86,6 +95,7 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
 fn dispatch(
     dir: &Path,
     trust: &Trust,
+    pair: Option<&pair::Configuration>,
     op: Operation<'_>,
     exchange: Option<LiveExchange>,
 ) -> Result<Value, Error> {
@@ -99,6 +109,7 @@ fn dispatch(
             process(
                 dir,
                 trust,
+                pair,
                 &packet,
                 None,
                 matches!(op, Operation::Adopt(_)),
@@ -107,7 +118,26 @@ fn dispatch(
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            process(dir, trust, &terminal.packet, Some(&terminal), false, None)
+            process(
+                dir,
+                trust,
+                pair,
+                &terminal.packet,
+                Some(&terminal),
+                false,
+                None,
+            )
+        }
+        Operation::PairHostCount => {
+            let config = pair.ok_or(Error::Trust)?;
+            let _prepared = config.prepare()?;
+            let counts = store::pair::counts(dir)?;
+            Ok(json!({
+                "status": "observed", "profile": wire::pair::PROFILE, "audience": wire::AUDIENCE,
+                "freshAdmission": wire::LIVE_PROFILE,
+                "workerEnrollment": config.enrollment,
+                "counts": counts
+            }))
         }
         Operation::HostCount => Ok(
             json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"count":store::host_count(dir)?}),
@@ -118,6 +148,7 @@ fn dispatch(
 fn process(
     dir: &Path,
     trust: &Trust,
+    configuration: Option<&pair::Configuration>,
     packet: &Packet,
     terminal: Option<&Terminal>,
     adopt: bool,
@@ -133,12 +164,20 @@ fn process(
         packet: &bytes,
         pin: &pin,
     };
+    let mut installation = None;
     let reservation = match store::lookup(dir, &assoc)? {
         Some(existing) => existing,
         None if !adopt => return Err(Error::Missing),
         None if !trust.allow_fresh => return Err(Error::Disabled),
         None if !packet.fresh(OffsetDateTime::now_utc()) => return Err(wire::Error::Expired.into()),
         None => {
+            if let Some(workers) = packet.workers() {
+                let configuration = configuration.ok_or(Error::Trust)?;
+                if &configuration.enrollment != workers {
+                    return Err(Error::Trust);
+                }
+                installation = Some(configuration.prepare()?);
+            }
             let exchange = exchange.ok_or(Error::Live)?;
             let challenge = Challenge::new()?;
             let raw = exchange(challenge.nonce())?;
@@ -155,15 +194,35 @@ fn process(
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
-    if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
-        return Ok(uncertain(&reservation));
-    }
-    let raw = match store::host_result(dir, id, &assoc) {
-        Ok(Some(raw)) => raw,
-        Ok(None) | Err(store::Error::Storage) => return Ok(uncertain(&reservation)),
-        Err(e) => return Err(e.into()),
+    let result = if packet.workers().is_some() {
+        if reservation.first
+            && pair::launch(
+                dir,
+                id,
+                &assoc,
+                packet,
+                &permit,
+                installation.as_ref().ok_or(Error::Trust)?,
+            )
+            .is_err()
+        {
+            return Ok(uncertain(&reservation));
+        }
+        let Some(result) = pair::result(dir, id, &assoc, packet)? else {
+            return Ok(uncertain(&reservation));
+        };
+        result
+    } else {
+        if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
+            return Ok(uncertain(&reservation));
+        }
+        let raw = match store::host_result(dir, id, &assoc) {
+            Ok(Some(raw)) => raw,
+            Ok(None) | Err(store::Error::Storage) => return Ok(uncertain(&reservation)),
+            Err(e) => return Err(e.into()),
+        };
+        strict_json(&raw).map_err(|_| Error::Host)?
     };
-    let result = strict_json(&raw).map_err(|_| Error::Host)?;
     packet.check_result(id, &result)?;
     let mut report = json!({"status":"result_available","executionId":id,"result":result,"pinDigest":packet.pin_digest()?});
     // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
