@@ -130,6 +130,9 @@ fn dispatch(
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
             let action = match op {
                 Operation::Events(_, query) => {
+                    if packet.workers().is_some() {
+                        return Err(Error::EventProfile);
+                    }
                     let bytes = crate::snapshot::read(query, events::MAX_QUERY_BYTES)
                         .map_err(|_| Error::EventRequest)?;
                     Action::Events(events::Query::parse(&bytes)?)

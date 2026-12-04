@@ -327,6 +327,45 @@ mod unix {
         v
     }
     #[test]
+    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+        let c = Case::new();
+        let profile = "coven.psyche.two-lane-digest.v1";
+        let enrollment = json!({
+            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
+            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
+        });
+        let descriptor = json!({
+            "profile": profile, "runtime": "psyche", "operation": "sha256-then-verify",
+            "maxTextBytes": 4096,
+            "workers": [
+                {"role": "digest", "enrollment": enrollment["digest"],
+                 "capabilities": ["analysis.read"],
+                 "scopes": [{"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
+                             "access": "read", "recursive": false}]},
+                {"role": "verifier", "enrollment": enrollment["verifier"],
+                 "capabilities": [], "scopes": []}
+            ]
+        });
+        let mut packet = c.receipt["packet"].clone();
+        packet["request"]["profile"] = json!(profile);
+        packet["request"]["operation"] = json!("sha256-then-verify");
+        packet["invocation"]["profile"] = json!(profile);
+        packet["invocation"]["workerEnrollment"] = enrollment;
+        let runtime = &mut packet["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("sha256-then-verify.1");
+        runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(&mut packet);
+
+        let packet = c.file("pair.json", &packet);
+        let query = c.dir.path().join("unread-query.json");
+        assert_eq!(
+            c.events_file(&packet, &query),
+            json!({"status": "unsupported_event_profile"})
+        );
+        assert!(!c.dir.path().join("data").exists());
+    }
+
+    #[test]
     fn read_only_events_resume_across_restart_and_require_a_signed_terminal() {
         let c = Case::new();
         let capabilities = c.call("host-count", None);
