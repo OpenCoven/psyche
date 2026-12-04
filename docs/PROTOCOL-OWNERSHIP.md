@@ -36,6 +36,14 @@ Psyche owns the versioned binding from its execution request ID and canonical re
 | Read-only memory access | `OpenCoven/coven-memory` | Cannot become memory mutation authority |
 | Documentation and compatibility ledger | `OpenCoven/coven-docs` | Generated from canonical artifacts; not a contract owner |
 
+## Experimental two-worker automation profile
+
+BunsDev approved `coven.psyche.two-lane-digest.v1` for the owner-local Coven and Psyche integration. Coven owns definition registration, the original occurrence and attempt, current dispatch authority, freshness and signed settlement. Psyche owns the two worker assignments, their dependency and the independently retained entry and result evidence. Familiar Contract and Threads continue to supply the original identity and authorization references. The digest worker receives `analysis.read` scoped to the signed input. The verifier receives the signed input and the retained digest through its bounded interface with empty external capabilities and scopes. [Profile and worker approval](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) · [Coven authority tracking](https://github.com/OpenCoven/coven/issues/857)
+
+Registration creates a definition only. Before a fresh pair dispatch, Coven checks the pinned Psyche executable for the exact pair profile and both worker enrollments. The signed request and descriptor bind those enrollments and their grants to one occurrence and attempt. Psyche verifies the first worker’s terminal evidence before admitting the verifier. An unsupported host refuses the pair before reservation. Existing one-worker definitions retain their original profile and reader. [Registration acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7396962422)
+
+For rollback, disable fresh admission and retain the compatible reader and both host ledgers. The retained reader must authenticate the original aggregate, receipt and per-worker counts from the compatible backup while Coven is stopped. Interruption before the verifier leaves the attempt indeterminate until its canonical reconciliation rule permits a disposition. The installed protocol remains experimental. [Installed draft results and rollback evidence](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401495470)
+
 ## Psyche ownership
 
 Psyche canonically owns:
