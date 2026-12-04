@@ -247,7 +247,7 @@ impl Packet {
         }
         require(i == &expected, Error::Conflict)?;
         let operation = text(r, "operation")?;
-        let fresh_until = validate_grant(b, decision, workers.as_ref(), operation)?;
+        let fresh_until = validate_grant(b, decision, operation, workers.as_ref())?;
         if operation == "retention-report" {
             retention::report(text(r, "text")?)?;
         }
@@ -339,8 +339,8 @@ impl Packet {
 fn validate_grant(
     b: &Value,
     decision: OffsetDateTime,
-    workers: Option<&pair::Workers>,
     operation: &str,
+    workers: Option<&pair::Workers>,
 ) -> Result<OffsetDateTime> {
     let a = &b["authorization"];
     let f = &b["familiar"];
@@ -348,14 +348,18 @@ fn validate_grant(
     let requested = json!({"requested":caps,"granted":caps,"denied":[],"degraded":[]});
     let (version, descriptor) = match (workers, operation) {
         (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
-        (None, "sha256") => (
-            "sha256-text.1",
-            json!({"profile":PROFILE,"runtime":"psyche","operation":"sha256","maxTextBytes":4096,"capabilities":caps}),
-        ),
-        (None, "retention-report") => (
-            "retention-report.1",
-            json!({"profile":PROFILE,"runtime":"psyche","operation":"retention-report","maxTextBytes":4096,"capabilities":caps,"inputPath":"retention.txt"}),
-        ),
+        (None, "sha256" | "retention-report") => {
+            let version = if operation == "sha256" {
+                "sha256-text.1"
+            } else {
+                "retention-report.1"
+            };
+            let mut descriptor = json!({"profile":PROFILE,"runtime":"psyche","operation":operation,"maxTextBytes":4096,"capabilities":caps});
+            if operation == "retention-report" {
+                descriptor["inputPath"] = json!("retention.txt");
+            }
+            (version, descriptor)
+        }
         _ => return Err(Error::Grant),
     };
     let runtime = json!({"runtimeId":"psyche","descriptorVersion":version,"descriptorDigest":digest_value(&hex_digest(&canonical(&descriptor)?)),"capabilities":caps,"selectionRationale":"exact_requirement_match"});

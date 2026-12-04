@@ -184,3 +184,31 @@ impl Packet {
         require(result == &expected, Error::Conflict)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_profiles_keep_retention_separate_from_enrolled_workers() {
+        for operation in ["sha256", "retention-report"] {
+            assert_eq!(
+                request_profile(&json!({"operation": operation, "text": ""})).unwrap(),
+                super::super::PROFILE
+            );
+            assert!(
+                request_profile(&json!({"profile": PROFILE, "operation": operation, "text": ""}))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            request_profile(
+                &json!({"profile": PROFILE, "operation": "sha256-then-verify", "text": ""})
+            )
+            .unwrap(),
+            PROFILE
+        );
+        assert!(request_profile(&json!({"operation": "sha256-then-verify", "text": ""})).is_err());
+        assert!(request_profile(&json!({"operation": "unknown", "text": ""})).is_err());
+    }
+}
