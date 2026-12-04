@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Psyche · Operator replay</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/presenter.css">
+  <script src="/presenter.js" defer></script>
+</head>
+<body class="presenter">
+  <header class="masthead">
+    <div class="shell brand"><img src="/logo.svg" alt="" width="25" height="25"> Psyche <span>Operator demo</span></div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p id="source-mode" class="source-mode">Opening recording…</p>
+      <h1 id="title">One action. One execution.</h1>
+      <p class="lede">Follow the evidence when an acknowledgment goes missing.</p>
+    </section>
+    <p id="notice" role="status" aria-live="polite">Loading the run record…</p>
+    <section id="workspace" aria-label="Demo walkthrough" hidden>
+      <nav id="cases" aria-label="Demo cases"></nav>
+      <div class="workbench">
+        <aside aria-labelledby="timeline-label">
+          <h2 id="timeline-label">Timeline</h2>
+          <ol id="timeline"></ol>
+        </aside>
+        <article class="panel" aria-labelledby="step-title">
+          <div class="step-top">
+            <div>
+              <p id="case-context"></p>
+              <h2 id="step-title" tabindex="-1"></h2>
+            </div>
+            <div class="count"><strong id="handler-count"></strong><span>Observed execution</span></div>
+          </div>
+          <p id="decision" class="decision"></p>
+          <p id="explanation"></p>
+          <dl id="receipt-row" hidden><dt>Retained original receipt</dt><dd id="receipt"></dd></dl>
+          <details id="proof">
+            <summary>Inspect command and evidence</summary>
+            <pre id="command"></pre>
+            <pre id="evidence"></pre>
+          </details>
+          <footer class="controls">
+            <button id="previous" type="button">← Previous</button>
+            <span id="position"></span>
+            <button id="next" type="button">Next →</button>
+          </footer>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

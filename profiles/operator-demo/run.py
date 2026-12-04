@@ -15,6 +15,9 @@ import sys
 import tarfile
 import tempfile
 
+from replay import Replay, evidence
+from runtime_demo import run_subscriber
+
 BUILD = "dfd4b3cf2f06c7d415e647f778f007c6042fdbba"
 PRODUCER = "557c579ed19f97e4177d4a6760e183eab1df11b2"
 ARCHIVES = {
@@ -94,7 +97,7 @@ def sign_sample(canary, root, lane, keys, native):
         canary.sign(lane, "conflict.json", conflict, keys / "trusted")
 
 
-def command(psyche, root, native, label, args, expected, exit_code):
+def command(psyche, root, native, label, args, expected, exit_code, replay):
     proc = subprocess.run([psyche, "--config", root / "psyche.toml", "verification", *args],
                           cwd=root, capture_output=True, timeout=30)
     require(proc.returncode == exit_code, f"{label}: expected exit {exit_code}, got {proc.returncode}: "
@@ -107,10 +110,12 @@ def command(psyche, root, native, label, args, expected, exit_code):
     require(view["native_outcome"] == ("ambiguous" if native.ambiguous else "terminal"), f"{label}: native outcome changed")
     witness = native.check_unchanged()  # Compares the native journal bytes and the independent handler witness.
     print(f"  {label:<21} Build {native.state:<9} Psyche {decision[0]}/{decision[1]}   calls={witness['native_effects']}")
+    if replay:
+        replay.observe(native.cwd.parent.name, label, args, view, witness, exit_code)
     return view
 
 
-def prepare_lane(psyche, root, node, canary, fixture, keys, ambiguous):
+def prepare_lane(psyche, root, node, canary, fixture, keys, ambiguous, replay):
     name = "lost-ack" if ambiguous else "acknowledged"
     lane = root / name
     lane.mkdir()
@@ -122,7 +127,7 @@ def prepare_lane(psyche, root, node, canary, fixture, keys, ambiguous):
     print(f"  Build handler witness before verification: {before['native_effects']} call")
     submitted = command(psyche, root, native, "Submit request",
                         ["submit", "--request", request, "--context", lane / "context.json",
-                         "--allowed-signers", root / "allowed_signers"], RECOVERY, 0)
+                         "--allowed-signers", root / "allowed_signers"], RECOVERY, 0, replay)
     require(submitted["missing_evidence"] == ["receipt", "binding", "signature"],
             "Registration did not identify its pending evidence")
     print("  Awaiting: " + ", ".join(submitted["missing_evidence"]))
@@ -160,13 +165,13 @@ def checkpoint(psyche, root, verification_id, decision):
         print("Press Enter to continue or type q to quit.")
 
 
-def present_lane(psyche, root, native, verification_id, step):
+def present_lane(psyche, root, native, verification_id, step, replay):
     lane = native.cwd.parent
     before = native.check_unchanged()
     print(f"\n{lane.name}  verification={verification_id}")
 
     def invoke(label, args, expected, exit_code):
-        result = command(psyche, root, native, label, [args[0], verification_id, *args[1:]], expected, exit_code)
+        result = command(psyche, root, native, label, [args[0], verification_id, *args[1:]], expected, exit_code, replay)
         require(result["verification_id"] == verification_id, f"{label}: verification ID changed")
         return result
 
@@ -206,15 +211,51 @@ def present_lane(psyche, root, native, verification_id, step):
     print(f"  Original receipt {receipt_digest}\n  Unchanged Build journal {after['journal_digest']}")
 
 
+def inspect_saved(psyche, config):
+    def read(*args):
+        return json.loads(subprocess.check_output(
+            [psyche, "--config", config, "verification", *args], timeout=30,
+        ))
+
+    entries = read("list")["entries"]
+    print(json.dumps({"command": "verification list", "entries": [evidence(row) for row in entries]}, indent=2))
+    for entry in entries:
+        identity = entry["verification_id"]
+        history = read("history", identity)
+        current = read("show", identity)
+        require(history["summary"] == entry == current, "Saved list, history and receipt views disagree")
+        print(json.dumps({
+            "commands": [f"verification history {identity}", f"verification show {identity}"],
+            "registration": evidence(history["registration"]),
+            "observations": [evidence(row) for row in history["observations"]],
+            "receipt_inspection": evidence(current),
+        }, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-checkout", required=True, type=Path, help="clean pinned Build checkout with frozen dependencies")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reopen", type=Path, metavar="CONFIG", help="read the saved list, histories and receipt decisions")
+    mode.add_argument("--build-checkout", type=Path, help="clean pinned Build checkout with frozen dependencies")
     parser.add_argument("--psyche", type=Path, help="use this built Psyche CLI (default: cargo build --locked)")
     parser.add_argument("--keep", action="store_true", help="keep the private session directory for manual CLI inspection")
     parser.add_argument("--step", action="store_true", help="pause at four decisions for read-only inspection")
+    parser.add_argument("--coven", type=Path, help="archived signed Coven #1884 demo executable")
+    parser.add_argument("--coven-qualifier", type=Path, help="pinned qualify-psyche-events.py from Coven #1884")
+    parser.add_argument("--export", type=Path, help="write a bounded redacted recording for the browser")
     args = parser.parse_args()
+    if bool(args.coven) != bool(args.coven_qualifier):
+        parser.error("--coven and --coven-qualifier must be used together")
+    if args.reopen and (args.step or args.keep or args.export or args.coven):
+        parser.error("--reopen only accepts --psyche")
     os.umask(0o077)
     cli = args.psyche.resolve(strict=True) if args.psyche else build_cli()
+    if args.reopen:
+        inspect_saved(cli, args.reopen.resolve(strict=True))
+        return 0
+    destination = args.export.absolute() if args.export else None
+    coven = args.coven.resolve(strict=True) if args.coven else None
+    qualifier = args.coven_qualifier.resolve(strict=True) if args.coven_qualifier else None
     node = shutil.which("node")
     require(node, "Node is required for Build's native fixture")
     checkout = args.build_checkout.resolve(strict=True)
@@ -223,6 +264,7 @@ def main():
     retained = False
     try:
         canary, fixture = prepare_build(checkout, root)
+        replay = Replay(destination, root, BUILD, PRODUCER, cli) if destination else None
         os.environ.clear()
         os.environ.update(HOME=str(root), TMPDIR=str(root), PATH=os.defpath, TSX_DISABLE_CACHE="1")
         config = ('schema_version = "psyche.config.v1"\n' + 'data_dir = ' + json.dumps(str(root / "data"))
@@ -234,7 +276,7 @@ def main():
                 canary.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "operator-demo", "-f", name], cwd=keys)
             (root / "allowed_signers").write_bytes(canary.ISSUER.encode() + b" " + (keys / "trusted.pub").read_bytes())
             print("Preparing two synthetic Build handlers and signing the examples with a disposable issuer.")
-            lanes = [prepare_lane(cli, root, node, canary, fixture, keys, ambiguous) for ambiguous in (False, True)]
+            lanes = [prepare_lane(cli, root, node, canary, fixture, keys, ambiguous, replay) for ambiguous in (False, True)]
             require(lanes[0][1] != lanes[1][1], "Independent native actions must have separate verification IDs")
         # Both effects and registrations are complete. Inspections only use the saved evidence.
         for credential in root.glob("*/native/fixture-credentials.json"):
@@ -245,16 +287,26 @@ def main():
         exit_code = 0
         try:
             for native, verification_id in lanes:
-                present_lane(cli, root, native, verification_id, args.step)
+                present_lane(cli, root, native, verification_id, args.step, replay)
         except PresenterQuit:
             print("\nStopped at the presenter's request.")
         except KeyboardInterrupt:
             print("\nInterrupted.")
             exit_code = 130
         else:
+            if coven:
+                chapter = run_subscriber(cli, coven, qualifier)
+                print("\nInstalled Coven subscriber")
+                print(json.dumps(chapter, indent=2))
+                if replay:
+                    replay.runtime(chapter)
+            if replay:
+                replay.finish()
             print("\nPASS  Both restarts preserved the receipts. Each Build handler ran once.")
         for native, _ in lanes:
             native.check_unchanged()
+        if destination:
+            print(f"Recorded replay: {destination}")
         if args.keep:
             retained = True
             print(f"CLI binary: {cli}\nPrivate operator session: {root}")

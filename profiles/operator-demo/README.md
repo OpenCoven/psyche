@@ -32,6 +32,33 @@ For an unattended rehearsal, omit `--step`. This command completes the same deci
 python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --keep
 ```
 
+## Open the browser timeline
+
+From the Psyche repository root, use two terminals. Start the viewer first to follow a new recording. When prompted in the second terminal, press Enter to advance the real verification run.
+
+```sh
+# Terminal 1
+python3 -B profiles/operator-demo/view.py /tmp/psyche-replay.json --follow
+# Terminal 2
+python3 -B profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --step --keep --export /tmp/psyche-replay.json
+```
+
+Open `http://127.0.0.1:8765/`. Choose a case, step through its timeline, and select **Inspect command and evidence** to see the exact arguments with private paths replaced by `$SESSION`. The browser reads the redacted recording and the terminal runs the fixture. Each browser step shows an independently checked handler count. The completed record is labeled **Recorded** and can be copied to another machine. The viewer binds to loopback and serves one recording, its page, and fixed assets. Use a fresh output path for each live rehearsal.
+
+For unattended rehearsal, omit `--step`. To reopen the completed recording after the terminal exits, launch the viewer without `--follow`. Use the retained session path printed by `--keep` for a fresh CLI read of the real list, histories, and receipt decisions.
+
+```sh
+python3 -B profiles/operator-demo/view.py /tmp/psyche-replay.json
+python3 -B profiles/operator-demo/run.py --reopen "$SESSION/psyche.toml" --psyche target/debug/psyche
+PATH="$PWD/target/debug:$PATH" python3 -B profiles/operator-demo/qualify_replay.py --recording /tmp/psyche-replay.json --config "$SESSION/psyche.toml"
+```
+
+Share the exported JSON only. The private session holds the native journals, raw receipts, request context, and SQLite store. Preserve it locally with `--keep` only when an operator needs to inspect it. A recording is a bounded observer export and contains fixture IDs, decision codes, digests, and counts.
+
+### Optional installed Coven chapter
+
+If you have the archived macOS arm64 Coven #1884 binary and its exact `scripts/qualify-psyche-events.py`, pass `--coven "$COVEN" --coven-qualifier "$COVEN_QUALIFIER"` to the same run. The runner verifies both SHA-256 pins, then executes the qualifier against this checkout’s Psyche CLI. The terminal and browser show its independently observed stream resume at sequences 1–3, refusals, preserved receipt and single host entry. This chapter uses an actual owner-local Coven daemon in a disposable home. The Build chapter uses synthetic browser handlers. [Signed producer pin](https://github.com/OpenCoven/coven/pull/1884) · [Installed replay evidence](https://github.com/OpenCoven/psyche/issues/97#issuecomment-7425343698)
+
 ## Five-minute presenter script
 
 | Time | What to show and say |
