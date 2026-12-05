@@ -9,7 +9,6 @@ use psyche_core::{contracts::strict_json, digest::canonical_bytes};
 use psyche_coven::automation::{self as wire, Challenge, Packet, Permit, Terminal, Trust};
 use psyche_store::automation::{self as store, Association, HostEntry, Reservation};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use time::OffsetDateTime;
 
@@ -138,7 +137,7 @@ fn dispatch(
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
             let action = match op {
                 Operation::Events(_, query) => {
-                    if packet.workers().is_some() {
+                    if packet.workers().is_some() || packet.is_retention_report() {
                         return Err(Error::EventProfile);
                     }
                     let bytes = crate::snapshot::read(query, events::MAX_QUERY_BYTES)
@@ -178,9 +177,15 @@ fn dispatch(
                 "counts": counts
             }))
         }
-        Operation::HostCount => Ok(
-            json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"eventProfile":events::PAGE,"count":store::host_count(dir)?}),
-        ),
+        Operation::HostCount => {
+            let mut descriptors = vec!["sha256-text.1"];
+            if trust.allow_retention_report && trust.allow_fresh {
+                descriptors.push("retention-report.1");
+            }
+            Ok(
+                json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"eventProfile":events::PAGE,"operationDescriptors":descriptors,"count":store::host_count(dir)?}),
+            )
+        }
     }
 }
 
@@ -218,7 +223,11 @@ fn process(
     let reservation = match store::lookup(dir, &assoc)? {
         Some(existing) => existing,
         None if !matches!(action, Action::Adopt(_)) => return Err(Error::Missing),
-        None if !trust.allow_fresh => return Err(Error::Disabled),
+        None if !trust.allow_fresh
+            || (packet.is_retention_report() && !trust.allow_retention_report) =>
+        {
+            return Err(Error::Disabled);
+        }
         None if !packet.fresh(OffsetDateTime::now_utc()) => return Err(wire::Error::Expired.into()),
         None => {
             if let Some(workers) = packet.workers() {
@@ -355,8 +364,7 @@ fn run_host(
     let entry = HostEntry::enter(dir, id, association, || {
         permit.fresh(packet, OffsetDateTime::now_utc())
     })?;
-    let output = format!("sha256:{:x}", Sha256::digest(packet.input()?));
-    let result = canonical_bytes(&packet.result(id, &output)).map_err(|_| Error::Host)?;
+    let result = canonical_bytes(&packet.observed_result(id)?).map_err(|_| Error::Host)?;
     entry.finish(&result)?;
     Ok(())
 }

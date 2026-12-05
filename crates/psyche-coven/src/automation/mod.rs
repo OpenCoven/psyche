@@ -2,6 +2,7 @@
 mod admission;
 pub mod pair;
 pub mod protected;
+mod retention;
 mod schema;
 mod terminal;
 
