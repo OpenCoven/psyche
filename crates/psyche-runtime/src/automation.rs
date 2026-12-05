@@ -2,6 +2,7 @@
 mod events;
 mod pair;
 pub mod pair_worker;
+mod protected;
 
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
@@ -26,6 +27,12 @@ pub enum Operation<'a> {
     HostCount,
     /// Advertise the opt-in pair and count separately observed worker entries.
     PairHostCount,
+    /// Apply a signed opt-in protected-step request or decision.
+    ProtectedStep(&'a Path),
+    /// Reopen the original pending request and any consumed decision.
+    ProtectedLookup(&'a Path),
+    /// Observe the protected fixture ledger.
+    ProtectedCount,
 }
 
 /// Stable, payload-free refusals across transport, trust and storage.
@@ -96,7 +103,7 @@ pub fn run(
         .extensions
         .get::<pair::Configuration>(pair::CONFIG_KEY)
         .map_err(|_| Error::Trust)?;
-    dispatch(&config.data_dir, &trust, pair.as_ref(), op, exchange)
+    dispatch(config, &trust, pair.as_ref(), op, exchange)
 }
 
 /// Bounded challenge/response transport. The signed reply is verified before any reservation.
@@ -109,17 +116,20 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
 enum Action<'a> {
     Adopt(Option<LiveExchange>),
     Lookup,
+    // The protected command already owns the directory view lock.
+    ProtectedParent,
     Verify(&'a Terminal),
     Events(events::Query),
 }
 
 fn dispatch(
-    dir: &Path,
+    config: &Config,
     trust: &Trust,
     pair: Option<&pair::Configuration>,
     op: Operation<'_>,
     exchange: Option<LiveExchange>,
 ) -> Result<Value, Error> {
+    let dir = &config.data_dir;
     let read = |path: &Path| {
         crate::snapshot::read(path, psyche_core::contracts::MAX_DOCUMENT_BYTES as u64)
             .map_err(|_| Error::Input)
@@ -151,6 +161,13 @@ fn dispatch(
                 Action::Verify(&terminal),
             )
         }
+        Operation::ProtectedStep(path) | Operation::ProtectedLookup(path) => protected::run(
+            config,
+            trust,
+            &read(path)?,
+            matches!(op, Operation::ProtectedLookup(_)),
+        ),
+        Operation::ProtectedCount => protected::count(config, trust),
         Operation::PairHostCount => {
             let config = pair.ok_or(Error::Trust)?;
             let _prepared = config.prepare()?;
@@ -233,27 +250,58 @@ fn process(
             })?
         }
     };
-    let id = &reservation.execution;
     packet.check_original_pin(&reservation.original_pin)?;
     let permit = Permit::verify(
         packet,
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
-    let observed = if packet.workers().is_some() {
-        if reservation.first
-            && pair::launch(
+    if packet.workers().is_some() && reservation.first {
+        // Refuse a damaged adjunct before either worker enters. Worker execution itself
+        // must not hold the shared view or block unrelated protected admissions.
+        {
+            let _view = protected::view_lock(dir, false)?;
+            store::protected::bound_lookup(
                 dir,
-                id,
-                &assoc,
-                packet,
-                &permit,
-                installation.as_ref().ok_or(Error::Trust)?,
-            )
-            .is_err()
+                &reservation.execution,
+                reservation.continuation.as_ref(),
+            )?;
+        }
+        if pair::launch(
+            dir,
+            &reservation.execution,
+            &assoc,
+            packet,
+            &permit,
+            installation.as_ref().ok_or(Error::Trust)?,
+        )
+        .is_err()
         {
             return Ok(uncertain(&reservation));
         }
+    }
+    let view = if packet.workers().is_some() && !matches!(action, Action::ProtectedParent) {
+        Some(protected::view_lock(dir, false)?)
+    } else {
+        None
+    };
+    // Reservation creates the directory on first admission. Refresh the mutable receipt
+    // and commitment under the same lock used to read and authenticate the adjunct.
+    let reservation = if view.is_some() {
+        store::lookup(dir, &assoc)?.ok_or(Error::Missing)?
+    } else {
+        reservation
+    };
+    let id = &reservation.execution;
+    let protected_record = if packet.workers().is_some() {
+        store::protected::bound_lookup(dir, id, reservation.continuation.as_ref())?
+    } else {
+        if reservation.continuation.is_some() {
+            return Err(store::Error::Storage.into());
+        }
+        None
+    };
+    let observed = if packet.workers().is_some() {
         pair::result(dir, id, &assoc, packet)?
     } else {
         if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
@@ -278,18 +326,29 @@ fn process(
     };
     packet.check_result(id, &result)?;
     let mut report = json!({"status":"result_available","executionId":id,"result":result,"pinDigest":packet.pin_digest()?});
+    let protected_time =
+        if let (Some(c), Some(record)) = (&reservation.continuation, &protected_record) {
+            report["protectedStepDigest"] = json!(c.pending);
+            protected::recover(dir, trust, packet, id, &result, record)?
+        } else {
+            None
+        };
     // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
     let original = reservation
         .receipt
         .as_deref()
         .map(|raw| Terminal::verify(raw, trust, OffsetDateTime::now_utc()))
         .transpose()?;
+
     for verified in original.iter().chain(terminal) {
         if verified.packet.bytes()? != bytes {
             return Err(wire::Error::Conflict.into());
         }
         verified.after_admission(at_millis(reservation.admitted_ms)?)?;
         verified.check_host(&result)?;
+        if protected_record.is_some() {
+            verified.after_admission(protected_time.ok_or(wire::Error::Conflict)?)?;
+        }
         report["status"] = json!("verified");
         report["receiptId"] = json!(verified.receipt_id()?);
     }
@@ -305,7 +364,12 @@ fn process(
         );
     }
     if let Some(verified) = terminal {
-        store::retain(dir, &assoc, id, &verified.bytes()?)?;
+        let bytes = verified.bytes()?;
+        if packet.workers().is_some() {
+            store::retain_with_continuation(dir, &assoc, id, &bytes, protected_record.as_ref())?;
+        } else {
+            store::retain(dir, &assoc, id, &bytes)?;
+        }
     }
     Ok(report)
 }

@@ -306,6 +306,9 @@ mod unix {
             e["baseReceiptDigest"]["value"] = base_hash;
             e["bindingDigest"] = b["integrity"].clone();
             e["decisionTimestamp"] = b["decisionTimestamp"].clone();
+            for (key, value) in e["runtime"].as_object_mut().unwrap() {
+                *value = b["runtime"][key].clone();
+            }
             for k in ["validTime", "verifiedAt", "revocation", "retirement"] {
                 e["familiar"][k] = b["familiar"][k].clone();
             }
@@ -320,7 +323,7 @@ mod unix {
             out.status.success(),
             matches!(
                 v["status"].as_str(),
-                Some("verified" | "result_available" | "observed")
+                Some("verified" | "result_available" | "observed" | "applied" | "pending")
             ),
             "{v}"
         );
@@ -375,13 +378,23 @@ mod unix {
     }
 
     #[test]
-    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+    fn single_digest_settlement_ignores_unrelated_protected_storage() {
         let c = Case::new();
+        let p = c.file("original.json", &c.receipt["packet"]);
+        let pair = c.call("adopt", Some(&p));
+        assert_eq!(pair["status"], "result_available");
+        fs::write(
+            c.dir.path().join("data/automation-protected-step.sqlite3"),
+            b"unrelated unavailable opt-in state",
+        )
+        .unwrap();
+        let receipt = c.file("receipt.json", &c.settle(&pair["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+    }
+
+    fn pair_packet(case: &Case, enrollment: Value) -> Value {
         let profile = "coven.psyche.two-lane-digest.v1";
-        let enrollment = json!({
-            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
-            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
-        });
         let descriptor = json!({
             "profile": profile, "runtime": "psyche", "operation": "sha256-then-verify",
             "maxTextBytes": 4096,
@@ -394,7 +407,7 @@ mod unix {
                  "capabilities": [], "scopes": []}
             ]
         });
-        let mut packet = c.receipt["packet"].clone();
+        let mut packet = case.receipt["packet"].clone();
         packet["request"]["profile"] = json!(profile);
         packet["request"]["operation"] = json!("sha256-then-verify");
         packet["invocation"]["profile"] = json!(profile);
@@ -404,6 +417,246 @@ mod unix {
         runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
         packet_sign(&mut packet);
 
+        packet
+    }
+
+    #[cfg(target_os = "macos")]
+    fn database_snapshot(source: &Path, dest: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        rusqlite::Connection::open(source)
+            .unwrap()
+            .execute("VACUUM INTO ?", [dest.to_str().unwrap()])
+            .unwrap();
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protected_continuation_recovers_its_original_lane_and_consumes_once() {
+        let mut c = Case::new();
+        let digest_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-digest-worker"));
+        let verifier_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-verifier-worker"));
+        let enrollment = json!({
+            "digest":{"id":"test:digest","executableDigest": format!("sha256:{}",digest(&fs::read(digest_path).unwrap()))},
+            "verifier":{"id":"test:verifier","executableDigest":format!("sha256:{}",digest(&fs::read(verifier_path).unwrap()))}
+        });
+        let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        conf["extensions"]["psyche.automation.two-lane.v1"] = json!({"enrollment":enrollment,"digestExecutable":digest_path,"verifierExecutable":verifier_path});
+        conf["extensions"]["psyche.automation.protected-step.v1"] = json!({"enabled":true});
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        let packet = pair_packet(&c, enrollment);
+        c.receipt["packet"] = packet.clone();
+        let packet_file = c.file("original.json", &packet);
+        let damaged_dir = c.dir.path().join("damaged");
+        psyche_store::prepare_data_dir(&damaged_dir).unwrap();
+        let damaged = damaged_dir.join("automation-protected-step.sqlite3");
+        fs::write(&damaged, b"unavailable protected state").unwrap();
+        let mut damaged_config = conf.clone();
+        damaged_config["data_dir"] = json!(damaged_dir);
+        fs::write(&c.config, toml::to_string(&damaged_config).unwrap()).unwrap();
+        assert_eq!(
+            c.call("adopt", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(c.call("pair-host-count", None)["counts"], json!([0, 0]));
+        fs::remove_file(damaged).unwrap();
+        assert_eq!(
+            c.call("adopt", Some(&packet_file))["status"],
+            "indeterminate"
+        );
+        assert_eq!(c.call("pair-host-count", None)["counts"], json!([0, 0]));
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        let pair = c.call("adopt", Some(&packet_file));
+        assert_eq!(pair["status"], "result_available", "{pair}");
+        let parent_path = c.dir.path().join("data/automation.sqlite3");
+        let parent_version = || {
+            rusqlite::Connection::open(&parent_path)
+                .unwrap()
+                .pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(parent_version(), 1);
+        let receipt = c.file("settle.json", &c.settle(&pair["result"]));
+        let i = &packet["invocation"];
+        let now = OffsetDateTime::now_utc();
+        let mut pending = json!({"profile":"coven.psyche.protected-step.v1","producerInstance":i["producerInstance"],"invocationId":i["invocationKey"],"attemptId":i["attemptId"],"graphId":pair["executionId"],"laneId":pair["result"]["workers"][1]["assignmentDigest"],"stepId":"test:marker","operation":"record-fixture-marker","scopeDigest":"ab".repeat(32),"requestDigest":"cd".repeat(32),"approvalRef":"test:request","decisionRef":null,"phase":"pending","issuedAt":timestamp(now),"expiresAt":timestamp(now+time::Duration::minutes(2)),"authentication":i["authentication"],"integrity":i["integrity"]});
+        let domain = "opencoven:coven-psyche-protected-step:v1";
+        seal(&mut pending, domain);
+        let p = c.file("pending.json", &pending);
+        assert_eq!(c.call("protected-step", Some(&p))["status"], "pending");
+        assert_eq!(c.call("protected-count", None)["count"], 0);
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "correlation_conflict"
+        );
+        assert_eq!(parent_version(), 2);
+        let protected_name = "automation-protected-step.sqlite3";
+        let home = c.dir.path().join("data");
+        let pending_snapshot = c.dir.path().join("pending-snapshot.sqlite3");
+        database_snapshot(&home.join(protected_name), &pending_snapshot);
+        let commitment = format!("sha256:{}", digest_of(&pending));
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["protectedStepDigest"],
+            commitment
+        );
+        let mut approved = pending.clone();
+        approved["phase"] = json!("approved");
+        approved["decisionRef"] = json!("owner:allow-one");
+        seal(&mut approved, domain);
+        for (field, value) in [
+            ("graphId", "other-graph"),
+            ("laneId", "other-assignment"),
+            ("attemptId", "other-attempt"),
+            ("scopeDigest", &"11".repeat(32)),
+            ("stepId", "other-step"),
+            ("approvalRef", "other-request"),
+        ] {
+            let mut changed = approved.clone();
+            changed[field] = json!(value);
+            seal(&mut changed, domain);
+            let file = c.file("changed.json", &changed);
+            assert!(matches!(
+                c.call("protected-step", Some(&file))["status"].as_str(),
+                Some("correlation_conflict" | "not_found")
+            ));
+        }
+        let approval = c.file("approved.json", &approved);
+        let first = c.spawn("protected-step", Some(&approval));
+        let second = c.spawn("protected-step", Some(&approval));
+        let mut results = [first, second].map(|child| {
+            report(child.wait_with_output().unwrap())["status"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        results.sort();
+        assert_eq!(results, ["applied", "approval_already_consumed"]);
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        assert_eq!(
+            c.call("protected-lookup", Some(&p))["decisionRef"],
+            "owner:allow-one"
+        );
+        assert_eq!(
+            c.call("protected-step", Some(&approval))["status"],
+            "approval_already_consumed"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "correlation_conflict"
+        );
+        // A positive parent approval fence with a pre-consumption adjunct can never reopen
+        // as eligible, including after offline restoration before aggregate settlement.
+        let restored = c.dir.path().join("restored");
+        psyche_store::prepare_data_dir(&restored).unwrap();
+        for name in ["automation.sqlite3", "automation-pair-host.sqlite3"] {
+            database_snapshot(&home.join(name), &restored.join(name));
+        }
+        fs::copy(&pending_snapshot, restored.join(protected_name)).unwrap();
+        let mut recovery = conf.clone();
+        recovery["data_dir"] = json!(restored);
+        fs::write(&c.config, toml::to_string(&recovery).unwrap()).unwrap();
+        assert_eq!(
+            c.call("protected-step", Some(&approval))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(c.call("protected-count", None)["count"], 0);
+        // Hold a live writer between its parent and adjunct commits using the same split
+        // snapshot. Both a duplicate writer and a parent reader must wait for its outcome.
+        let writer = fs::File::open(&restored).unwrap();
+        writer.lock().unwrap();
+        let mut duplicate = c.spawn("protected-step", Some(&approval));
+        let mut reader = c.spawn("lookup", Some(&packet_file));
+        thread::sleep(Duration::from_millis(200));
+        assert!(duplicate.child.try_wait().unwrap().is_none());
+        assert!(reader.child.try_wait().unwrap().is_none());
+        let committed = restored.join("committed.sqlite3");
+        database_snapshot(&home.join(protected_name), &committed);
+        fs::rename(committed, restored.join(protected_name)).unwrap();
+        drop(writer);
+        assert_eq!(
+            report(duplicate.wait_with_output().unwrap())["status"],
+            "approval_already_consumed"
+        );
+        assert_eq!(
+            report(reader.wait_with_output().unwrap())["protectedStepDigest"],
+            commitment
+        );
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        fs::copy(&pending_snapshot, restored.join(protected_name)).unwrap();
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        let receipt = c.file("approved-terminal.json", &c.settle(&pair["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        let parent_db = rusqlite::Connection::open(&parent_path).unwrap();
+        let commitments = parent_db
+            .prepare("SELECT digest FROM protected_commitments WHERE execution=? ORDER BY phase")
+            .unwrap()
+            .query_map([pair["executionId"].as_str().unwrap()], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let terminal: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(
+            commitments,
+            [
+                commitment.clone(),
+                format!("sha256:{}", digest_of(&approved)),
+                format!("sha256:{}", digest_of(&terminal))
+            ]
+        );
+        drop(parent_db);
+        conf["extensions"]["psyche.automation.protected-step.v1"]["enabled"] = json!(false);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        assert_eq!(c.call("protected-lookup", Some(&p))["status"], "applied");
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        assert_eq!(
+            c.call("protected-step", Some(&p))["status"],
+            "admissions_disabled"
+        );
+        // Cold restore with a missing or older adjunct refuses the stored terminal even
+        // though both authenticated workers and the original aggregate receipt are intact.
+        fs::remove_file(restored.join("automation.sqlite3")).unwrap();
+        database_snapshot(
+            &home.join("automation.sqlite3"),
+            &restored.join("automation.sqlite3"),
+        );
+        recovery["extensions"]["psyche.automation.protected-step.v1"]["enabled"] = json!(false);
+        fs::write(&c.config, toml::to_string(&recovery).unwrap()).unwrap();
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "storage_unavailable"
+        );
+        fs::remove_file(restored.join(protected_name)).unwrap();
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "storage_unavailable"
+        );
+        assert!(!restored.join(protected_name).exists());
+        database_snapshot(&home.join(protected_name), &restored.join(protected_name));
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["protectedStepDigest"],
+            commitment
+        );
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+    }
+    #[test]
+    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+        let c = Case::new();
+        let enrollment = json!({
+            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
+            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
+        });
+        let packet = pair_packet(&c, enrollment);
         let packet = c.file("pair.json", &packet);
         let query = c.dir.path().join("unread-query.json");
         assert_eq!(

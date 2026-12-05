@@ -125,6 +125,7 @@ pub fn reserve(
     let parent = super::lookup(dir, association)?.ok_or(Error::Conflict)?;
     if parent.execution != execution
         || parent.receipt.is_some()
+        || parent.continuation.is_some()
         || parent.original_pin != association.pin
     {
         return Err(Error::Conflict);

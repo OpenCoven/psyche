@@ -1,6 +1,7 @@
 //! Owner-pinned, offline verification of the bounded Coven automation profile.
 mod admission;
 pub mod pair;
+pub mod protected;
 mod retention;
 mod schema;
 mod terminal;

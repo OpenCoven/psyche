@@ -44,6 +44,12 @@ Registration creates a definition only. Before a fresh pair dispatch, Coven chec
 
 For rollback, disable fresh admission and retain the compatible reader and both host ledgers. The retained reader must authenticate the original aggregate, receipt and per-worker counts from the compatible backup while Coven is stopped. Interruption before the verifier leaves the attempt indeterminate until its canonical reconciliation rule permits a disposition. The installed protocol remains experimental. [Installed draft results and rollback evidence](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401495470)
 
+## Proposal and protected-step ownership
+
+The separate opt-in profile for #98 keeps the signed Threads decision bound to its original request. For a proposal, Coven returns the immutable authenticated proposal reference. The decision can be read again after restart without creating an execution binding or admitting a worker. An ordinary permit for a proposal-safe action follows its own approved grant. [Profile decision](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7436394939) · [Existing permit control](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7429246660)
+
+For an additional protected step, Threads verifies the authority of the responding owner. Coven binds that authority to its original attempt. Psyche retains the pending graph and lane and checks the action and scope against the one-use approval. The execution host owns the observable protected operation. Restart must recover the same correlation and preserve the committed consumption and operation counts. The former digest profile and its signed receipt readers retain their existing compatibility contract. [Producer ownership](https://github.com/OpenCoven/coven/issues/857#issuecomment-7436398233)
+
 ## Psyche ownership
 
 Psyche canonically owns:
