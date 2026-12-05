@@ -64,6 +64,28 @@ A subscriber verifies the page’s correlation against its own retained signed i
 
 The cursor’s `epoch` is the current UTC Unix day. At the next UTC day the reader returns `cursor_expired`. Reset explicitly with a null cursor and compare the replay with the subscriber’s retained observations. A cursor grants no authority. A future epoch or malformed query returns `invalid_event_request`, a foreign stream or execution returns `correlation_conflict`, a position beyond retained history returns `cursor_ahead` and an unknown event profile returns `unsupported_event_profile`. All three facts remain available across a cursor reset. The supported local transport, invocation profile, result format and signed receipt remain those documented above.
 
+## Require owner approval for a protected step
+
+The opt-in `coven.psyche.protected-step.v1` profile supports one owner-local operation, appending the fixed fixture marker to the owner's evidence store. The definition binds its evidence scope to the owner principal and automation. The protected operation accepts no caller-supplied path, command or marker content. Enable the profile only in the disposable qualification home.
+
+```toml
+[extensions."psyche.automation.protected-step.v1"]
+enabled = true
+```
+
+In the proposal case, the owner calls `coven.automations.psyche.protected.prepare.v1` for the proposal-safe protected definition. Coven uses a Familiar historical-verification binding for identity and returns the signed Threads proposal. The proposal issues no dispatch-purpose or session-creation binding. Exact replay and `coven.automations.psyche.protected.lookup.v1` recover the same reference after restart. The existing R0 two-worker definition can receive a permit with `proposalSafe: true`. The authenticated decision determines which path applies.
+
+For an additional step, the definition names the original pair's adoption key. Both enrolled workers must have returned their correlated results on that attempt, and the parent must still await settlement. Prepare binds the waiting graph, verifier assignment, step and scope to the approval requirement. Through the owner socket, `coven.automations.psyche.protected.approve.v1` authorizes one use of that requirement. Psyche records approval consumption and the protected write in one transaction. The producer holds parent settlement until a readback confirms the operation. Use lookup after a lost response and retain an indeterminate outcome whenever positive host evidence is missing.
+
+Stop the issuing daemon before taking a matched backup. Keep the Coven store, authority keys, installation configuration, Psyche reservation store, pair-host ledger and protected-step database together, including SQLite sidecars. Disable fresh admission for recovery. The first protected continuation upgrades the participating parent store. Keep its continuation commitments and the protected-step database in the same recovery set. A predecessor that encounters an unfamiliar schema refuses to open it. To run the earlier digest reader, restore a compatible checkpoint in a separate private directory and keep the upgraded data for the current reader.
+
+Run both installed controls from the Psyche checkout on macOS arm64. Supply the two current binaries, both enrolled worker binaries from that Psyche revision, and the two previous digest readers. The expiry control waits for the signed deadline on the issuer’s clock.
+
+```sh
+python3 -B profiles/authenticated-automation/qualify_protected.py --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE"
+python3 -B profiles/authenticated-automation/qualify_protected.py --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" --expiry-only
+```
+
 ## Compatibility and rollback
 
 Existing operator commands and the main Psyche database continue to use their original schemas. The exchange creates two version-1 adjuncts under the private `data_dir`, `automation.sqlite3` and `automation-host.sqlite3`. Initialization is transactional. Unknown schema versions, foreign tables, incomplete schemas and mismatched commitments fail closed. Set `allowFresh = false` to stop new reservations while retaining the read paths. Stop both programs before taking a consistent backup of both adjuncts, their SQLite sidecars, the producer store and the owner trust configuration. Restore a matched checkpoint into a new private data directory. Preserve indeterminate attempts for reconciliation.
