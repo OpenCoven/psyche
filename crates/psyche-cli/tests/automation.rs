@@ -447,6 +447,25 @@ mod unix {
         let packet = pair_packet(&c, enrollment);
         c.receipt["packet"] = packet.clone();
         let packet_file = c.file("original.json", &packet);
+        let damaged_dir = c.dir.path().join("damaged");
+        psyche_store::prepare_data_dir(&damaged_dir).unwrap();
+        let damaged = damaged_dir.join("automation-protected-step.sqlite3");
+        fs::write(&damaged, b"unavailable protected state").unwrap();
+        let mut damaged_config = conf.clone();
+        damaged_config["data_dir"] = json!(damaged_dir);
+        fs::write(&c.config, toml::to_string(&damaged_config).unwrap()).unwrap();
+        assert_eq!(
+            c.call("adopt", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(c.call("pair-host-count", None)["counts"], json!([0, 0]));
+        fs::remove_file(damaged).unwrap();
+        assert_eq!(
+            c.call("adopt", Some(&packet_file))["status"],
+            "indeterminate"
+        );
+        assert_eq!(c.call("pair-host-count", None)["counts"], json!([0, 0]));
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
         let pair = c.call("adopt", Some(&packet_file));
         assert_eq!(pair["status"], "result_available", "{pair}");
         let parent_path = c.dir.path().join("data/automation.sqlite3");
@@ -541,6 +560,29 @@ mod unix {
             "storage_unavailable"
         );
         assert_eq!(c.call("protected-count", None)["count"], 0);
+        // Hold a live writer between its parent and adjunct commits using the same split
+        // snapshot. Both a duplicate writer and a parent reader must wait for its outcome.
+        let writer = fs::File::open(&restored).unwrap();
+        writer.lock().unwrap();
+        let mut duplicate = c.spawn("protected-step", Some(&approval));
+        let mut reader = c.spawn("lookup", Some(&packet_file));
+        thread::sleep(Duration::from_millis(200));
+        assert!(duplicate.child.try_wait().unwrap().is_none());
+        assert!(reader.child.try_wait().unwrap().is_none());
+        let committed = restored.join("committed.sqlite3");
+        database_snapshot(&home.join(protected_name), &committed);
+        fs::rename(committed, restored.join(protected_name)).unwrap();
+        drop(writer);
+        assert_eq!(
+            report(duplicate.wait_with_output().unwrap())["status"],
+            "approval_already_consumed"
+        );
+        assert_eq!(
+            report(reader.wait_with_output().unwrap())["protectedStepDigest"],
+            commitment
+        );
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        fs::copy(&pending_snapshot, restored.join(protected_name)).unwrap();
         fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
         let receipt = c.file("approved-terminal.json", &c.settle(&pair["result"]));
         assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");

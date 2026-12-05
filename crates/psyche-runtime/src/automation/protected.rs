@@ -33,16 +33,29 @@ fn require(ok: bool) -> Result<(), Error> {
     }
 }
 
-fn parent(dir: &Path, trust: &Trust, step: &Step) -> Result<(), Error> {
+// Automation runs on Unix and the stores require a local filesystem. Lock the existing
+// directory inode so cold recovery requires no extra file and read-only opens stay read-only.
+// Dropping the last descriptor (including on process exit) releases the advisory lock.
+pub(super) fn view_lock(dir: &Path, write: bool) -> Result<std::fs::File, Error> {
+    let file = std::fs::File::open(dir).map_err(|_| store::Error::Storage)?;
+    if write {
+        file.lock()
+    } else {
+        file.lock_shared()
+    }
+    .map_err(|_| store::Error::Storage)?;
+    Ok(file)
+}
+
+fn parent(dir: &Path, trust: &Trust, step: &Step, bytes: &[u8]) -> Result<(), Error> {
     let c = &step.correlation;
-    let bytes = store::original_packet(dir, &c.graph_id)?.ok_or(Error::Missing)?;
-    let packet = Packet::verify(&bytes, trust, OffsetDateTime::now_utc())?;
+    let packet = Packet::verify(bytes, trust, OffsetDateTime::now_utc())?;
     require(
         packet.pin_bytes()? == step.original_pin
             && packet.workers().is_some()
             && packet.identity()? == (&c.producer_instance, &c.invocation_id, &c.attempt_id),
     )?;
-    let original = process(dir, trust, None, &packet, Action::Lookup)?;
+    let original = process(dir, trust, None, &packet, Action::ProtectedParent)?;
     require(
         matches!(
             original["status"].as_str(),
@@ -63,7 +76,9 @@ pub(super) fn run(
     let now = OffsetDateTime::now_utc();
     let step = Step::verify(bytes, trust, now)?;
     let c = &step.correlation;
-    parent(dir, trust, &step)?;
+    let parent_packet = store::original_packet(dir, &c.graph_id)?.ok_or(Error::Missing)?;
+    let _view = view_lock(dir, !lookup && settings.enabled && trust.allow_fresh)?;
+    parent(dir, trust, &step, &parent_packet)?;
     let existing = ledger::lookup(dir, &c.graph_id)?;
     let pending = match &existing {
         Some(r) => {

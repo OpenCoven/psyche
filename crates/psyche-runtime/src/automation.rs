@@ -116,6 +116,8 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
 enum Action<'a> {
     Adopt(Option<LiveExchange>),
     Lookup,
+    // The protected command already owns the directory view lock.
+    ProtectedParent,
     Verify(&'a Terminal),
     Events(events::Query),
 }
@@ -248,13 +250,49 @@ fn process(
             })?
         }
     };
-    let id = &reservation.execution;
     packet.check_original_pin(&reservation.original_pin)?;
     let permit = Permit::verify(
         packet,
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
+    if packet.workers().is_some() && reservation.first {
+        // Refuse a damaged adjunct before either worker enters. Worker execution itself
+        // must not hold the shared view or block unrelated protected admissions.
+        {
+            let _view = protected::view_lock(dir, false)?;
+            store::protected::bound_lookup(
+                dir,
+                &reservation.execution,
+                reservation.continuation.as_ref(),
+            )?;
+        }
+        if pair::launch(
+            dir,
+            &reservation.execution,
+            &assoc,
+            packet,
+            &permit,
+            installation.as_ref().ok_or(Error::Trust)?,
+        )
+        .is_err()
+        {
+            return Ok(uncertain(&reservation));
+        }
+    }
+    let view = if packet.workers().is_some() && !matches!(action, Action::ProtectedParent) {
+        Some(protected::view_lock(dir, false)?)
+    } else {
+        None
+    };
+    // Reservation creates the directory on first admission. Refresh the mutable receipt
+    // and commitment under the same lock used to read and authenticate the adjunct.
+    let reservation = if view.is_some() {
+        store::lookup(dir, &assoc)?.ok_or(Error::Missing)?
+    } else {
+        reservation
+    };
+    let id = &reservation.execution;
     let protected_record = if packet.workers().is_some() {
         store::protected::bound_lookup(dir, id, reservation.continuation.as_ref())?
     } else {
@@ -264,19 +302,6 @@ fn process(
         None
     };
     let observed = if packet.workers().is_some() {
-        if reservation.first
-            && pair::launch(
-                dir,
-                id,
-                &assoc,
-                packet,
-                &permit,
-                installation.as_ref().ok_or(Error::Trust)?,
-            )
-            .is_err()
-        {
-            return Ok(uncertain(&reservation));
-        }
         pair::result(dir, id, &assoc, packet)?
     } else {
         if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
