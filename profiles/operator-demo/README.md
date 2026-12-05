@@ -32,6 +32,33 @@ For an unattended rehearsal, omit `--step`. This command completes the same deci
 python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --keep
 ```
 
+## Open the browser timeline
+
+From the Psyche repository root, use two terminals. Start the viewer first to follow a new recording. When prompted in the second terminal, press Enter to advance the real verification run.
+
+```sh
+# Terminal 1
+python3 -B profiles/operator-demo/view.py /tmp/psyche-replay.json --follow
+# Terminal 2
+python3 -B profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --step --keep --export /tmp/psyche-replay.json
+```
+
+Open `http://127.0.0.1:8765/`. Choose a case, step through its timeline, and select **Inspect command and evidence** to see the exact arguments with private paths replaced by `$SESSION`. The browser reads the redacted recording and the terminal runs the fixture. Each browser step shows an independently checked handler count. The completed record is labeled **Recorded** and can be copied to another machine. The viewer binds to loopback and serves one recording, its page, and fixed assets. Use a fresh output path for each live rehearsal.
+
+For unattended rehearsal, omit `--step`. To reopen the completed recording after the terminal exits, launch the viewer without `--follow`. Use the retained session path printed by `--keep` for a fresh CLI read of the real list, histories, and receipt decisions.
+
+```sh
+python3 -B profiles/operator-demo/view.py /tmp/psyche-replay.json
+python3 -B profiles/operator-demo/run.py --reopen "$SESSION/psyche.toml" --psyche target/debug/psyche
+PATH="$PWD/target/debug:$PATH" python3 -B profiles/operator-demo/qualify_replay.py --recording /tmp/psyche-replay.json --config "$SESSION/psyche.toml"
+```
+
+Share the exported JSON only. The private session holds the native journals, raw receipts, request context, and SQLite store. Preserve it locally with `--keep` only when an operator needs to inspect it. A recording is a bounded observer export and contains fixture IDs, decision codes, digests, and counts.
+
+### Optional installed Coven chapter
+
+If you have the archived macOS arm64 Coven #1884 binary and its exact `scripts/qualify-psyche-events.py`, pass `--coven "$COVEN" --coven-qualifier "$COVEN_QUALIFIER"` to the same run. The runner verifies both SHA-256 pins, then executes the qualifier against this checkout’s Psyche CLI. The terminal and browser show its independently observed stream resume at sequences 1–3, refusals, preserved receipt and single host entry. This chapter uses an actual owner-local Coven daemon in a disposable home. The Build chapter uses synthetic browser handlers. [Signed producer pin](https://github.com/OpenCoven/coven/pull/1884) · [Installed replay evidence](https://github.com/OpenCoven/psyche/issues/97#issuecomment-7425343698)
+
 ## Five-minute presenter script
 
 | Time | What to show and say |
@@ -45,21 +72,15 @@ python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-
 
 ## Hand a saved session to another operator
 
-Run the walkthrough with `--keep` and let the presenter exit. Give the second operator the location of `psyche.toml` and access to the configured local store. In a fresh terminal, set `config` to that path and use the built `psyche` CLI on PATH.
+Run the walkthrough with `--keep`. In a fresh terminal on the same machine, use the private config path printed by the presenter. The wrapper opens the real verification list, histories and receipt decisions and prints their public fields.
 
 ```sh
-psyche --config "$config" verification list
-```
-
-Choose a row by its native task or action, copy its `verification_id` into `id`, and run the command below for each request.
-
-```sh
-psyche --config "$config" verification history "$id"
+python3 -B profiles/operator-demo/run.py --reopen "$config" --psyche target/debug/psyche
 ```
 
 Read the initial registration, then follow the numbered observations to the current summary. Which request verified? What happened when conflicting evidence arrived? Why does the other request still require reconciliation? The summary retains the original receipt digest and the native outcome even when the latest decision changes. [Command output and pagination](../../docs/CLI.md#subcommands)
 
-## Use the operator controls
+## Use the operator controls locally
 
 Set `session` to the private directory printed on exit with `--keep`. The default binary below assumes Cargo's normal target directory. Use the path printed by the walkthrough if your build uses another target directory.
 
@@ -68,7 +89,7 @@ session=/path/printed/by/the/walkthrough
 psyche=target/debug/psyche
 lane="$session/acknowledged"
 id=$(cat "$lane/verification-id")
-"$psyche" --config "$session/psyche.toml" verification show "$id"
+python3 -B profiles/operator-demo/run.py --reopen "$session/psyche.toml" --psyche "$psyche" --inspect "$id"
 ```
 
 To register a verification request yourself, use the original request bytes, expected native context and your own allowed-signers file. The operator obtains the context from the native reader and selects the trust policy independently of evidence senders. The sample's trusted public key is in `allowed_signers`. The CLI snapshots these inputs at submission. Identical inputs reopen the existing registration. Use the `verification_id` printed by this command for subsequent operations.
@@ -76,7 +97,7 @@ To register a verification request yourself, use the original request bytes, exp
 ```sh
 "$psyche" --config "$session/psyche.toml" verification submit \
   --request "$session/request.json" --context "$lane/context.json" \
-  --allowed-signers "$session/allowed_signers"
+  --allowed-signers "$session/allowed_signers" > /dev/null
 ```
 
 Supply alternative evidence by changing any of the three file arguments below. A verified result exits 0. Denied, unknown and quarantined results return a JSON decision and exit 5. An omitted receipt, binding or signature represents missing evidence. For the original acknowledged receipt use `binding.json.sig`. To try the untrusted issuer use `wrong.json.sig`. To supply the authenticated conflict use `conflict.json` and `conflict.json.sig` together.
@@ -84,7 +105,7 @@ Supply alternative evidence by changing any of the three file arguments below. A
 ```sh
 "$psyche" --config "$session/psyche.toml" verification supply "$id" \
   --verifier "$session/verify-build-binding" --receipt "$lane/receipt.bin" \
-  --binding "$lane/binding.json" --signature "$lane/wrong.json.sig"
+  --binding "$lane/binding.json" --signature "$lane/wrong.json.sig" > /dev/null
 ```
 
 Read the other request and its native witness independently. Expect `native_outcome=ambiguous`, `result=unknown`, `code=reconciliation_required`, `redispatch=false` and one witness line.
@@ -92,8 +113,10 @@ Read the other request and its native witness independently. Expect `native_outc
 ```sh
 lane="$session/lost-ack"
 id=$(cat "$lane/verification-id")
-"$psyche" --config "$session/psyche.toml" verification show "$id"
+python3 -B profiles/operator-demo/run.py --reopen "$session/psyche.toml" --psyche "$psyche" --inspect "$id"
 wc -l < "$lane/native/effects"
 ```
 
 Repeat the launch for a second clean rehearsal. A fresh pair of Build actions produces fresh task, action and verification IDs. A passing run checks that the native journals remain byte-for-byte unchanged during verification and that each action's handler ran exactly once. Remove a retained session directory when you finish. The fixture uses a local synthetic issuer and a synthetic browser handler. Production key provisioning, a live browser action and release qualification are outside this demonstration.
+
+Only the exported recording is intended for sharing. The presenter validates its fields, identifiers, decisions and command templates before writing each checkpoint and again before serving a saved file. Unrecognized data causes the viewer to withhold the recording. Keep the private session directory local. It holds the verifier inputs and durable store used by the CLI.

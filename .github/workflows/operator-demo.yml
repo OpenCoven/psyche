@@ -65,7 +65,7 @@ jobs:
       - name: Run the original offline Build canary
         working-directory: psyche-build-operator-demo
         shell: bash
-        run: bash protocol-fixtures/psyche-receipt-binding/qualify.sh | tee "$RUNNER_TEMP/build-baseline.ndjson"
+        run: bash protocol-fixtures/psyche-receipt-binding/qualify.sh > /dev/null 2>&1
       - name: Build the candidate and rehearse twice from clean state
         working-directory: psyche
         shell: bash
@@ -73,7 +73,8 @@ jobs:
           git rev-parse HEAD
           for rehearsal in 1 2; do
             log="$RUNNER_TEMP/launch-$rehearsal.txt"
-            python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --keep | tee "$log"
+            python3 profiles/operator-demo/run.py --build-checkout ../psyche-build-operator-demo --keep --export "$RUNNER_TEMP/replay-$rehearsal.json" > "$log"
+            python3 -B profiles/operator-demo/test_public_replay.py "$RUNNER_TEMP/replay-$rehearsal.json"
             session=$(sed -n 's/^Private operator session: //p' "$log")
             for lane in acknowledged lost-ack; do
               id=$(cat "$session/$lane/verification-id")
@@ -117,6 +118,6 @@ jobs:
           path: |
             ${{ runner.temp }}/handoff.txt
             ${{ runner.temp }}/stepped.txt
-            ${{ runner.temp }}/build-baseline.ndjson
+            ${{ runner.temp }}/replay-*.json
             ${{ runner.temp }}/rehearsal-*.txt
           if-no-files-found: warn
