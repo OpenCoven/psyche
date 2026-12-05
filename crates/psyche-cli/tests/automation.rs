@@ -306,6 +306,9 @@ mod unix {
             e["baseReceiptDigest"]["value"] = base_hash;
             e["bindingDigest"] = b["integrity"].clone();
             e["decisionTimestamp"] = b["decisionTimestamp"].clone();
+            for (key, value) in e["runtime"].as_object_mut().unwrap() {
+                *value = b["runtime"][key].clone();
+            }
             for k in ["validTime", "verifiedAt", "revocation", "retirement"] {
                 e["familiar"][k] = b["familiar"][k].clone();
             }
@@ -320,20 +323,30 @@ mod unix {
             out.status.success(),
             matches!(
                 v["status"].as_str(),
-                Some("verified" | "result_available" | "observed")
+                Some("verified" | "result_available" | "observed" | "applied" | "pending")
             ),
             "{v}"
         );
         v
     }
     #[test]
-    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+    fn single_digest_settlement_ignores_unrelated_protected_storage() {
         let c = Case::new();
+        let p = c.file("original.json", &c.receipt["packet"]);
+        let pair = c.call("adopt", Some(&p));
+        assert_eq!(pair["status"], "result_available");
+        fs::write(
+            c.dir.path().join("data/automation-protected-step.sqlite3"),
+            b"unrelated unavailable opt-in state",
+        )
+        .unwrap();
+        let receipt = c.file("receipt.json", &c.settle(&pair["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+    }
+
+    fn pair_packet(case: &Case, enrollment: Value) -> Value {
         let profile = "coven.psyche.two-lane-digest.v1";
-        let enrollment = json!({
-            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
-            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
-        });
         let descriptor = json!({
             "profile": profile, "runtime": "psyche", "operation": "sha256-then-verify",
             "maxTextBytes": 4096,
@@ -346,7 +359,7 @@ mod unix {
                  "capabilities": [], "scopes": []}
             ]
         });
-        let mut packet = c.receipt["packet"].clone();
+        let mut packet = case.receipt["packet"].clone();
         packet["request"]["profile"] = json!(profile);
         packet["request"]["operation"] = json!("sha256-then-verify");
         packet["invocation"]["profile"] = json!(profile);
@@ -356,6 +369,105 @@ mod unix {
         runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
         packet_sign(&mut packet);
 
+        packet
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protected_continuation_recovers_its_original_lane_and_consumes_once() {
+        let mut c = Case::new();
+        let digest_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-digest-worker"));
+        let verifier_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-verifier-worker"));
+        let enrollment = json!({
+            "digest":{"id":"test:digest","executableDigest": format!("sha256:{}",digest(&fs::read(digest_path).unwrap()))},
+            "verifier":{"id":"test:verifier","executableDigest":format!("sha256:{}",digest(&fs::read(verifier_path).unwrap()))}
+        });
+        let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        conf["extensions"]["psyche.automation.two-lane.v1"] = json!({"enrollment":enrollment,"digestExecutable":digest_path,"verifierExecutable":verifier_path});
+        conf["extensions"]["psyche.automation.protected-step.v1"] = json!({"enabled":true});
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        let packet = pair_packet(&c, enrollment);
+        c.receipt["packet"] = packet.clone();
+        let packet_file = c.file("original.json", &packet);
+        let pair = c.call("adopt", Some(&packet_file));
+        assert_eq!(pair["status"], "result_available", "{pair}");
+        let receipt = c.file("settle.json", &c.settle(&pair["result"]));
+        let i = &packet["invocation"];
+        let now = OffsetDateTime::now_utc();
+        let mut pending = json!({"profile":"coven.psyche.protected-step.v1","producerInstance":i["producerInstance"],"invocationId":i["invocationKey"],"attemptId":i["attemptId"],"graphId":pair["executionId"],"laneId":pair["result"]["workers"][1]["assignmentDigest"],"stepId":"test:marker","operation":"record-fixture-marker","scopeDigest":"ab".repeat(32),"requestDigest":"cd".repeat(32),"approvalRef":"test:request","decisionRef":null,"phase":"pending","issuedAt":timestamp(now),"expiresAt":timestamp(now+time::Duration::minutes(2)),"authentication":i["authentication"],"integrity":i["integrity"]});
+        let domain = "opencoven:coven-psyche-protected-step:v1";
+        seal(&mut pending, domain);
+        let p = c.file("pending.json", &pending);
+        assert_eq!(c.call("protected-step", Some(&p))["status"], "pending");
+        assert_eq!(c.call("protected-count", None)["count"], 0);
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "correlation_conflict"
+        );
+        let mut approved = pending.clone();
+        approved["phase"] = json!("approved");
+        approved["decisionRef"] = json!("owner:allow-one");
+        seal(&mut approved, domain);
+        for (field, value) in [
+            ("graphId", "other-graph"),
+            ("laneId", "other-assignment"),
+            ("attemptId", "other-attempt"),
+            ("scopeDigest", &"11".repeat(32)),
+            ("stepId", "other-step"),
+            ("approvalRef", "other-request"),
+        ] {
+            let mut changed = approved.clone();
+            changed[field] = json!(value);
+            seal(&mut changed, domain);
+            let file = c.file("changed.json", &changed);
+            assert!(matches!(
+                c.call("protected-step", Some(&file))["status"].as_str(),
+                Some("correlation_conflict" | "not_found")
+            ));
+        }
+        let approval = c.file("approved.json", &approved);
+        let first = c.spawn("protected-step", Some(&approval));
+        let second = c.spawn("protected-step", Some(&approval));
+        let mut results = [first, second].map(|child| {
+            report(child.wait_with_output().unwrap())["status"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        results.sort();
+        assert_eq!(results, ["applied", "approval_already_consumed"]);
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        assert_eq!(
+            c.call("protected-lookup", Some(&p))["decisionRef"],
+            "owner:allow-one"
+        );
+        assert_eq!(
+            c.call("protected-step", Some(&approval))["status"],
+            "approval_already_consumed"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "correlation_conflict"
+        );
+        let receipt = c.file("approved-terminal.json", &c.settle(&pair["result"]));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        conf["extensions"]["psyche.automation.protected-step.v1"]["enabled"] = json!(false);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        assert_eq!(c.call("protected-lookup", Some(&p))["status"], "applied");
+        assert_eq!(c.call("protected-count", None)["count"], 1);
+        assert_eq!(
+            c.call("protected-step", Some(&p))["status"],
+            "admissions_disabled"
+        );
+    }
+    #[test]
+    fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
+        let c = Case::new();
+        let enrollment = json!({
+            "digest": {"id": "test:digest", "executableDigest": format!("sha256:{}", "11".repeat(32))},
+            "verifier": {"id": "test:verifier", "executableDigest": format!("sha256:{}", "22".repeat(32))}
+        });
+        let packet = pair_packet(&c, enrollment);
         let packet = c.file("pair.json", &packet);
         let query = c.dir.path().join("unread-query.json");
         assert_eq!(

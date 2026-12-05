@@ -2,6 +2,7 @@
 mod events;
 mod pair;
 pub mod pair_worker;
+mod protected;
 
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
@@ -27,6 +28,12 @@ pub enum Operation<'a> {
     HostCount,
     /// Advertise the opt-in pair and count separately observed worker entries.
     PairHostCount,
+    /// Apply a signed opt-in protected-step request or decision.
+    ProtectedStep(&'a Path),
+    /// Reopen the original pending request and any consumed decision.
+    ProtectedLookup(&'a Path),
+    /// Observe the protected fixture ledger.
+    ProtectedCount,
 }
 
 /// Stable, payload-free refusals across transport, trust and storage.
@@ -97,7 +104,7 @@ pub fn run(
         .extensions
         .get::<pair::Configuration>(pair::CONFIG_KEY)
         .map_err(|_| Error::Trust)?;
-    dispatch(&config.data_dir, &trust, pair.as_ref(), op, exchange)
+    dispatch(config, &trust, pair.as_ref(), op, exchange)
 }
 
 /// Bounded challenge/response transport. The signed reply is verified before any reservation.
@@ -115,12 +122,13 @@ enum Action<'a> {
 }
 
 fn dispatch(
-    dir: &Path,
+    config: &Config,
     trust: &Trust,
     pair: Option<&pair::Configuration>,
     op: Operation<'_>,
     exchange: Option<LiveExchange>,
 ) -> Result<Value, Error> {
+    let dir = &config.data_dir;
     let read = |path: &Path| {
         crate::snapshot::read(path, psyche_core::contracts::MAX_DOCUMENT_BYTES as u64)
             .map_err(|_| Error::Input)
@@ -152,6 +160,13 @@ fn dispatch(
                 Action::Verify(&terminal),
             )
         }
+        Operation::ProtectedStep(path) | Operation::ProtectedLookup(path) => protected::run(
+            config,
+            trust,
+            &read(path)?,
+            matches!(op, Operation::ProtectedLookup(_)),
+        ),
+        Operation::ProtectedCount => protected::count(config, trust),
         Operation::PairHostCount => {
             let config = pair.ok_or(Error::Trust)?;
             let _prepared = config.prepare()?;
@@ -275,12 +290,16 @@ fn process(
         .as_deref()
         .map(|raw| Terminal::verify(raw, trust, OffsetDateTime::now_utc()))
         .transpose()?;
+    let mut continuation = None;
     for verified in original.iter().chain(terminal) {
         if verified.packet.bytes()? != bytes {
             return Err(wire::Error::Conflict.into());
         }
         verified.after_admission(at_millis(reservation.admitted_ms)?)?;
         verified.check_host(&result)?;
+        if packet.workers().is_some() {
+            continuation = protected::settlement(dir, trust, verified, id, &result)?;
+        }
         report["status"] = json!("verified");
         report["receiptId"] = json!(verified.receipt_id()?);
     }
@@ -296,7 +315,12 @@ fn process(
         );
     }
     if let Some(verified) = terminal {
-        store::retain(dir, &assoc, id, &verified.bytes()?)?;
+        let bytes = verified.bytes()?;
+        if packet.workers().is_some() {
+            store::retain_with_continuation(dir, &assoc, id, &bytes, continuation.as_ref())?;
+        } else {
+            store::retain(dir, &assoc, id, &bytes)?;
+        }
     }
     Ok(report)
 }

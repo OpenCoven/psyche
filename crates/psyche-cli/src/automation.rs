@@ -36,6 +36,18 @@ pub(crate) enum Command {
     HostCount,
     /// Advertise the installed two-lane worker pins and their observed entry counts.
     PairHostCount,
+    /// Admit one protected request or owner approval for a verified pair.
+    ProtectedStep {
+        #[arg(long)]
+        packet: PathBuf,
+    },
+    /// Recover the pending or applied outcome from its original signed request.
+    ProtectedLookup {
+        #[arg(long)]
+        packet: PathBuf,
+    },
+    /// Count committed fixture markers in the protected ledger.
+    ProtectedCount,
 }
 pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
     let (op, live) = match &command {
@@ -44,6 +56,9 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
         Command::Events { packet, query } => (Operation::Events(packet, query), false),
         Command::Verify { receipt } => (Operation::Verify(receipt), false),
         Command::HostCount => (Operation::HostCount, false),
+        Command::ProtectedStep { packet } => (Operation::ProtectedStep(packet), false),
+        Command::ProtectedLookup { packet } => (Operation::ProtectedLookup(packet), false),
+        Command::ProtectedCount => (Operation::ProtectedCount, false),
         Command::PairHostCount => (Operation::PairHostCount, false),
     };
     let result = automation::run(config, op, live.then_some(exchange));

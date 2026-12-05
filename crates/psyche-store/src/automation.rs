@@ -1,6 +1,6 @@
 //! Versioned local adjuncts for immutable automation reservations and independent host observations.
 use crate::{StoreError, connection};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 
 const RESERVATIONS: &str = "CREATE TABLE reservations (producer TEXT NOT NULL, invocation TEXT NOT NULL, attempt TEXT NOT NULL, execution TEXT PRIMARY KEY NOT NULL, packet BLOB NOT NULL, pin BLOB NOT NULL, permit BLOB NOT NULL, admitted_ms INTEGER NOT NULL, UNIQUE(producer,invocation), UNIQUE(producer,attempt)) STRICT";
@@ -19,6 +19,9 @@ pub enum Error {
     /// Attempt, key or retained result conflicts with the first commitment.
     #[error("correlation_conflict")]
     Conflict,
+    /// This exact protected approval already committed its fixture operation.
+    #[error("approval_already_consumed")]
+    Consumed,
     /// No new work may be reserved under the supplied authority.
     #[error("grant_expired")]
     Expired,
@@ -174,6 +177,21 @@ pub fn lookup(dir: &Path, a: &Association<'_>) -> Result<Option<Reservation>> {
     find(&db, a)
 }
 
+/// Loads the original authenticated invocation bytes for an execution. Callers must reverify
+/// the packet, independently retained pin, permit, terminal and host evidence before use.
+pub fn original_packet(dir: &Path, execution: &str) -> Result<Option<Vec<u8>>> {
+    let Some(db) = reader(&dir.join("automation.sqlite3"), LEDGER)? else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            "SELECT packet FROM reservations WHERE execution=?",
+            [execution],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Atomically maps the producer key and attempt, and burns the one fresh dispatch reservation.
 pub fn reserve(
     dir: &Path,
@@ -207,6 +225,34 @@ pub fn reserve(
 
 /// Commits one already verified receipt, after rechecking the immutable association in the same transaction.
 pub fn retain(dir: &Path, a: &Association<'_>, id: &str, receipt: &[u8]) -> Result<()> {
+    retain_checked(dir, a, id, receipt, || Ok(()))
+}
+
+/// Rechecks the signed continuation snapshot under the same lock that opens a pending step.
+pub fn retain_with_continuation(
+    dir: &Path,
+    a: &Association<'_>,
+    id: &str,
+    receipt: &[u8],
+    checked: Option<&protected::Record>,
+) -> Result<()> {
+    retain_checked(dir, a, id, receipt, || {
+        if protected::lookup(dir, id)?.as_ref() != checked
+            || checked.is_some_and(|r| r.applied.is_none())
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    })
+}
+
+fn retain_checked(
+    dir: &Path,
+    a: &Association<'_>,
+    id: &str,
+    receipt: &[u8],
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let mut db = writer(&dir.join("automation.sqlite3"), LEDGER)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let res = find(&tx, a)?.ok_or(Error::Conflict)?;
@@ -218,6 +264,7 @@ pub fn retain(dir: &Path, a: &Association<'_>, id: &str, receipt: &[u8]) -> Resu
             return Err(Error::Conflict);
         }
     } else {
+        check()?;
         tx.execute("INSERT INTO terminals VALUES (?,?)", params![id, receipt])?;
     }
     tx.commit()?;
@@ -314,3 +361,4 @@ pub fn host_count(dir: &Path) -> Result<u64> {
 }
 
 pub mod pair;
+pub mod protected;
