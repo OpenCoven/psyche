@@ -24,3 +24,7 @@ test "$(curl -fsS https://psyche-docs.vercel.app/build.txt)" = "$(git rev-parse 
 ```
 
 The layout, local fonts, and OpenCoven mark follow the Coven Threads docs. Font licenses and the Threads license are included in `site/assets/`.
+
+### Disclosure controls
+
+Use the shared `data-slot="accordion-trigger"` row for every expandable section. Give it a visible text label and optionally a short count or description. Use a direct `summary` child of native `details`, or a `button` with synchronized `aria-expanded` and `aria-controls`. The shared stylesheet supplies the indicator, full-row hit target and keyboard focus ring. The component adapts the shadcn/ui Nova Accordion trigger to the static manual and offline presenter. [Registry source](https://ui.shadcn.com/r/styles/radix-nova/accordion.json) · [MIT license](assets/shadcn-LICENSE.txt)

@@ -391,7 +391,7 @@ ${canonical ? `<link rel="canonical" href="${esc(canonical)}">\n` : ''}<meta pro
   ${brand}
   <div class="ct-topbar-actions">
     <button type="button" data-search-open aria-label="Search">${icons.search.replace('width="16" height="16"', 'width="20" height="20"')}</button>
-    <button type="button" data-menu-toggle aria-label="Open navigation" aria-expanded="false" aria-controls="ct-sidebar">${icons.menu}</button>
+    <button type="button" data-menu-toggle data-slot="accordion-trigger" aria-expanded="false" aria-controls="ct-sidebar"><span>Navigation</span></button>
   </div>
 </header>
 <div id="ct-layout">
