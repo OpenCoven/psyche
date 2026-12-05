@@ -149,6 +149,24 @@ pub fn lookup(dir: &Path, graph: &str) -> Result<Option<Record>> {
     read(dir, None, |tx| find(tx, graph))
 }
 
+/// Verifies the complete parent/adjunct relationship. A missing or older adjunct cannot
+/// turn an opted-in pair into an ordinary one, or expose a consumed request as pending.
+pub fn bound_lookup(
+    dir: &Path,
+    graph: &str,
+    parent: Option<&super::commitments::Commitment>,
+) -> Result<Option<Record>> {
+    let record = lookup(dir, graph)?;
+    match (&record, parent) {
+        (None, None) => {}
+        (Some(r), Some(c))
+            if c.pending == Sha256Digest::from_raw_bytes(&r.pending)
+                && c.applied == r.applied.as_deref().map(Sha256Digest::from_raw_bytes) => {}
+        _ => return Err(Error::Storage),
+    }
+    Ok(record)
+}
+
 /// Reopens canonical graph and lane transitions, consumption and independent fixture bytes.
 pub fn observe(
     dir: &Path,
@@ -229,8 +247,9 @@ pub fn observe(
         {
             return Err(Error::Storage);
         }
-        Ok(consumed_at)
-    })
+        Ok(Some(consumed_at))
+    })?
+    .ok_or(Error::Storage)
 }
 
 /// Counts fixture bytes in the protected target independently of authorization records.
@@ -413,8 +432,8 @@ pub fn apply(
     decision: Option<Decision<'_>>,
     fresh: impl FnOnce(OffsetDateTime) -> bool,
 ) -> Result<Record> {
-    // Both paths acquire the parent lock first. A terminal racing a pending continuation
-    // therefore sees either no hold, or the complete durable hold; never an intermediate state.
+    // Both paths lock the parent first. Settlement requires the complete parent/adjunct
+    // relationship; a concurrent or interrupted transfer cannot authorize a terminal.
     let mut parent = super::writer(&dir.join("automation.sqlite3"), super::LEDGER)?;
     let parent_tx = parent.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let open: bool = parent_tx.query_row(
@@ -429,6 +448,8 @@ pub fn apply(
     if !open {
         return Err(Error::Conflict);
     }
+    let commitment = super::commitments::load(&parent_tx, id.graph)?;
+    let expected = bound_lookup(dir, id.graph, commitment.as_ref())?;
     let mut db = Store::open(&dir.join(DB))?;
     let tx = db
         .connection
@@ -439,10 +460,13 @@ pub fn apply(
     }
     let keys = id.ids()?;
     let existing = find(&tx, id.graph)?;
-    let (code, packet) = match (&existing, decision) {
+    if existing != expected {
+        return Err(Error::Storage);
+    }
+    let (code, phase, packet) = match (&existing, decision) {
         (None, None) => {
             pending(&tx, id, &keys)?;
-            (PENDING, original)
+            (PENDING, 1, original)
         }
         (Some(r), None) if r.pending == original => return existing.ok_or(Error::Storage),
         (Some(r), Some(d)) if r.pending == original && r.applied.as_deref() == Some(d.packet) => {
@@ -450,7 +474,7 @@ pub fn apply(
         }
         (Some(r), Some(d)) if r.applied.is_none() && r.pending == original => {
             consume(&tx, id, &keys, &d, now)?;
-            (APPLIED, d.packet)
+            (APPLIED, 2, d.packet)
         }
         _ => return Err(Error::Conflict),
     };
@@ -461,6 +485,10 @@ pub fn apply(
         params![code, id.graph, packet, stamp],
     )?;
     let result = find(&tx, id.graph)?.ok_or(Error::Storage)?;
+    // Publish the parent fence first. An interruption between commits produces a detectable
+    // incomplete pair of stores and cannot authorize another fixture append.
+    super::commitments::append(&parent_tx, id.graph, phase, packet)?;
+    parent_tx.commit()?;
     tx.commit()?;
     Ok(result)
 }

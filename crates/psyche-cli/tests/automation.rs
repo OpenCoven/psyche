@@ -373,6 +373,16 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
+    fn database_snapshot(source: &Path, dest: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        rusqlite::Connection::open(source)
+            .unwrap()
+            .execute("VACUUM INTO ?", [dest.to_str().unwrap()])
+            .unwrap();
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn protected_continuation_recovers_its_original_lane_and_consumes_once() {
         let mut c = Case::new();
@@ -391,6 +401,14 @@ mod unix {
         let packet_file = c.file("original.json", &packet);
         let pair = c.call("adopt", Some(&packet_file));
         assert_eq!(pair["status"], "result_available", "{pair}");
+        let parent_path = c.dir.path().join("data/automation.sqlite3");
+        let parent_version = || {
+            rusqlite::Connection::open(&parent_path)
+                .unwrap()
+                .pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(parent_version(), 1);
         let receipt = c.file("settle.json", &c.settle(&pair["result"]));
         let i = &packet["invocation"];
         let now = OffsetDateTime::now_utc();
@@ -403,6 +421,16 @@ mod unix {
         assert_eq!(
             c.call("verify", Some(&receipt))["status"],
             "correlation_conflict"
+        );
+        assert_eq!(parent_version(), 2);
+        let protected_name = "automation-protected-step.sqlite3";
+        let home = c.dir.path().join("data");
+        let pending_snapshot = c.dir.path().join("pending-snapshot.sqlite3");
+        database_snapshot(&home.join(protected_name), &pending_snapshot);
+        let commitment = format!("sha256:{}", digest_of(&pending));
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["protectedStepDigest"],
+            commitment
         );
         let mut approved = pending.clone();
         approved["phase"] = json!("approved");
@@ -449,8 +477,45 @@ mod unix {
             c.call("verify", Some(&receipt))["status"],
             "correlation_conflict"
         );
+        // A positive parent approval fence with a pre-consumption adjunct can never reopen
+        // as eligible, including after offline restoration before aggregate settlement.
+        let restored = c.dir.path().join("restored");
+        psyche_store::prepare_data_dir(&restored).unwrap();
+        for name in ["automation.sqlite3", "automation-pair-host.sqlite3"] {
+            database_snapshot(&home.join(name), &restored.join(name));
+        }
+        fs::copy(&pending_snapshot, restored.join(protected_name)).unwrap();
+        let mut recovery = conf.clone();
+        recovery["data_dir"] = json!(restored);
+        fs::write(&c.config, toml::to_string(&recovery).unwrap()).unwrap();
+        assert_eq!(
+            c.call("protected-step", Some(&approval))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(c.call("protected-count", None)["count"], 0);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
         let receipt = c.file("approved-terminal.json", &c.settle(&pair["result"]));
         assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        let parent_db = rusqlite::Connection::open(&parent_path).unwrap();
+        let commitments = parent_db
+            .prepare("SELECT digest FROM protected_commitments WHERE execution=? ORDER BY phase")
+            .unwrap()
+            .query_map([pair["executionId"].as_str().unwrap()], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let terminal: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(
+            commitments,
+            [
+                commitment.clone(),
+                format!("sha256:{}", digest_of(&approved)),
+                format!("sha256:{}", digest_of(&terminal))
+            ]
+        );
+        drop(parent_db);
         conf["extensions"]["psyche.automation.protected-step.v1"]["enabled"] = json!(false);
         fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
         assert_eq!(c.call("protected-lookup", Some(&p))["status"], "applied");
@@ -459,6 +524,40 @@ mod unix {
             c.call("protected-step", Some(&p))["status"],
             "admissions_disabled"
         );
+        // Cold restore with a missing or older adjunct refuses the stored terminal even
+        // though both authenticated workers and the original aggregate receipt are intact.
+        fs::remove_file(restored.join("automation.sqlite3")).unwrap();
+        database_snapshot(
+            &home.join("automation.sqlite3"),
+            &restored.join("automation.sqlite3"),
+        );
+        recovery["extensions"]["psyche.automation.protected-step.v1"]["enabled"] = json!(false);
+        fs::write(&c.config, toml::to_string(&recovery).unwrap()).unwrap();
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "storage_unavailable"
+        );
+        fs::remove_file(restored.join(protected_name)).unwrap();
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["status"],
+            "storage_unavailable"
+        );
+        assert_eq!(
+            c.call("verify", Some(&receipt))["status"],
+            "storage_unavailable"
+        );
+        assert!(!restored.join(protected_name).exists());
+        database_snapshot(&home.join(protected_name), &restored.join(protected_name));
+        assert_eq!(
+            c.call("lookup", Some(&packet_file))["protectedStepDigest"],
+            commitment
+        );
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(c.call("protected-count", None)["count"], 1);
     }
     #[test]
     fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {

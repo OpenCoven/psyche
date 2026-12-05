@@ -7,6 +7,7 @@ const RESERVATIONS: &str = "CREATE TABLE reservations (producer TEXT NOT NULL, i
 const TERMINALS: &str = "CREATE TABLE terminals (execution TEXT PRIMARY KEY NOT NULL REFERENCES reservations(execution), receipt BLOB NOT NULL) STRICT";
 const ENTRIES: &str = "CREATE TABLE entries (entry INTEGER PRIMARY KEY, execution TEXT NOT NULL UNIQUE, packet BLOB NOT NULL, producer TEXT NOT NULL, invocation TEXT NOT NULL, attempt TEXT NOT NULL, UNIQUE(producer,invocation), UNIQUE(producer,attempt)) STRICT";
 const RESULTS: &str = "CREATE TABLE results (entry INTEGER PRIMARY KEY REFERENCES entries(entry), result BLOB NOT NULL) STRICT";
+const LEDGER_V2: &[&str] = &[commitments::TABLE, RESERVATIONS, TERMINALS];
 const LEDGER: &[&str] = &[RESERVATIONS, TERMINALS];
 const HOST: &[&str] = &[ENTRIES, RESULTS];
 
@@ -46,7 +47,12 @@ fn records(db: &Connection) -> Result<Vec<String>> {
 }
 fn validate(db: &Connection, ddl: &[&str]) -> Result<()> {
     let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != 1 || records(db)? != ddl {
+    let expected = match version {
+        1 => ddl,
+        2 if ddl == LEDGER => LEDGER_V2,
+        _ => return Err(Error::Storage),
+    };
+    if records(db)? != expected {
         return Err(Error::Storage);
     }
     Ok(())
@@ -76,7 +82,7 @@ fn writer(path: &Path, ddl: &[&str]) -> Result<Connection> {
         let version: u32 = check.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
             0 if records(&check)?.is_empty() => {}
-            1 => validate(&check, ddl)?,
+            1 | 2 => validate(&check, ddl)?,
             _ => return Err(Error::Storage),
         }
     }
@@ -128,6 +134,8 @@ pub struct Reservation {
     pub permit: Vec<u8>,
     /// UTC Unix milliseconds at reservation under the SQLite lock.
     pub admitted_ms: i64,
+    /// Positive continuation commitment for participated graphs.
+    pub continuation: Option<commitments::Commitment>,
     /// Previously verified, immutable receipt to recheck with current trust.
     pub receipt: Option<Vec<u8>>,
 }
@@ -146,12 +154,16 @@ fn find(db: &Connection, a: &Association<'_>) -> Result<Option<Reservation>> {
     }
     let res = Reservation {
         first: false,
+        continuation: commitments::load(db, r.get_ref(4)?.as_str().map_err(|_| Error::Storage)?)?,
         original_pin: r.get(3)?,
         permit: r.get(6)?,
         admitted_ms: r.get(7)?,
         execution: r.get(4)?,
         receipt: r.get(5)?,
     };
+    if let Some(c) = &res.continuation {
+        c.check_terminal(res.receipt.as_deref())?;
+    }
     let suffix = res
         .execution
         .strip_prefix("psyche-execution:")
@@ -216,6 +228,7 @@ pub fn reserve(
     Ok(Reservation {
         execution,
         first: true,
+        continuation: None,
         original_pin: a.pin.to_vec(),
         permit: permit.to_vec(),
         admitted_ms,
@@ -225,7 +238,7 @@ pub fn reserve(
 
 /// Commits one already verified receipt, after rechecking the immutable association in the same transaction.
 pub fn retain(dir: &Path, a: &Association<'_>, id: &str, receipt: &[u8]) -> Result<()> {
-    retain_checked(dir, a, id, receipt, || Ok(()))
+    retain_checked(dir, a, id, receipt, None, false)
 }
 
 /// Rechecks the signed continuation snapshot under the same lock that opens a pending step.
@@ -236,14 +249,7 @@ pub fn retain_with_continuation(
     receipt: &[u8],
     checked: Option<&protected::Record>,
 ) -> Result<()> {
-    retain_checked(dir, a, id, receipt, || {
-        if protected::lookup(dir, id)?.as_ref() != checked
-            || checked.is_some_and(|r| r.applied.is_none())
-        {
-            return Err(Error::Conflict);
-        }
-        Ok(())
-    })
+    retain_checked(dir, a, id, receipt, checked, true)
 }
 
 fn retain_checked(
@@ -251,20 +257,29 @@ fn retain_checked(
     a: &Association<'_>,
     id: &str,
     receipt: &[u8],
-    check: impl FnOnce() -> Result<()>,
+    checked: Option<&protected::Record>,
+    pair: bool,
 ) -> Result<()> {
     let mut db = writer(&dir.join("automation.sqlite3"), LEDGER)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let res = find(&tx, a)?.ok_or(Error::Conflict)?;
-    if res.execution != id {
+    if res.execution != id || (!pair && res.continuation.is_some()) {
         return Err(Error::Conflict);
+    }
+    if pair {
+        let latest = protected::bound_lookup(dir, id, res.continuation.as_ref())?;
+        if latest.as_ref() != checked || latest.is_some_and(|r| r.applied.is_none()) {
+            return Err(Error::Conflict);
+        }
     }
     if let Some(original) = res.receipt {
         if original != receipt {
             return Err(Error::Conflict);
         }
     } else {
-        check()?;
+        if res.continuation.is_some() {
+            commitments::append(&tx, id, 3, receipt)?;
+        }
         tx.execute("INSERT INTO terminals VALUES (?,?)", params![id, receipt])?;
     }
     tx.commit()?;
@@ -290,6 +305,7 @@ impl HostEntry {
         let reservation = lookup(dir, assoc)?.ok_or(Error::Conflict)?;
         if reservation.execution != id
             || reservation.receipt.is_some()
+            || reservation.continuation.is_some()
             || reservation.original_pin != assoc.pin
         {
             return Err(Error::Conflict);
@@ -360,5 +376,6 @@ pub fn host_count(dir: &Path) -> Result<u64> {
     u64::try_from(count).map_err(|_| Error::Storage)
 }
 
+pub mod commitments;
 pub mod pair;
 pub mod protected;

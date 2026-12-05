@@ -246,6 +246,14 @@ fn process(
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
+    let protected_record = if packet.workers().is_some() {
+        store::protected::bound_lookup(dir, id, reservation.continuation.as_ref())?
+    } else {
+        if reservation.continuation.is_some() {
+            return Err(store::Error::Storage.into());
+        }
+        None
+    };
     let observed = if packet.workers().is_some() {
         if reservation.first
             && pair::launch(
@@ -284,21 +292,28 @@ fn process(
     };
     packet.check_result(id, &result)?;
     let mut report = json!({"status":"result_available","executionId":id,"result":result,"pinDigest":packet.pin_digest()?});
+    let protected_time =
+        if let (Some(c), Some(record)) = (&reservation.continuation, &protected_record) {
+            report["protectedStepDigest"] = json!(c.pending);
+            protected::recover(dir, trust, packet, id, &result, record)?
+        } else {
+            None
+        };
     // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
     let original = reservation
         .receipt
         .as_deref()
         .map(|raw| Terminal::verify(raw, trust, OffsetDateTime::now_utc()))
         .transpose()?;
-    let mut continuation = None;
+
     for verified in original.iter().chain(terminal) {
         if verified.packet.bytes()? != bytes {
             return Err(wire::Error::Conflict.into());
         }
         verified.after_admission(at_millis(reservation.admitted_ms)?)?;
         verified.check_host(&result)?;
-        if packet.workers().is_some() {
-            continuation = protected::settlement(dir, trust, verified, id, &result)?;
+        if protected_record.is_some() {
+            verified.after_admission(protected_time.ok_or(wire::Error::Conflict)?)?;
         }
         report["status"] = json!("verified");
         report["receiptId"] = json!(verified.receipt_id()?);
@@ -317,7 +332,7 @@ fn process(
     if let Some(verified) = terminal {
         let bytes = verified.bytes()?;
         if packet.workers().is_some() {
-            store::retain_with_continuation(dir, &assoc, id, &bytes, continuation.as_ref())?;
+            store::retain_with_continuation(dir, &assoc, id, &bytes, protected_record.as_ref())?;
         } else {
             store::retain(dir, &assoc, id, &bytes)?;
         }

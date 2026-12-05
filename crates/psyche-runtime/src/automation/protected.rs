@@ -171,31 +171,29 @@ fn observation(
     Ok((applied, consumed_at))
 }
 
-pub(super) fn settlement(
+pub(super) fn recover(
     dir: &Path,
     trust: &Trust,
-    terminal: &Terminal,
+    packet: &Packet,
     execution: &str,
     result: &Value,
-) -> Result<Option<ledger::Record>, Error> {
-    let Some(record) = ledger::lookup(dir, execution)? else {
-        return Ok(None);
-    };
+    record: &ledger::Record,
+) -> Result<Option<OffsetDateTime>, Error> {
     let pending = Step::verify(&record.pending, trust, OffsetDateTime::now_utc())?;
     let c = &pending.correlation;
     require(
         pending.decision_ref.is_none()
-            && terminal.packet.pin_bytes()? == pending.original_pin
-            && terminal.packet.identity()?
-                == (&c.producer_instance, &c.invocation_id, &c.attempt_id)
+            && packet.pin_bytes()? == pending.original_pin
+            && packet.identity()? == (&c.producer_instance, &c.invocation_id, &c.attempt_id)
             && c.graph_id == execution
             && result["workers"][1]["assignmentDigest"] == c.lane_id,
     )?;
-    let (_, time) = observation(dir, trust, &pending, &record)?;
-    let committed = time.ok_or(wire::Error::Conflict)?;
-    // Producer receipt timestamps are millisecond precision.
-    let ms =
-        i64::try_from(committed.unix_timestamp_nanos() / 1_000_000).map_err(|_| Error::Host)?;
-    terminal.after_admission(at_millis(ms)?)?;
-    Ok(Some(record))
+    let (_, time) = observation(dir, trust, &pending, record)?;
+    time.map(|committed| {
+        // Producer receipt timestamps use millisecond precision.
+        let ms =
+            i64::try_from(committed.unix_timestamp_nanos() / 1_000_000).map_err(|_| Error::Host)?;
+        at_millis(ms)
+    })
+    .transpose()
 }
