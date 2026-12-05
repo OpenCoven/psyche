@@ -327,6 +327,54 @@ mod unix {
         v
     }
     #[test]
+    fn retention_report_requires_opt_in_and_reopens_after_disabling_it() {
+        let mut c = Case::new();
+        let descriptor = json!({"profile":"coven.psyche.invocation.v1","runtime":"psyche","operation":"retention-report","maxTextBytes":4096,"capabilities":["analysis.read"],"inputPath":"retention.txt"});
+        let packet = &mut c.receipt["packet"];
+        packet["request"] = json!({"operation":"retention-report","text":"Project: Control\nRequired retention: 17 days\nConfigured retention: 12 days\n"});
+        let rt = &mut packet["executionBinding"]["runtime"];
+        rt["descriptorVersion"] = json!("retention-report.1");
+        rt["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(packet);
+        c.receipt["receiptEvidence"]["runtime"]["descriptorVersion"] = json!("retention-report.1");
+        c.receipt["receiptEvidence"]["runtime"]["descriptorDigest"]["value"] =
+            json!(digest_of(&descriptor));
+        let p = c.file("packet.json", &c.receipt["packet"]);
+        let unread_query = c.dir.path().join("unread-query.json");
+        assert_eq!(
+            c.events_file(&p, &unread_query),
+            json!({"status":"unsupported_event_profile"})
+        );
+        assert_eq!(
+            c.call("host-count", None)["operationDescriptors"],
+            json!(["sha256-text.1"])
+        );
+        assert_eq!(c.call("adopt", Some(&p))["status"], "admissions_disabled");
+        assert_eq!(c.count(), 0);
+        let mut config: toml::Value =
+            toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        config["extensions"]["psyche.automation.v1"]
+            .as_table_mut()
+            .unwrap()
+            .insert("allowRetentionReport".into(), true.into());
+        fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            c.call("host-count", None)["operationDescriptors"],
+            json!(["sha256-text.1", "retention-report.1"])
+        );
+        let first = c.call("adopt", Some(&p));
+        assert_eq!(
+            first["result"]["report"],
+            "Required retention: 17 days\nConfigured retention: 12 days\nRetention shortfall: 5 days\n"
+        );
+        let receipt = c.file("receipt.json", &c.settle(&first["result"]));
+        c.write_config(&c.pin);
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
     fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
         let c = Case::new();
         let profile = "coven.psyche.two-lane-digest.v1";

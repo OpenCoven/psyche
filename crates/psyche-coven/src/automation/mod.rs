@@ -1,6 +1,7 @@
 //! Owner-pinned, offline verification of the bounded Coven automation profile.
 mod admission;
 pub mod pair;
+mod retention;
 mod schema;
 mod terminal;
 
@@ -63,6 +64,9 @@ pub struct Trust {
     /// Whether previously unseen attempts may reserve a digest execution.
     #[serde(default = "enabled", rename = "allowFresh")]
     pub allow_fresh: bool,
+    /// Opt in to new retention-report executions on this local installation.
+    #[serde(default, rename = "allowRetentionReport")]
+    pub allow_retention_report: bool,
     /// Current and historical public producer pins.
     pub pins: Vec<Pin>,
 }
@@ -242,7 +246,11 @@ impl Packet {
             expected[k] = b["base"][k].clone();
         }
         require(i == &expected, Error::Conflict)?;
-        let fresh_until = validate_grant(b, decision, workers.as_ref())?;
+        let operation = text(r, "operation")?;
+        let fresh_until = validate_grant(b, decision, operation, workers.as_ref())?;
+        if operation == "retention-report" {
+            retention::report(text(r, "text")?)?;
+        }
         Ok(Self {
             value,
             pin: pin.clone(),
@@ -304,42 +312,78 @@ impl Packet {
         let i = &self.value["invocation"];
         json!({"profile":"psyche.automation.result.v1","producerInstance":i["producerInstance"],"invocationKey":i["invocationKey"],"attemptId":i["attemptId"],"requestDigest":i["requestDigest"],"executionId":execution_id,"outputDigest":output_digest})
     }
+    /// Whether this packet names the opt-in retention operation.
+    pub fn is_retention_report(&self) -> bool {
+        self.value["request"]["operation"] == "retention-report"
+    }
+    /// Computes the result of the exact operation covered by the signed descriptor.
+    pub fn observed_result(&self, id: &str) -> Result<Value> {
+        if self.is_retention_report() {
+            let report = retention::report(text(&self.value["request"], "text")?)?;
+            let mut result = self.result(id, &format!("sha256:{}", hex_digest(report.as_bytes())));
+            result["report"] = Value::String(report);
+            Ok(result)
+        } else {
+            Ok(self.result(id, &format!("sha256:{}", hex_digest(self.input()?))))
+        }
+    }
     /// Checks a stored result against full correlation and the deterministic public-byte operation.
     pub fn check_result(&self, id: &str, result: &Value) -> Result<()> {
         if self.workers().is_some() {
             return self.check_pair_result(id, result);
         }
-        require(
-            result == &self.result(id, &format!("sha256:{}", hex_digest(self.input()?))),
-            Error::Conflict,
-        )
+        require(result == &self.observed_result(id)?, Error::Conflict)
     }
 }
 
 fn validate_grant(
     b: &Value,
     decision: OffsetDateTime,
+    operation: &str,
     workers: Option<&pair::Workers>,
 ) -> Result<OffsetDateTime> {
     let a = &b["authorization"];
     let f = &b["familiar"];
     let caps = json!(["analysis.read"]);
     let requested = json!({"requested":caps,"granted":caps,"denied":[],"degraded":[]});
-    let (version, descriptor) = match workers {
-        Some(workers) => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
-        None => (
-            "sha256-text.1",
-            json!({"profile":PROFILE,"runtime":"psyche","operation":"sha256","maxTextBytes":4096,"capabilities":caps}),
-        ),
+    let (version, descriptor) = match (workers, operation) {
+        (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
+        (None, "sha256" | "retention-report") => {
+            let version = if operation == "sha256" {
+                "sha256-text.1"
+            } else {
+                "retention-report.1"
+            };
+            let mut descriptor = json!({"profile":PROFILE,"runtime":"psyche","operation":operation,"maxTextBytes":4096,"capabilities":caps});
+            if operation == "retention-report" {
+                descriptor["inputPath"] = json!("retention.txt");
+            }
+            (version, descriptor)
+        }
+        _ => return Err(Error::Grant),
     };
     let runtime = json!({"runtimeId":"psyche","descriptorVersion":version,"descriptorDigest":digest_value(&hex_digest(&canonical(&descriptor)?)),"capabilities":caps,"selectionRationale":"exact_requirement_match"});
+    let authorized_dispatch = match a["operation"].as_str() {
+        Some("automation.dispatch.scheduled") => true,
+        Some("automation.dispatch.mission") if operation == "retention-report" => {
+            let mission = text(&b["base"], "automationId")?;
+            let suffix = mission.strip_prefix("mission-").unwrap_or("");
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && b["base"]["occurrenceId"] == format!("occ-{mission}")
+                && b["base"]["adoptionKey"] == format!("psyche:{mission}")
+        }
+        _ => false,
+    };
     require(
         b["capabilities"] == requested
             && b["runtime"] == runtime
             && b["risk"] == json!({"riskClass":"R0","sideEffectClass":"local_read"})
             && b["approval"]["requirement"] == "not_required"
             && a["outcome"] == "permit"
-            && a["operation"] == "automation.dispatch.scheduled"
+            && authorized_dispatch
             && a["replayState"] == "fresh"
             && b["principal"]["authenticationState"] == "authenticated"
             && a["decisionId"] == b["threads"]["decisionId"]
