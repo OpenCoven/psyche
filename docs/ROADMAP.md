@@ -34,6 +34,8 @@ Psyche’s owner-local reader shipped in #101 and the Coven subscriber shipped i
 
 ## Progress site milestones
 
+The 5 December local build passed all 11 renderer tests. Seven pages loaded at desktop and mobile widths. The page checks delivered SHAs against main, lists current PR heads and owners, and marks outdated or unavailable evidence. BunsDev owns protected delivery of the renderer and the decision to host it. Before publication, confirm the deployed revision and reproduce a previous snapshot restore. [Live snapshot and owner](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173)
+
 | Milestone | Depends on | Proposed owner | Acceptance |
 |---|---|---|---|
 | Documentation preview | Linked handoff and queue evidence | Nova | Starting at AGENTS.md, a fresh reader finds one delivery and its proof, one qualified head, and one blocker with its owner and next test. |

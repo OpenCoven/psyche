@@ -1,5 +1,9 @@
 # Implement authenticated restart across Coven and Psyche
 
+## 5 December owner checkpoint
+
+The retained #107 rehearsal patch reproduces the source against Psyche main `3accdd39908f33bb922a3d2aea8aa51ccc1ef143`. The 18 adapter and CLI cases passed. A fresh signed request after disabling opt-in returned `admissions_disabled` and left the original verified record intact. BunsDev owns the new signed source and evidence-only child. The Coven and Compass owners still need to select the supported evaluator and receipt authority. [Rehearsal evidence](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7433626762) · [Evaluator decision](https://github.com/OpenCoven/coven-compass/issues/35#issuecomment-7432400329)
+
 The approved design is the shared acceptance contract for the two branches. Deliver one producer PR under Coven #1879 and one consumer PR under Psyche #93. Keep the existing #83 evidence change independently deliverable. [Trust contract](../specs/2026-12-02-automation-restart-design.md)
 
 ## Delivered baseline and remaining acceptance
@@ -8,7 +12,7 @@ Use this plan as the historical implementation record. The single-worker canary,
 
 Psyche’s owner-local reader shipped in #101 and the Coven subscriber shipped in #1884. On macOS arm64, installed Psyche `3accdd39908f33bb922a3d2aea8aa51ccc1ef143` and Coven `d30ec240883cbe810667be8a583c5ab9e593b429` resumed sequences 1–3 across restart. Foreign and expired cursors preserved the checkpoint, and explicit reset recovered the same prefix. With Coven stopped, Psyche verified the original signed receipt. Independent host counts were 0 before dispatch, 1 after dispatch and 1 after recovery. Both predecessor compatibility controls passed. [Subscriber delivery](https://github.com/OpenCoven/coven/pull/1884) · [Delivered replay and rollback evidence](https://github.com/OpenCoven/psyche/issues/97#issuecomment-7433961399)
 
-The delivered Coven #1891 and Psyche #114 pair demonstrated narrowed grants, one entry per worker and original receipt recovery after restart. The #98 Coven, Threads and Psyche owners still need authenticated proposal and approval consumption on the live graph. #99’s Coven automation and worker-host owners owe paired stop and containment across restart. #107’s Psyche, Coven and Compass owners owe the installed mission evaluator and agreed pins. [Delivered pair](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7427004733) · [Proposal and approval gap](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7429246660) · [Cancellation](https://github.com/OpenCoven/psyche/issues/99) · [Retention evaluator](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7425887126)
+Coven #1891 at `b956a8cd6f49f6ba8a916c66ca7ae1a33229356b` and Psyche #101 at `a847a93d898b54e9ee5d944f4fb3fe904990221f`, which includes the #114 runtime, demonstrated narrowed grants, one entry per worker and original receipt recovery after restart. The #98 Coven, Threads and Psyche owners still need authenticated proposal and approval consumption on the live graph. #99’s Coven automation and worker-host owners owe paired stop and containment across restart. #107’s Psyche, Coven and Compass owners owe the installed mission evaluator and agreed pins. [Delivered pair](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7427004733) · [Proposal and approval gap](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7429246660) · [Cancellation](https://github.com/OpenCoven/psyche/issues/99) · [Earlier retention candidate](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7425887126) · [December 5 retention rehearsal](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7433626762)
 
 ## Common wire format
 
