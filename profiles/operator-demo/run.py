@@ -15,11 +15,9 @@ import sys
 import tarfile
 import tempfile
 
-from replay import Replay, evidence
+from replay import BUILD, PRODUCER, DIGEST, UUID, VERIFICATION, Replay, evidence
 from runtime_demo import run_subscriber
 
-BUILD = "dfd4b3cf2f06c7d415e647f778f007c6042fdbba"
-PRODUCER = "557c579ed19f97e4177d4a6760e183eab1df11b2"
 ARCHIVES = {
     ("Darwin", "arm64"): ("aarch64-apple-darwin", "9256f1ff1b8a907d9f713d04c1eb984938ad843a5a766e283cf19760cb146d1a"),
     ("Linux", "x86_64"): ("x86_64-unknown-linux-gnu", "bdd7a63ce527df07982c0cda9084cf4744bcf11c66bc01fd2d8a1fe153fe405c"),
@@ -36,9 +34,9 @@ def require(condition, message):
 
 
 def prepare_build(checkout, root):
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True, stderr=subprocess.PIPE).strip()
     require(head == BUILD, f"Build checkout must be at {BUILD}")
-    status = subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], cwd=checkout)
+    status = subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], cwd=checkout, stderr=subprocess.PIPE)
     require(not status, "Use a clean, dedicated Build checkout")
     require((checkout / "node_modules/tsx/dist/loader.mjs").is_file(), "Install Build's frozen pnpm dependencies first")
     installed = checkout / "node_modules/.pnpm/lock.yaml"
@@ -72,7 +70,7 @@ def build_cli():
     repo = Path(__file__).resolve().parents[2]
     output = subprocess.check_output(
         ["cargo", "build", "--locked", "-p", "psyche-cli", "--bin", "psyche", "--message-format=json-render-diagnostics"],
-        cwd=repo, text=True,
+        cwd=repo, text=True, stderr=subprocess.PIPE,
     )
     for line in output.splitlines():
         message = json.loads(line)
@@ -100,11 +98,11 @@ def sign_sample(canary, root, lane, keys, native):
 def command(psyche, root, native, label, args, expected, exit_code, replay):
     proc = subprocess.run([psyche, "--config", root / "psyche.toml", "verification", *args],
                           cwd=root, capture_output=True, timeout=30)
-    require(proc.returncode == exit_code, f"{label}: expected exit {exit_code}, got {proc.returncode}: "
-            + proc.stderr.decode(errors="replace")[:400])
+    require(proc.returncode == exit_code, f"{label}: unexpected exit status")
     view = json.loads(proc.stdout)
+    evidence(view)
     decision = (view["result"], view["code"])
-    require(decision == expected and view["redispatch"] is False, f"{label}: unexpected verification decision {decision}")
+    require(decision == expected and view["redispatch"] is False, f"{label}: unexpected verification decision")
     require((view["task_id"], view["action_id"], view["idempotency_key"]) == (native.task, native.action, native.key),
             f"{label}: native correlation changed")
     require(view["native_outcome"] == ("ambiguous" if native.ambiguous else "terminal"), f"{label}: native outcome changed")
@@ -121,6 +119,8 @@ def prepare_lane(psyche, root, node, canary, fixture, keys, ambiguous, replay):
     lane.mkdir()
     request = root / "request.json"
     native = canary.NativeAction(lane / "native", node, fixture, request.read_bytes(), ambiguous)
+    require(UUID.fullmatch(native.task) and UUID.fullmatch(native.action), "Unexpected native identifier")
+    require(native.state in ("unknown", "succeeded"), "Unexpected native state")
     sign_sample(canary, root, lane, keys, native)
     before = native.check_unchanged()
     print(f"\n{name}  native task={native.task}  action={native.action}")
@@ -143,7 +143,8 @@ def prepare_lane(psyche, root, node, canary, fixture, keys, ambiguous, replay):
 
 
 def show_command(psyche, root, verification_id):
-    return shlex.join([str(psyche), "--config", str(root / "psyche.toml"), "verification", "show", verification_id])
+    return shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "--reopen", str(root / "psyche.toml"),
+                       "--psyche", str(psyche), "--inspect", verification_id])
 
 
 class PresenterQuit(Exception):
@@ -208,13 +209,14 @@ def present_lane(psyche, root, native, verification_id, step, replay):
             checkpoint(psyche, root, verification_id, "Quarantined conflict")
     after = native.check_unchanged()
     require(before == after, "Build changed while verifying")
+    require(DIGEST.fullmatch(after["journal_digest"]), "Unexpected journal digest")
     print(f"  Original receipt {receipt_digest}\n  Unchanged Build journal {after['journal_digest']}")
 
 
 def inspect_saved(psyche, config):
     def read(*args):
         return json.loads(subprocess.check_output(
-            [psyche, "--config", config, "verification", *args], timeout=30,
+            [psyche, "--config", config, "verification", *args], timeout=30, stderr=subprocess.PIPE,
         ))
 
     entries = read("list")["entries"]
@@ -243,7 +245,10 @@ def main():
     parser.add_argument("--coven", type=Path, help="archived signed Coven #1884 demo executable")
     parser.add_argument("--coven-qualifier", type=Path, help="pinned qualify-psyche-events.py from Coven #1884")
     parser.add_argument("--export", type=Path, help="write a bounded redacted recording for the browser")
+    parser.add_argument("--inspect", metavar="ID", help="show one public decision from a reopened session")
     args = parser.parse_args()
+    if args.inspect and (not args.reopen or not VERIFICATION.fullmatch(args.inspect)):
+        parser.error("--inspect requires --reopen and a verification ID")
     if bool(args.coven) != bool(args.coven_qualifier):
         parser.error("--coven and --coven-qualifier must be used together")
     if args.reopen and (args.step or args.keep or args.export or args.coven):
@@ -251,7 +256,13 @@ def main():
     os.umask(0o077)
     cli = args.psyche.resolve(strict=True) if args.psyche else build_cli()
     if args.reopen:
-        inspect_saved(cli, args.reopen.resolve(strict=True))
+        config = args.reopen.resolve(strict=True)
+        if args.inspect:
+            result = subprocess.run([cli, "--config", config, "verification", "show", args.inspect],
+                                    capture_output=True, check=True, timeout=30)
+            print(json.dumps(evidence(json.loads(result.stdout)), indent=2))
+        else:
+            inspect_saved(cli, config)
         return 0
     destination = args.export.absolute() if args.export else None
     coven = args.coven.resolve(strict=True) if args.coven else None
@@ -325,6 +336,6 @@ if __name__ == "__main__":
         # Native canary subprocesses capture stderr. Identify a missing host identity without printing child data.
         if error.stderr and b"No user exists for uid" in error.stderr:
             sys.exit("Demo stopped: OpenSSH could not resolve the current OS user ID")
-        sys.exit(f"Demo stopped: {error}")
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        sys.exit(f"Demo stopped: {error}")
+        sys.exit("Demo stopped: fixture or verification failed. Child diagnostics withheld.")
+    except Exception:
+        sys.exit("Demo stopped: fixture or verification failed. Child diagnostics withheld.")

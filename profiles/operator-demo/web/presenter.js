@@ -61,6 +61,8 @@ function render() {
   byId("step-title").textContent = step.title;
   byId("handler-count").textContent = step.handler_calls;
   const result = step.evidence;
+  const fields = Object.keys(result).length;
+  byId("proof-summary").textContent = fields + (fields === 1 ? " field" : " fields");
   byId("decision").textContent = result.code ? result.result + " / " + result.code : "Sequences " + result.sequences.join(" → ");
   const signed = selection === "lost-ack"
     ? "The signed evidence binds the original receipt to this action. The outcome remains ambiguous and requires reconciliation."

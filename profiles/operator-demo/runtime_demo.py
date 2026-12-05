@@ -28,10 +28,14 @@ def run_subscriber(psyche, coven, qualifier):
     if len(result.stdout) > 8192:
         raise ValueError("Coven subscriber returned an oversized report")
     observed = json.loads(result.stdout)
+    return subscriber_chapter(observed, digest(psyche))
+
+
+def subscriber_chapter(observed, psyche_digest):
     expected = {
         "sequences": [1, 2, 3], "hostCounts": [0, 1], "expired": "CURSOR_EXPIRED",
         "foreign": "ADOPTION_REPLAY_MISMATCH", "reset": "same_prefix",
-        "covenSha256": COVEN_SHA, "psycheSha256": digest(psyche),
+        "covenSha256": COVEN_SHA, "psycheSha256": psyche_digest,
     }
     if any(observed.get(key) != value for key, value in expected.items()):
         raise ValueError("Installed subscriber did not reproduce the pinned evidence")

@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 
-from replay import MAX_BYTES, SCHEMA
+from replay import MAX_BYTES, validate_record
 
 HERE = Path(__file__).resolve().parent
 SITE = HERE.parents[1] / "site/assets"
@@ -26,9 +26,7 @@ def read_record(path):
     if len(data) > MAX_BYTES:
         raise ValueError("Recording exceeds 64 KiB")
     record = json.loads(data)
-    if not isinstance(record, dict) or record.get("schema") != SCHEMA:
-        raise ValueError("Expected a Psyche operator recording")
-    return record
+    return validate_record(record)
 
 
 def serve(path, port, follow):
@@ -43,7 +41,7 @@ def serve(path, port, follow):
             if self.path == "/recording.json":
                 try:
                     record = read_record(path)
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     if not follow:
                         self.send_error(422, "Recording unavailable")
                         return
@@ -85,5 +83,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         serve(args.recording.absolute(), args.port, args.follow)
-    except (OSError, ValueError) as error:
-        parser.exit(1, f"Presenter could not open the recording: {error}\n")
+    except (OSError, ValueError, RecursionError):
+        parser.exit(1, "Presenter could not open a valid public recording.\n")

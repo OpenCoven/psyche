@@ -33,8 +33,7 @@
 .presenter dl { padding: 12px 14px; background: #f7f3fb; border-radius: 8px; }
 .presenter dt { font-size: .82rem; font-weight: 650; }
 .presenter dd { margin: 4px 0 0; font: .78rem/1.5 'JetBrains Mono', monospace; overflow-wrap: anywhere; }
-#proof { margin-top: 20px; }
-#proof summary { cursor: pointer; font-weight: 650; }
+#proof { margin-top: 20px; --disclosure-ring: #6748a0; }
 .presenter pre { margin: 9px 0; background: #f7f3fb; padding: 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: .8rem/1.55 'JetBrains Mono', monospace; }
 .controls { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 22px; }
 .controls button:disabled { cursor: default; opacity: .45; }

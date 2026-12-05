@@ -8,6 +8,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 
+from replay import evidence
+
 
 def require(condition, message):
     if not condition:
@@ -16,7 +18,7 @@ def require(condition, message):
 
 def inspect(config, *args):
     command = ["psyche", "--config", config, "verification", *args]
-    return json.loads(subprocess.check_output(command, timeout=30))
+    return json.loads(subprocess.check_output(command, timeout=30, stderr=subprocess.PIPE))
 
 
 def operator_handoff(config):
@@ -25,6 +27,7 @@ def operator_handoff(config):
     require(listing["next_after"] is None and len(listing["entries"]) == 2, "Expected two registrations")
     histories = {}
     for entry in listing["entries"]:
+        evidence(entry)
         report = inspect(config, "history", entry["verification_id"])
         require(report["summary"] == entry, "History and list summaries differ")
         require(entry["verification_id"] not in histories, "Duplicate verification")

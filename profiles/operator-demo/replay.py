@@ -6,6 +6,12 @@ import re
 import shlex
 import tempfile
 
+from runtime_demo import subscriber_chapter
+
+BUILD = "dfd4b3cf2f06c7d415e647f778f007c6042fdbba"
+PRODUCER = "557c579ed19f97e4177d4a6760e183eab1df11b2"
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+VERIFICATION = re.compile(r"vfy_[0-9a-f]{64}")
 SCHEMA = "psyche.operator-replay.v1"
 MAX_BYTES = 64 * 1024
 IDENTIFIER = re.compile(r"[A-Za-z0-9:_-]{1,160}")
@@ -40,7 +46,10 @@ def evidence(view):
         row["native_outcome"] = view["native_outcome"]
     for key in ("verification_id", "task_id", "action_id"):
         if key in view:
-            row[key] = identifier(view[key])
+            pattern = VERIFICATION if key == "verification_id" else UUID
+            if not pattern.fullmatch(view[key]):
+                raise ValueError("Unexpected public identifier")
+            row[key] = view[key]
     for key in ("receipt_digest", "original_receipt_digest"):
         if view.get(key) is not None:
             if not DIGEST.fullmatch(view[key]):
@@ -58,7 +67,9 @@ def evidence(view):
                 raise ValueError("Unexpected observation count")
             row[key] = value
     if "missing_evidence" in view:
-        if any(item not in {"receipt", "binding", "signature"} for item in view["missing_evidence"]):
+        if not isinstance(view["missing_evidence"], list) or any(
+            item not in {"receipt", "binding", "signature"} for item in view["missing_evidence"]
+        ):
             raise ValueError("Unexpected evidence field")
         row["missing_evidence"] = view["missing_evidence"]
     return row
@@ -120,6 +131,7 @@ class Replay:
         self.write()
 
     def write(self):
+        validate_record(self.record)
         content = json.dumps(self.record, indent=2) + "\n"
         if len(content.encode()) > MAX_BYTES:
             raise ValueError("Demo recording exceeds its byte budget")
@@ -132,3 +144,50 @@ class Replay:
                 scratch.replace(self.destination)
             finally:
                 scratch.unlink(missing_ok=True)
+
+
+def expected_command(case, title, identity):
+    prefix = 'psyche --config "$SESSION/psyche.toml" verification '
+    base = f'"$SESSION"/{case}/'
+    if title == "Submit request":
+        return prefix + 'submit --request "$SESSION"/request.json --context ' + base + 'context.json --allowed-signers "$SESSION"/allowed_signers'
+    if title in {"Reopen both", "Reopen quarantine"}:
+        return prefix + "show " + identity
+    files = {
+        "Missing receipt": ("absent.bin", "binding.json", "binding.json.sig"),
+        "Signed receipt": ("receipt.bin", "binding.json", "binding.json.sig"),
+        "Wrong signer": ("receipt.bin", "binding.json", "wrong.json.sig"),
+        "Signed conflict": ("receipt.bin", "conflict.json", "conflict.json.sig"),
+    }
+    receipt, binding, signature = files[title]
+    return (prefix + f'supply {identity} --verifier "$SESSION"/verify-build-binding'
+            + f" --receipt {base}{receipt} --binding {base}{binding} --signature {base}{signature}")
+
+
+def validate_record(record):
+    """Reject unknown fields and free text before writing or serving a replay."""
+    try:
+        required = {"schema", "fixture", "build", "verifier", "cli_sha256", "complete", "cases"}
+        valid = (set(record) in (required, required | {"runtime"})
+                 and record["schema"] == SCHEMA and record["fixture"] == "Build synthetic browser handlers"
+                 and record["build"] == BUILD and record["verifier"] == PRODUCER
+                 and re.fullmatch(r"[0-9a-f]{64}", record["cli_sha256"])
+                 and type(record["complete"]) is bool and isinstance(record["cases"], list))
+        for case in record["cases"]:
+            valid = valid and set(case) == {"id", "steps"} and case["id"] in {"acknowledged", "lost-ack"}
+            valid = valid and isinstance(case["steps"], list) and 1 <= len(case["steps"]) <= 7
+            for step in case["steps"]:
+                row = step["evidence"]
+                valid = (valid and set(step) == {"title", "command", "exit", "handler_calls", "evidence"}
+                         and type(step["handler_calls"]) is int and step["handler_calls"] == 1
+                         and type(step["exit"]) is int and step["exit"] in (0, 5)
+                         and evidence(row) == row
+                         and step["command"] == expected_command(case["id"], step["title"], row["verification_id"]))
+        if "runtime" in record:
+            chapter = subscriber_chapter(record["runtime"]["evidence"], record["cli_sha256"])
+            valid = valid and record["runtime"] == chapter
+        if valid:
+            return record
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    raise ValueError("Recording failed the public evidence allowlist")
