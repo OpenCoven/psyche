@@ -2,7 +2,7 @@
 
 ## 5 December owner checkpoint
 
-The retained #107 rehearsal patch reproduces the source against Psyche main `3accdd39908f33bb922a3d2aea8aa51ccc1ef143`. The 18 adapter and CLI cases passed. A fresh signed request after disabling opt-in returned `admissions_disabled` and left the original verified record intact. BunsDev owns the new signed source and evidence-only child. The Coven and Compass owners still need to select the supported evaluator and receipt authority. [Rehearsal evidence](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7433626762) · [Evaluator decision](https://github.com/OpenCoven/coven-compass/issues/35#issuecomment-7432400329)
+The retained #107 rehearsal patch reproduces the source against Psyche main `3accdd39908f33bb922a3d2aea8aa51ccc1ef143`. The 18 adapter and CLI cases passed. A fresh signed request after disabling opt-in returned `admissions_disabled` and left the original verified record intact. BunsDev owns the new signed source and evidence-only child. The Psyche owner identifies the adopted record binding the evaluator, candidate, attempt, policy revision and sealed evidence. The Coven owner identifies the receipts for bounded retry and terminal acceptance. Compass consumes those records. [Rehearsal evidence](https://github.com/OpenCoven/psyche/pull/107#issuecomment-7433626762) · [Evaluator decision](https://github.com/OpenCoven/coven-compass/issues/35#issuecomment-7432400329)
 
 The approved design is the shared acceptance contract for the two branches. Deliver one producer PR under Coven #1879 and one consumer PR under Psyche #93. Keep the existing #83 evidence change independently deliverable. [Trust contract](../specs/2026-12-02-automation-restart-design.md)
 
