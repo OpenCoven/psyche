@@ -100,8 +100,11 @@ The deterministic cross-language fixture tests validate the three offline signat
 node profiles/authenticated-automation/make-vector.cjs "$COVEN_SOURCE/spec/coven-automations/authority/v1/test-vectors.json" /tmp/psyche-paired-vector.json
 cmp /tmp/psyche-paired-vector.json crates/psyche-coven/tests/fixtures/automation/paired.json
 cargo test --locked -p psyche-coven --test automation
+cargo build --locked -p psyche-cli --example psyche-fault-worker
 cargo test --locked -p psyche-cli --test automation
 ```
+
+The second command builds the diagnostic worker that the incomplete-observation controls enroll. A default `cargo test -p psyche-cli` builds it without that step.
 
 ## Recover an abandoned protected step
 
@@ -124,6 +127,48 @@ Run the following from the Psyche checkout. Supply the two prior v1-capable bina
 for scenario in expiry expiry-race withdrawal approval race issued rollback; do
   python3 -B profiles/authenticated-automation/qualify_protected_close.py --case "$scenario" --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" || exit 1
 done
+```
+
+## Settle a terminal verifier failure
+
+The opt-in `coven.psyche.two-lane-digest.v2` profile adds one signed member to the pair request, `expectedDigest`. The digest worker hashes the signed text as before. The verifier recomputes the hash, requires the retained predecessor digest to equal it and then compares it with the signed expectation. A mismatch is the terminal failure `expectation_mismatch`. The worker grants are the same as in the original pair, and the descriptor version is `sha256-then-verify.2`. [Approved contract](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7457397826) · [Receipt outcome amendment](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7460318953)
+
+Enroll the two workers for this profile under its own key in the disposable home. Enrollment of the original pair does not admit this profile, and this enrollment does not admit the original pair.
+
+```toml
+[extensions."psyche.automation.two-lane.v2"]
+digestExecutable = "/absolute/psyche-digest-worker"
+verifierExecutable = "/absolute/psyche-verifier-worker"
+
+[extensions."psyche.automation.two-lane.v2".enrollment.digest]
+id = "<owner-assigned digest worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+
+[extensions."psyche.automation.two-lane.v2".enrollment.verifier]
+id = "<owner-assigned verifier worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+```
+
+`psyche automation pair-host-count --profile coven.psyche.two-lane-digest.v2` advertises the profile, the enrollment and the two observed entry counts. Without `--profile` the command reports the original pair. An unknown or unenrolled profile returns `trust_unavailable`.
+
+Both workers answer with one `psyche.automation.worker-outcome.v1` frame whose `outcome` is `succeeded` or `failed`. The aggregate uses `psyche.automation.two-lane-result.v2`. It carries `outcome`, both retained lane outcomes in dependency order and, on failure, `failedDependency` with the verifier's role and assignment digest. The operator status values are unchanged. A failed aggregate reads as `result_available` and, once its receipt is retained, `verified`.
+
+A failure is terminal only when the enrolled executable matched before launch, the entry frame answered the fresh challenge before any input was sent, the worker wrote exactly one well-formed frame and exited zero inside the deadline, and the runtime recomputed the same outcome from the signed request. A missing, crossed or malformed frame, a nonzero exit, a timeout and a reported failure the signed request does not imply all stay `indeterminate`. An indeterminate attempt keeps its entry counts and is never re-entered. The digest worker has no deterministic failure, so a faulty first lane never admits the verifier.
+
+To settle a failed aggregate, the producer signs its existing base receipt and authority sidecar with this exact outcome. It names no `failureClass`. The producer keeps a closed class vocabulary for its own attempts, and the verifier entry carries the cause. A succeeded aggregate keeps `disposition: succeeded`. Any other pairing is refused with `correlation_conflict`, and so is a `failed` receipt on the original pair or the single-digest profile.
+
+```json
+{"disposition":"failed","partialFailures":[{"step":"verifier","reason":"expectation_mismatch","recovered":false}],"recoveryDisposition":"not_required"}
+```
+
+No store schema changes. The failed outcome is retained as the verifier's response in the existing pair-host ledger. A protected step cannot continue a pair of this profile. To roll back, remove the v2 enrollment and the v2 definition. An earlier reader refuses a v2 packet at its request profile and still verifies original-pair and single-digest receipts from the same stores. Take the matched backup described above before enrolling.
+
+The CLI suite drives the real workers through failure, exact replay, restart with fresh admission disabled, complete and incomplete restore, and every refused receipt pairing. A diagnostic worker built as an example target exercises the incomplete observations. It is never installed.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker
+cargo test --locked -p psyche-cli --test automation
+cargo test --locked -p psyche-runtime pair_worker
 ```
 
 ## Qualify the installed pair

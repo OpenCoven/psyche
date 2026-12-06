@@ -5,6 +5,16 @@ use super::*;
 pub const PROFILE: &str = "coven.psyche.two-lane-digest.v1";
 /// Distinct authority descriptor version.
 pub const DESCRIPTOR_VERSION: &str = "sha256-then-verify.1";
+/// Separately enrolled opt-in profile whose verifier also checks a signed expectation.
+pub const OUTCOME_PROFILE: &str = "coven.psyche.two-lane-digest.v2";
+/// Authority descriptor version of the outcome profile.
+pub const OUTCOME_DESCRIPTOR_VERSION: &str = "sha256-then-verify.2";
+/// Versioned terminal frame a worker of the outcome profile retains.
+pub const WORKER_OUTCOME: &str = "psyche.automation.worker-outcome.v1";
+/// Closed failure code of the outcome profile.
+pub const EXPECTATION_MISMATCH: &str = "expectation_mismatch";
+const RESULT: &str = "psyche.automation.two-lane-result.v1";
+const OUTCOME_RESULT: &str = "psyche.automation.two-lane-result.v2";
 
 /// Owner-enrolled identity and exact executable bytes of one worker.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -53,8 +63,13 @@ impl Workers {
 
     /// Descriptor commits the original read grant and the verifier's empty scope.
     pub fn descriptor(&self) -> Value {
+        self.descriptor_for(PROFILE)
+    }
+
+    /// The same two grants under the named pair profile. Neither version widens a worker.
+    pub fn descriptor_for(&self, profile: &str) -> Value {
         json!({
-            "profile": PROFILE,
+            "profile": profile,
             "runtime": "psyche",
             "operation": "sha256-then-verify",
             "maxTextBytes": 4096,
@@ -79,8 +94,36 @@ impl Workers {
     }
 }
 
+fn known_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .and_then(lower_hex::<32>)
+        .is_some()
+}
+
+/// The exact receipt outcome a producer signs to settle the one deterministic failure.
+/// It names no failure class. The producer keeps a closed class vocabulary for its own
+/// attempts, and the verifier's partial failure already carries the cause.
+pub(super) fn failed_receipt_outcome() -> Value {
+    json!({
+        "disposition": "failed",
+        "partialFailures": [
+            {"step": "verifier", "reason": EXPECTATION_MISMATCH, "recovered": false}
+        ],
+        "recoveryDisposition": "not_required"
+    })
+}
+
 pub(super) fn request_profile(request: &Value) -> Result<&'static str> {
-    if request.get("profile").is_some() {
+    if request.get("profile") == Some(&json!(OUTCOME_PROFILE)) {
+        exact_keys(request, &["profile", "operation", "text", "expectedDigest"])?;
+        require(
+            request["operation"] == "sha256-then-verify"
+                && request["expectedDigest"].as_str().is_some_and(known_digest),
+            Error::Grant,
+        )?;
+        Ok(OUTCOME_PROFILE)
+    } else if request.get("profile").is_some() {
         exact_keys(request, &["profile", "operation", "text"])?;
         require(
             request["profile"] == PROFILE && request["operation"] == "sha256-then-verify",
@@ -112,6 +155,39 @@ impl Packet {
         self.workers.as_ref()
     }
 
+    /// The signed expectation of the outcome profile. Absent for every other profile.
+    pub fn expected_digest(&self) -> Option<&str> {
+        self.expectation.as_deref()
+    }
+
+    /// The exact pair profile this packet was signed for.
+    pub fn pair_profile(&self) -> Option<&'static str> {
+        self.workers.as_ref().map(|_| {
+            if self.expectation.is_some() {
+                OUTCOME_PROFILE
+            } else {
+                PROFILE
+            }
+        })
+    }
+
+    /// Whether the signed request itself implies the verifier's terminal failure.
+    pub fn pair_failed(&self) -> Result<bool> {
+        Ok(match self.expected_digest() {
+            Some(expected) => expected != format!("sha256:{}", hex_digest(self.input()?)),
+            None => false,
+        })
+    }
+
+    /// Whether a signed receipt outcome matches what this packet's result must be.
+    pub(super) fn accepts_receipt_outcome(&self, outcome: &Value) -> Result<bool> {
+        Ok(if self.pair_failed()? {
+            outcome == &failed_receipt_outcome()
+        } else {
+            outcome["disposition"] == "succeeded"
+        })
+    }
+
     /// Correlation for the worker, including its inherited grant, original attempt and enrollment.
     pub fn assignment_digest(
         &self,
@@ -120,10 +196,11 @@ impl Packet {
         dependency: Option<&str>,
     ) -> Result<String> {
         let workers = self.workers().ok_or(Error::Grant)?;
-        let descriptor = workers.descriptor();
+        let profile = self.pair_profile().ok_or(Error::Grant)?;
+        let descriptor = workers.descriptor_for(profile);
         let invocation = &self.value["invocation"];
         wire_digest(&json!({
-            "profile": PROFILE,
+            "profile": profile,
             "executionId": execution_id,
             "producerInstance": invocation["producerInstance"],
             "attemptId": invocation["attemptId"],
@@ -140,20 +217,89 @@ impl Packet {
     pub fn pair_result(&self, id: &str, digest: &Value, verifier: &Value) -> Result<Value> {
         let request_digest = format!("sha256:{}", hex_digest(self.input()?));
         let mut result = self.result(id, &request_digest);
-        result["profile"] = json!("psyche.automation.two-lane-result.v1");
+        if self.expected_digest().is_some() {
+            let failed = self.pair_failed()?;
+            result["profile"] = json!(OUTCOME_RESULT);
+            result["outcome"] = json!(if failed { "failed" } else { "succeeded" });
+            if failed {
+                result["failedDependency"] = json!({
+                    "role": "verifier",
+                    "assignmentDigest": verifier["assignmentDigest"]
+                });
+            }
+        } else {
+            result["profile"] = json!(RESULT);
+        }
         result["workers"] = json!([digest, verifier]);
         self.check_pair_result(id, &result)?;
         Ok(result)
     }
 
+    /// Recomputes the outcome profile's aggregate from the signed packet. Only the two entry
+    /// digests come from the retained observations.
+    fn check_outcome_result(&self, id: &str, result: &Value, expectation: &str) -> Result<()> {
+        let workers = result["workers"]
+            .as_array()
+            .filter(|workers| workers.len() == 2)
+            .ok_or(Error::Conflict)?;
+        let observed = format!("sha256:{}", hex_digest(self.input()?));
+        let failed = self.pair_failed()?;
+        let entry = |worker: &Value| -> Result<String> {
+            let observation = text(worker, "entryDigest").map_err(|_| Error::Conflict)?;
+            require(known_digest(observation), Error::Conflict)?;
+            Ok(observation.to_owned())
+        };
+        let digest_lane = json!({
+            "profile": WORKER_OUTCOME,
+            "outcome": "succeeded",
+            "role": "digest",
+            "assignmentDigest": self.assignment_digest(id, false, None)?,
+            "outputDigest": observed,
+            "entryDigest": entry(&workers[0])?
+        });
+        require(workers[0] == digest_lane, Error::Conflict)?;
+        let dependency = wire_digest(&digest_lane)?;
+        let assignment = self.assignment_digest(id, true, Some(&dependency))?;
+        let mut verifier_lane = json!({
+            "profile": WORKER_OUTCOME,
+            "outcome": if failed { "failed" } else { "succeeded" },
+            "role": "verifier",
+            "assignmentDigest": assignment,
+            "predecessorDigest": observed,
+            "entryDigest": entry(&workers[1])?
+        });
+        if failed {
+            verifier_lane["failure"] = json!({
+                "code": EXPECTATION_MISMATCH,
+                "expectedDigest": expectation,
+                "observedDigest": observed
+            });
+        } else {
+            verifier_lane["outputDigest"] = json!(observed);
+        }
+        require(workers[1] == verifier_lane, Error::Conflict)?;
+        let mut expected = self.result(id, &observed);
+        expected["profile"] = json!(OUTCOME_RESULT);
+        expected["outcome"] = verifier_lane["outcome"].clone();
+        if failed {
+            expected["failedDependency"] =
+                json!({"role": "verifier", "assignmentDigest": assignment});
+        }
+        expected["workers"] = json!([digest_lane, verifier_lane]);
+        require(result == &expected, Error::Conflict)
+    }
+
     pub(super) fn check_pair_result(&self, id: &str, result: &Value) -> Result<()> {
+        if let Some(expectation) = self.expected_digest() {
+            return self.check_outcome_result(id, result, expectation);
+        }
         let workers = result["workers"]
             .as_array()
             .filter(|workers| workers.len() == 2)
             .ok_or(Error::Conflict)?;
         let digest = format!("sha256:{}", hex_digest(self.input()?));
         let mut expected = self.result(id, &digest);
-        expected["profile"] = json!("psyche.automation.two-lane-result.v1");
+        expected["profile"] = json!(RESULT);
         let first = &workers[0];
         let second = &workers[1];
         let first_digest = wire_digest(first)?;
@@ -210,5 +356,63 @@ mod tests {
         );
         assert!(request_profile(&json!({"operation": "sha256-then-verify", "text": ""})).is_err());
         assert!(request_profile(&json!({"operation": "unknown", "text": ""})).is_err());
+    }
+
+    #[test]
+    fn outcome_profile_requires_exactly_one_well_formed_signed_expectation() {
+        let expected = format!("sha256:{}", "ab".repeat(32));
+        let request = |profile: &str, operation: &str, expected: Value| json!({"profile": profile, "operation": operation, "text": "", "expectedDigest": expected});
+        assert_eq!(
+            request_profile(&request(
+                OUTCOME_PROFILE,
+                "sha256-then-verify",
+                json!(expected)
+            ))
+            .unwrap(),
+            OUTCOME_PROFILE
+        );
+        for refused in [
+            // The original profile never carries an expectation.
+            request(PROFILE, "sha256-then-verify", json!(expected)),
+            request(OUTCOME_PROFILE, "sha256", json!(expected)),
+            request(OUTCOME_PROFILE, "sha256-then-verify", json!("sha256:ab")),
+            request(
+                OUTCOME_PROFILE,
+                "sha256-then-verify",
+                json!(expected.to_uppercase()),
+            ),
+            request(OUTCOME_PROFILE, "sha256-then-verify", Value::Null),
+            request(
+                "coven.psyche.two-lane-digest.v3",
+                "sha256-then-verify",
+                json!(expected),
+            ),
+            json!({"profile": OUTCOME_PROFILE, "operation": "sha256-then-verify", "text": ""}),
+            json!({"operation": "sha256", "text": "", "expectedDigest": expected}),
+        ] {
+            assert!(request_profile(&refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn both_profiles_commit_the_same_two_grants() {
+        let workers = Workers {
+            digest: Enrollment {
+                id: "a".into(),
+                executable_digest: format!("sha256:{}", "01".repeat(32)),
+            },
+            verifier: Enrollment {
+                id: "b".into(),
+                executable_digest: format!("sha256:{}", "02".repeat(32)),
+            },
+        };
+        let original = workers.descriptor();
+        let mut outcome = workers.descriptor_for(OUTCOME_PROFILE);
+        assert_eq!(original["profile"], PROFILE);
+        assert_eq!(outcome["profile"], OUTCOME_PROFILE);
+        outcome["profile"] = json!(PROFILE);
+        assert_eq!(outcome, original);
+        assert_eq!(original["workers"][1]["capabilities"], json!([]));
+        assert_eq!(original["workers"][1]["scopes"], json!([]));
     }
 }
