@@ -27,6 +27,10 @@ pub struct Record {
     pub pending: Vec<u8>,
     /// Canonical signed approval.
     pub applied: Option<Vec<u8>>,
+    /// Signed reservation which excludes closure even before approval delivery.
+    pub issuance: Option<Vec<u8>>,
+    /// Signed no-effect outcome, mutually exclusive with issuance and application.
+    pub closed: Option<Vec<u8>>,
 }
 
 /// Authenticated bindings of one protected continuation.
@@ -34,6 +38,8 @@ pub struct Record {
 pub struct Identity<'a> {
     /// Producer trust namespace.
     pub producer: &'a str,
+    /// This request uses the explicitly negotiated closure profile.
+    pub close_enabled: bool,
     /// Original signed idempotency key.
     pub invocation: &'a str,
     /// Original signed attempt.
@@ -126,9 +132,19 @@ fn packet(db: &Connection, graph: &str, code: &str) -> Result<Option<Vec<u8>>> {
 fn find(db: &Connection, graph: &str) -> Result<Option<Record>> {
     let pending = packet(db, graph, PENDING)?;
     let applied = packet(db, graph, APPLIED)?;
+    let issuance = packet(db, graph, "protected_step_issuance")?;
+    let closed = packet(db, graph, "protected_step_closed")?;
+    if closed.is_some() && (issuance.is_some() || applied.is_some()) {
+        return Err(Error::Storage);
+    }
     match pending {
-        Some(pending) => Ok(Some(Record { pending, applied })),
-        None if applied.is_none() => Ok(None),
+        Some(pending) => Ok(Some(Record {
+            pending,
+            applied,
+            issuance,
+            closed,
+        })),
+        None if applied.is_none() && issuance.is_none() && closed.is_none() => Ok(None),
         None => Err(Error::Storage),
     }
 }
@@ -161,7 +177,13 @@ pub fn bound_lookup(
         (None, None) => {}
         (Some(r), Some(c))
             if c.pending == Sha256Digest::from_raw_bytes(&r.pending)
-                && c.applied == r.applied.as_deref().map(Sha256Digest::from_raw_bytes) => {}
+                && c.applied == r.applied.as_deref().map(Sha256Digest::from_raw_bytes)
+                && c.fence.as_ref().map(|(k, d)| (k.as_str(), d.clone()))
+                    == r.issuance
+                        .as_deref()
+                        .map(|p| ("issuance", p))
+                        .or_else(|| r.closed.as_deref().map(|p| ("close", p)))
+                        .map(|(k, p)| (k, Sha256Digest::from_raw_bytes(p))) => {}
         _ => return Err(Error::Storage),
     }
     Ok(record)
@@ -173,83 +195,98 @@ pub fn observe(
     id: &Identity<'_>,
     approved: Option<&Decision<'_>>,
 ) -> Result<Option<OffsetDateTime>> {
-    let ids = id.ids()?;
     read(dir, None, |tx| {
-        let graph = transitions::authenticated_history(tx, SchemaKind::Graph, &ids.graph)?;
-        let node = transitions::authenticated_history(tx, SchemaKind::GraphNode, &ids.node)?;
-        let marker = packet(tx, ids.marker.as_str(), "protected_fixture_append")?;
-        let evidence = records::load_document(tx, SchemaKind::Evidence, &ids.marker)?;
-        let Some(Doc::Approval(request)) =
-            records::load_document(tx, SchemaKind::Approval, &ids.approval)?
+        observe_in_transaction(tx, id, approved).map(Some)
+    })?
+    .ok_or(Error::Storage)
+}
+
+fn observe_in_transaction(
+    tx: &Transaction<'_>,
+    id: &Identity<'_>,
+    approved: Option<&Decision<'_>>,
+) -> Result<Option<OffsetDateTime>> {
+    let ids = id.ids()?;
+    let graph = transitions::authenticated_history(tx, SchemaKind::Graph, &ids.graph)?;
+    let node = transitions::authenticated_history(tx, SchemaKind::GraphNode, &ids.node)?;
+    let marker = packet(tx, ids.marker.as_str(), "protected_fixture_append")?;
+    let evidence = records::load_document(tx, SchemaKind::Evidence, &ids.marker)?;
+    let Some(Doc::Approval(request)) =
+        records::load_document(tx, SchemaKind::Approval, &ids.approval)?
+    else {
+        return Err(Error::Storage);
+    };
+    if request.node_id != ids.node
+        || request.expires_at != id.expires
+        || request.requester_principal_id != id.producer
+    {
+        return Err(Error::Storage);
+    }
+    let consumed_id = named(RecordKind::ApprovalConsumption, &[id.producer, id.approval])?;
+    let consumption = records::load_document(tx, SchemaKind::ApprovalConsumption, &consumed_id)?;
+    let (graph_state, node_state, consumed_at) = if let Some(answer) = approved {
+        let response_id = named(
+            RecordKind::ApprovalResponse,
+            &[id.producer, answer.reference],
+        )?;
+        let Some(Doc::ApprovalResponse(response)) =
+            records::load_document(tx, SchemaKind::ApprovalResponse, &response_id)?
         else {
             return Err(Error::Storage);
         };
-        if request.node_id != ids.node
-            || request.expires_at != id.expires
-            || request.requester_principal_id != id.producer
-        {
+        let Some(Doc::ApprovalConsumption(consumed)) = consumption else {
             return Err(Error::Storage);
-        }
-        let consumed_id = named(RecordKind::ApprovalConsumption, &[id.producer, id.approval])?;
-        let consumption =
-            records::load_document(tx, SchemaKind::ApprovalConsumption, &consumed_id)?;
-        let (graph_state, node_state, consumed_at) = if let Some(answer) = approved {
-            let response_id = named(
-                RecordKind::ApprovalResponse,
-                &[id.producer, answer.reference],
-            )?;
-            let Some(Doc::ApprovalResponse(response)) =
-                records::load_document(tx, SchemaKind::ApprovalResponse, &response_id)?
-            else {
-                return Err(Error::Storage);
-            };
-            let Some(Doc::ApprovalConsumption(consumed)) = consumption else {
-                return Err(Error::Storage);
-            };
-            let Some(Doc::Evidence(evidence)) = evidence else {
-                return Err(Error::Storage);
-            };
-            psyche_core::contracts::approval::verify_approval_consumption(
-                &request,
-                &response,
-                &consumed,
-                &[],
-            )
-            .map_err(|_| Error::Storage)?;
-            if response.scope_digest.as_str().strip_prefix("sha256:") != Some(id.scope_digest)
-                || response
-                    .approved_action_digest
-                    .as_str()
-                    .strip_prefix("sha256:")
-                    != Some(id.request_digest)
-                || response.authority_evidence_digest != Sha256Digest::from_raw_bytes(answer.packet)
-                || response.responded_at != answer.issued
-                || response.responder_principal_id != id.producer
-                || consumed.attempt_id != ids.attempt
-                || evidence.node_id != ids.node
-                || evidence.attempt_id != ids.attempt
-                || evidence.content_digest != Sha256Digest::from_raw_bytes(MARKER)
-                || evidence.created_at != consumed.consumed_at
-                || marker.as_deref() != Some(MARKER)
-                || graph.last().and_then(|t| t.evidence_record_id.as_ref()) != Some(&response_id)
-            {
-                return Err(Error::Storage);
-            }
-            ("running", "ready", Some(consumed.consumed_at))
-        } else {
-            if marker.is_some() || evidence.is_some() || consumption.is_some() {
-                return Err(Error::Storage);
-            }
-            ("waiting_approval", "blocked", None)
         };
-        if graph.last().map(|t| t.to_state.as_str()) != Some(graph_state)
-            || node.last().map(|t| t.to_state.as_str()) != Some(node_state)
+        let Some(Doc::Evidence(evidence)) = evidence else {
+            return Err(Error::Storage);
+        };
+        psyche_core::contracts::approval::verify_approval_consumption(
+            &request,
+            &response,
+            &consumed,
+            &[],
+        )
+        .map_err(|_| Error::Storage)?;
+        if response.scope_digest.as_str().strip_prefix("sha256:") != Some(id.scope_digest)
+            || response
+                .approved_action_digest
+                .as_str()
+                .strip_prefix("sha256:")
+                != Some(id.request_digest)
+            || response.authority_evidence_digest != Sha256Digest::from_raw_bytes(answer.packet)
+            || response.responded_at != answer.issued
+            || response.responder_principal_id != id.producer
+            || consumed.attempt_id != ids.attempt
+            || evidence.node_id != ids.node
+            || evidence.attempt_id != ids.attempt
+            || evidence.content_digest != Sha256Digest::from_raw_bytes(MARKER)
+            || evidence.created_at != consumed.consumed_at
+            || marker.as_deref() != Some(MARKER)
+            || graph.last().and_then(|t| t.evidence_record_id.as_ref()) != Some(&response_id)
         {
             return Err(Error::Storage);
         }
-        Ok(Some(consumed_at))
-    })?
-    .ok_or(Error::Storage)
+        ("running", "ready", Some(consumed.consumed_at))
+    } else {
+        if marker.is_some() || evidence.is_some() || consumption.is_some() {
+            return Err(Error::Storage);
+        }
+        if packet(tx, id.graph, "protected_step_closed")?.is_some() {
+            let time = graph.last().ok_or(Error::Storage)?.created_at;
+            if node.last().map(|t| t.created_at) != Some(time) {
+                return Err(Error::Storage);
+            }
+            ("failed", "skipped", Some(time))
+        } else {
+            ("waiting_approval", "blocked", None)
+        }
+    };
+    if graph.last().map(|t| t.to_state.as_str()) != Some(graph_state)
+        || node.last().map(|t| t.to_state.as_str()) != Some(node_state)
+    {
+        return Err(Error::Storage);
+    }
+    Ok(consumed_at)
 }
 
 /// Counts fixture bytes in the protected target independently of authorization records.
@@ -305,7 +342,12 @@ fn pending(tx: &Transaction<'_>, id: &Identity<'_>, keys: &LocalIds) -> Result<(
         graph_id: keys.graph.clone(),
         root_intent_id: named(RecordKind::Intent, &[id.producer, id.invocation])?,
         owner_principal_id: id.producer.to_owned(),
-        policy_revision: "psyche.automation.protected-step.v1".into(),
+        policy_revision: if id.close_enabled {
+            "psyche.automation.protected-step.v2"
+        } else {
+            "psyche.automation.protected-step.v1"
+        }
+        .into(),
         state: GraphState::Draft,
         version: 1,
     };
@@ -424,12 +466,25 @@ fn consume(
     )
 }
 
-/// Atomically records a pending continuation or consumes its approval and appends its Evidence.
+/// One authenticated state transition in the protected fixture.
+#[derive(Debug)]
+pub enum Write<'a> {
+    /// Enroll a pending continuation.
+    Pending,
+    /// Consume a signed approval and append fixture evidence.
+    Approve(Decision<'a>),
+    /// Commit a signed pre-issuance reservation.
+    Reserve(&'a [u8]),
+    /// Commit a signed terminal no-effect outcome.
+    Close(&'a [u8]),
+}
+
+/// Atomically updates the adjunct and commits its positive parent fence before acknowledgement.
 pub fn apply(
     dir: &Path,
     id: &Identity<'_>,
     original: &[u8],
-    decision: Option<Decision<'_>>,
+    write: Write<'_>,
     fresh: impl FnOnce(OffsetDateTime) -> bool,
 ) -> Result<Record> {
     // Both paths lock the parent first. Settlement requires the complete parent/adjunct
@@ -463,18 +518,71 @@ pub fn apply(
     if existing != expected {
         return Err(Error::Storage);
     }
-    let (code, phase, packet) = match (&existing, decision) {
-        (None, None) => {
+    let (code, phase, packet) = match (&existing, write) {
+        (None, Write::Pending) => {
             pending(&tx, id, &keys)?;
-            (PENDING, 1, original)
+            (PENDING, Some(1), original)
         }
-        (Some(r), None) if r.pending == original => return existing.ok_or(Error::Storage),
-        (Some(r), Some(d)) if r.pending == original && r.applied.as_deref() == Some(d.packet) => {
+        (Some(r), Write::Pending) if r.pending == original => {
+            return existing.ok_or(Error::Storage);
+        }
+        (Some(r), Write::Approve(d))
+            if r.pending == original && r.applied.as_deref() == Some(d.packet) =>
+        {
             return Err(Error::Consumed);
         }
-        (Some(r), Some(d)) if r.applied.is_none() && r.pending == original => {
+        (Some(r), Write::Approve(d))
+            if r.applied.is_none()
+                && r.closed.is_none()
+                && r.pending == original
+                && (!id.close_enabled || r.issuance.is_some()) =>
+        {
             consume(&tx, id, &keys, &d, now)?;
-            (APPLIED, 2, d.packet)
+            (APPLIED, Some(2), d.packet)
+        }
+        (Some(r), Write::Reserve(bytes))
+            if id.close_enabled
+                && r.pending == original
+                && r.closed.is_none()
+                && r.issuance.is_none()
+                && r.applied.is_none() =>
+        {
+            super::commitments::fence(&parent_tx, id.graph, "issuance", bytes)?;
+            ("protected_step_issuance", None, bytes)
+        }
+        (Some(r), Write::Close(bytes))
+            if id.close_enabled
+                && r.pending == original
+                && r.closed.is_none()
+                && r.issuance.is_none()
+                && r.applied.is_none() =>
+        {
+            if observe_in_transaction(&tx, id, None)?.is_some() {
+                return Err(Error::Storage);
+            }
+            // The protected continuation ends with an unmet prerequisite. Its lane
+            // never ran; the original authenticated pair's successful results are separate.
+            transition(&tx, &keys.node, 4, Some("blocked"), "skipped", now, None)?;
+            transition(
+                &tx,
+                &keys.graph,
+                5,
+                Some("waiting_approval"),
+                "recovery_required",
+                now,
+                None,
+            )?;
+            transition(
+                &tx,
+                &keys.graph,
+                6,
+                Some("recovery_required"),
+                "failed",
+                now,
+                None,
+            )?;
+            super::commitments::fence(&parent_tx, id.graph, "close", bytes)?;
+            ("protected_step_closed", None, bytes)
         }
         _ => return Err(Error::Conflict),
     };
@@ -487,7 +595,9 @@ pub fn apply(
     let result = find(&tx, id.graph)?.ok_or(Error::Storage)?;
     // Publish the parent fence first. An interruption between commits produces a detectable
     // incomplete pair of stores and cannot authorize another fixture append.
-    super::commitments::append(&parent_tx, id.graph, phase, packet)?;
+    if let Some(phase) = phase {
+        super::commitments::append(&parent_tx, id.graph, phase, packet)?;
+    }
     parent_tx.commit()?;
     tx.commit()?;
     Ok(result)
@@ -515,6 +625,7 @@ mod tests {
         let issued = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let digest = "ac".repeat(32);
         let id = Identity {
+            close_enabled: false,
             producer: "test:producer",
             invocation: "test:invocation",
             attempt: "test:attempt",

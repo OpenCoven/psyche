@@ -58,7 +58,7 @@ def evidence_counts(home):
     return counts
 
 
-def register(home, original, name, proposal_safe, parent_key=None):
+def register(home, original, name, proposal_safe, parent_key=None, *, profile=PROFILE):
     definition = copy.deepcopy(original)
     definition["id"] = name
     with closing(read_db(home.home / "coven.sqlite3")) as db:
@@ -68,7 +68,7 @@ def register(home, original, name, proposal_safe, parent_key=None):
         actionType="state.migrate", riskClass="R3", capabilities=["state.mutate"], proposalSafe=proposal_safe,
         scopes=[{"kind": "evidence", "principal_id": principal, "automation_id": name,
                  "retention_classes": ["authority_evidence_90d"]}],
-        psycheRequest={"profile": PROFILE, "operation": "record-fixture-marker"},
+        psycheRequest={"profile": profile, "operation": "record-fixture-marker"},
     )
     if parent_key is not None:
         authority["psycheRequest"]["parentAdoptionKey"] = parent_key
