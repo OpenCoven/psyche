@@ -50,6 +50,36 @@ The separate opt-in profile for #98 keeps the signed Threads decision bound to i
 
 For an additional protected step, Threads verifies the authority of the responding owner. Coven binds that authority to its original attempt. Psyche retains the pending graph and lane and checks the action and scope against the one-use approval. The execution host owns the observable protected operation. Restart must recover the same correlation and preserve the committed consumption and operation counts. The former digest profile and its signed receipt readers retain their existing compatibility contract. [Producer ownership](https://github.com/OpenCoven/coven/issues/857#issuecomment-7436398233)
 
+## Proposed orchestration role boundary
+
+**Status: proposed in [#127](https://github.com/OpenCoven/psyche/issues/127), awaiting owner approval.** This section makes no contract claim. No record, schema, vector, wire format or store constraint may depend on it until the owner approves it on #127.
+
+"Role" already means different things in three repositories, so the proposal assigns one owner to each meaning:
+
+| Concept | Proposed canonical owner | What it is | What it is not |
+|---|---|---|---|
+| Orchestration role | `OpenCoven/psyche` | A versioned, closed definition of a position in a task graph: its input and output contract, grant ceiling, required runtime behaviors, evidence obligations, dependency and separation-of-duty constraints, cardinality and indeterminate disposition | Who performs it, how a runtime is launched, or any persona |
+| Familiar role (`ROLE.md`) | `OpenCoven/familiar-contract` | A familiar-held, context-scoped identity layer that may only restrict the familiar's authority. Psyche pins it through the identity snapshot's `role_skill_digest`. [Schema](https://github.com/OpenCoven/familiar-contract/blob/main/schemas/role.schema.json) | An orchestration position or a grant |
+| Runtime capability | `OpenCoven/coven-runtimes` | Behavioral flags a runtime declares, such as `stream` or `preassigned_session_id`. [Model](https://github.com/OpenCoven/coven-runtimes/blob/main/crates/coven-runtime-spec/src/capabilities.rs) | Authority. A role may require a behavior, but no behavior grants anything |
+| Template binding | `OpenCoven/coven` | A harness template that pins an orchestration role profile by digest. Coven owns the template content, adapter choice and launch | A source of role definitions or grants |
+
+In this document, *role* means the orchestration role unless it is qualified.
+
+**Authority composition.** An assignment's effective grant is the intersection of the role's grant ceiling, the grant in Coven's signed definition descriptor, the delegation scope, the Threads decision and any restriction from the familiar's pinned `ROLE.md`. It is never a union and never broader than any of those inputs. A runtime capability is a precondition for assignment, not an input to the grant. Familiar Contract currently expresses `authority_delta.restricted` as free text with additional properties allowed. Until Familiar Contract publishes a closed restriction vocabulary, Psyche treats a restriction it cannot interpret as a structured denial rather than as no restriction.
+
+**Proposal and admission.** A planner, human or model, may submit a proposed role graph and its assignments as a record. Psyche admits each assignment deterministically or returns a structured denial. Unknown role keys, role versions and constraint kinds are refused. A proposal confers no authority. Recovery and redispatch rebind to the original admitted assignment. A role change mid-flight is a new attempt behind the canonical reconciliation rule.
+
+**Compatibility.** `coven.psyche.two-lane-digest.v1` keeps its descriptor, the fixed digest and verifier worker roles, the store's role constraint and its readers. A catalog expression of the pair either reproduces the v1 descriptor digest byte for byte or ships as a new profile version while the v1 readers are retained. The identifier prefix and record kind for a role definition are protected decisions reserved for the first record slice.
+
+**Decisions requested from the owner on #127:**
+
+1. Approve the four-way split above and the term *orchestration role*.
+2. Confirm that a familiar `ROLE.md` restriction is an input to the intersection through the pinned identity snapshot, and that an uninterpretable restriction fails closed pending a Familiar Contract vocabulary.
+3. Name the Coven owner and issue for template binding. Coven does not currently define harness templates.
+4. Confirm that Threads keyring roles (for example `principal` and `protected_owner`) remain Threads authority inputs and are not orchestration roles.
+
+Affected owners: Familiar Contract, coven-runtimes, Coven, Threads, Psyche Build and the SDK. Rollback is reverting this section, since nothing depends on it.
+
 ## Psyche ownership
 
 Psyche canonically owns:
