@@ -103,6 +103,29 @@ cargo test --locked -p psyche-coven --test automation
 cargo test --locked -p psyche-cli --test automation
 ```
 
+## Recover an abandoned protected step
+
+A producer and host enrolled in `coven.psyche.protected-step.v2` can settle the original pair after a never-approved step expires or the current owner withdraws it. The producer signs the pending digest and original correlation. A reservation recorded before approval excludes either closure. If issuance is interrupted after reservation, the parent stays unresolved until the producer and host reconcile the original operation. For a verified expiry or withdrawal, the protected continuation graph ends in `failed` because its approval prerequisite was unmet, and its blocked node becomes `skipped`. Both original read-only results remain available for successful parent settlement. An unknown worker effect after issuance keeps the parent unresolved.
+
+Enable the protected-step extension above and the following host extension in the disposable home before enrolling the producer definition in v2.
+
+```toml
+[extensions."psyche.automation.protected-close.v1"]
+enabled = true
+```
+
+On the owner socket, call `coven.automations.psyche.protected.expire.v1` after the signed deadline, or `coven.automations.psyche.protected.withdraw.v1` with the current authority for the original activation grant. Supply the original adoption key, attempt, scope digest and approval reference. Recover both original results and the signed aggregate receipt with fresh admission disabled. Verify the signed receipt against the retained host ledgers and compare the two worker-entry counts, approval consumption count and protected marker count before and after recovery.
+
+Preserve the producer continuity journal alongside the owner-private home. A pending snapshot alone cannot establish whether approval was issued later. For a qualified rollback to the earlier reader, restore its matched pre-opt-in backup. Whole-machine rollback that also rewinds the continuity witness requires an independent trusted history to establish what happened after that snapshot.
+
+Run the following from the Psyche checkout. Supply the two prior v1-capable binaries for the rollback case. Each case creates a private disposable home, and the expiry case waits for the real signed deadline.
+
+```sh
+for scenario in expiry expiry-race withdrawal approval race issued rollback; do
+  python3 -B profiles/authenticated-automation/qualify_protected_close.py --case "$scenario" --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" || exit 1
+done
+```
+
 ## Qualify the installed pair
 
 Check out the two signed candidate commits named in the paired PRs or their immutable #18 qualification record. From each clean checkout, build the locked CLI binaries with the repository's pinned toolchain, then install them into a new owner-private directory.
