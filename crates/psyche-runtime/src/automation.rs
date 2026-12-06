@@ -25,8 +25,9 @@ pub enum Operation<'a> {
     Events(&'a Path, &'a Path),
     /// Count entries at the host independently of results.
     HostCount,
-    /// Advertise the opt-in pair and count separately observed worker entries.
-    PairHostCount,
+    /// Advertise one separately enrolled pair profile and count observed worker entries.
+    /// No profile names the original pair.
+    PairHostCount(Option<&'a str>),
     /// Apply a signed opt-in protected-step request or decision.
     ProtectedStep(&'a Path),
     /// Reopen the original pending request and any consumed decision.
@@ -103,11 +104,39 @@ pub fn run(
     if !cfg!(unix) {
         return Err(Error::Platform);
     }
-    let pair = config
-        .extensions
-        .get::<pair::Configuration>(pair::CONFIG_KEY)
-        .map_err(|_| Error::Trust)?;
-    dispatch(config, &trust, pair.as_ref(), op, exchange)
+    let enrolled = |key| {
+        config
+            .extensions
+            .get::<pair::Configuration>(key)
+            .map_err(|_| Error::Trust)
+    };
+    let pairs = Pairs {
+        original: enrolled(pair::CONFIG_KEY)?,
+        outcome: enrolled(pair::OUTCOME_CONFIG_KEY)?,
+    };
+    dispatch(config, &trust, &pairs, op, exchange)
+}
+
+/// Owner enrollments, one per pair profile. Each profile is admitted only by its own key.
+struct Pairs {
+    original: Option<pair::Configuration>,
+    outcome: Option<pair::Configuration>,
+}
+
+impl Pairs {
+    fn named(&self, profile: &str) -> Option<&pair::Configuration> {
+        match profile {
+            wire::pair::PROFILE => self.original.as_ref(),
+            wire::pair::OUTCOME_PROFILE => self.outcome.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn of(&self, packet: &Packet) -> Option<&pair::Configuration> {
+        packet
+            .pair_profile()
+            .and_then(|profile| self.named(profile))
+    }
 }
 
 /// Bounded challenge/response transport. The signed reply is verified before any reservation.
@@ -129,7 +158,7 @@ enum Action<'a> {
 fn dispatch(
     config: &Config,
     trust: &Trust,
-    pair: Option<&pair::Configuration>,
+    pairs: &Pairs,
     op: Operation<'_>,
     exchange: Option<LiveExchange>,
 ) -> Result<Value, Error> {
@@ -153,14 +182,14 @@ fn dispatch(
                 Operation::Adopt(_) => Action::Adopt(exchange),
                 _ => Action::Lookup,
             };
-            process(dir, trust, pair, &packet, action)
+            process(dir, trust, pairs.of(&packet), &packet, action)
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
             process(
                 dir,
                 trust,
-                pair,
+                pairs.of(&terminal.packet),
                 &terminal.packet,
                 Action::Verify(&terminal),
             )
@@ -180,12 +209,17 @@ fn dispatch(
             )
         }
         Operation::ProtectedCount => protected::count(config, trust),
-        Operation::PairHostCount => {
-            let config = pair.ok_or(Error::Trust)?;
+        Operation::PairHostCount(profile) => {
+            let profile = match profile.unwrap_or(wire::pair::PROFILE) {
+                wire::pair::PROFILE => wire::pair::PROFILE,
+                wire::pair::OUTCOME_PROFILE => wire::pair::OUTCOME_PROFILE,
+                _ => return Err(Error::Trust),
+            };
+            let config = pairs.named(profile).ok_or(Error::Trust)?;
             let _prepared = config.prepare()?;
             let counts = store::pair::counts(dir)?;
             Ok(json!({
-                "status": "observed", "profile": wire::pair::PROFILE, "audience": wire::AUDIENCE,
+                "status": "observed", "profile": profile, "audience": wire::AUDIENCE,
                 "freshAdmission": wire::LIVE_PROFILE,
                 "workerEnrollment": config.enrollment,
                 "counts": counts
