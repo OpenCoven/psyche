@@ -323,7 +323,15 @@ mod unix {
             out.status.success(),
             matches!(
                 v["status"].as_str(),
-                Some("verified" | "result_available" | "observed" | "applied" | "pending")
+                Some(
+                    "verified"
+                        | "result_available"
+                        | "observed"
+                        | "applied"
+                        | "pending"
+                        | "reserved"
+                        | "closed"
+                )
             ),
             "{v}"
         );
@@ -431,9 +439,7 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn protected_continuation_recovers_its_original_lane_and_consumes_once() {
-        let mut c = Case::new();
+    fn configured_pair(c: &Case) -> (Value, Value) {
         let digest_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-digest-worker"));
         let verifier_path = Path::new(assert_cmd::cargo::cargo_bin!("psyche-verifier-worker"));
         let enrollment = json!({
@@ -443,8 +449,207 @@ mod unix {
         let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
         conf["extensions"]["psyche.automation.two-lane.v1"] = json!({"enrollment":enrollment,"digestExecutable":digest_path,"verifierExecutable":verifier_path});
         conf["extensions"]["psyche.automation.protected-step.v1"] = json!({"enabled":true});
+        (conf, pair_packet(c, enrollment))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn signed_no_effect_closure_is_exclusive_and_bound_to_the_parent_receipt() {
+        for mode in ["withdrawn", "expired", "issued", "race"] {
+            let mut c = Case::new();
+            let (mut config, packet) = configured_pair(&c);
+            config["extensions"]["psyche.automation.protected-close.v1"] = json!({"enabled":true});
+            fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+            c.receipt["packet"] = packet.clone();
+            let packet_file = c.file("pair.json", &packet);
+            let pair = c.call("adopt", Some(&packet_file));
+            assert_eq!(pair["status"], "result_available");
+            let i = &packet["invocation"];
+            let now = OffsetDateTime::now_utc();
+            let lifetime = if mode == "expired" { 2 } else { 90 };
+            let deadline = now + time::Duration::seconds(lifetime);
+            let mut pending = json!({"profile":"coven.psyche.protected-step.v2","producerInstance":i["producerInstance"],"invocationId":i["invocationKey"],"attemptId":i["attemptId"],"graphId":pair["executionId"],"laneId":pair["result"]["workers"][1]["assignmentDigest"],"stepId":"test:close","operation":"record-fixture-marker","scopeDigest":"ab".repeat(32),"requestDigest":"cd".repeat(32),"approvalRef":"test:request","decisionRef":null,"phase":"pending","issuedAt":timestamp(now),"expiresAt":timestamp(deadline),"authentication":i["authentication"],"integrity":i["integrity"]});
+            let v2 = "opencoven:coven-psyche-protected-step:v2";
+            seal(&mut pending, v2);
+            let request = c.file("pending.json", &pending);
+            assert_eq!(
+                c.call("protected-step", Some(&request))["status"],
+                "pending"
+            );
+            let mut bind = pending.clone();
+            for key in ["decisionRef", "phase", "issuedAt", "expiresAt"] {
+                bind.as_object_mut().unwrap().remove(key);
+            }
+            bind["pendingDigest"] = json!(format!("sha256:{}", digest_of(&pending)));
+            let mut reserve = bind.clone();
+            reserve["profile"] = json!("coven.psyche.protected-issuance.v1");
+            reserve["reservedAt"] = json!(timestamp(now));
+            seal(&mut reserve, "opencoven:coven-psyche-protected-issuance:v1");
+            let reservation = c.file("reserve.json", &reserve);
+            let mut closure = bind;
+            closure["profile"] = json!("coven.psyche.protected-close.v1");
+            closure["outcome"] = json!(if mode == "expired" {
+                "expired"
+            } else {
+                "withdrawn"
+            });
+            closure["closedAt"] = json!(timestamp(now));
+            let domain = "opencoven:coven-psyche-protected-close:v1";
+            seal(&mut closure, domain);
+            if mode == "expired" {
+                let early = c.file("too-early.json", &closure);
+                assert_eq!(
+                    c.call("protected-close", Some(&early))["status"],
+                    "grant_expired"
+                );
+                if let Ok(wait) = (deadline - OffsetDateTime::now_utc()).try_into() {
+                    thread::sleep(wait);
+                }
+                closure["closedAt"] = json!(timestamp(OffsetDateTime::now_utc()));
+                seal(&mut closure, domain);
+            }
+            let close = c.file("close.json", &closure);
+            let mut approved = pending.clone();
+            approved["phase"] = json!("approved");
+            approved["decisionRef"] = json!("owner:signed-once");
+            seal(&mut approved, v2);
+            let approval = c.file("approval.json", &approved);
+            if mode != "expired" {
+                assert_eq!(
+                    c.call("protected-step", Some(&approval))["status"],
+                    "correlation_conflict"
+                );
+            }
+            if mode == "race" {
+                let reserve_child = c.spawn("protected-reserve-approval", Some(&reservation));
+                let close_child = c.spawn("protected-close", Some(&close));
+                let reserved = report(reserve_child.wait_with_output().unwrap());
+                let closed = report(close_child.wait_with_output().unwrap());
+                assert!(matches!(
+                    (reserved["status"].as_str(), closed["status"].as_str()),
+                    (Some("reserved"), Some("correlation_conflict"))
+                        | (Some("correlation_conflict"), Some("closed"))
+                ));
+                assert_eq!(c.call("protected-count", None)["count"], 0);
+                continue;
+            }
+            if mode == "issued" {
+                assert_eq!(
+                    c.call("protected-reserve-approval", Some(&reservation))["status"],
+                    "reserved"
+                );
+                assert_eq!(
+                    c.call("protected-lookup", Some(&request))["status"],
+                    "reserved"
+                );
+                assert_eq!(
+                    c.call("protected-close", Some(&close))["status"],
+                    "correlation_conflict"
+                );
+                let premature = c.file("ordinary.json", &c.settle(&pair["result"]));
+                assert_eq!(
+                    c.call("verify", Some(&premature))["status"],
+                    "correlation_conflict"
+                );
+                assert_eq!(
+                    c.call("protected-step", Some(&approval))["status"],
+                    "applied"
+                );
+                assert_eq!(
+                    c.call("protected-step", Some(&approval))["status"],
+                    "approval_already_consumed"
+                );
+                assert_eq!(c.call("protected-count", None)["count"], 1);
+                continue;
+            }
+            config["extensions"]["psyche.automation.v1"]["allowFresh"] = json!(false);
+            fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+            let home = c.dir.path().join("data");
+            let stale = c.dir.path().join("pre-closure.sqlite3");
+            database_snapshot(&home.join("automation-protected-step.sqlite3"), &stale);
+            let closed = c.call("protected-close", Some(&close));
+            assert_eq!(closed["status"], "closed", "{closed}");
+            assert_eq!(closed["outcome"], mode);
+            assert_eq!(closed, c.call("protected-close", Some(&close)));
+            assert_eq!(closed, c.call("protected-lookup", Some(&request)));
+            let mut conflicting = closure.clone();
+            conflicting["pendingDigest"] = json!(format!("sha256:{}", "00".repeat(32)));
+            seal(&mut conflicting, domain);
+            let other = c.file("conflicting.json", &conflicting);
+            assert_eq!(
+                c.call("protected-close", Some(&other))["status"],
+                "correlation_conflict"
+            );
+            let closure_digest = format!("sha256:{}", digest_of(&closure));
+            assert_eq!(closed["closureDigest"], closure_digest);
+            let persisted = c.call("lookup", Some(&packet_file));
+            assert_eq!(persisted["closureDigest"], closure_digest);
+            assert_eq!(persisted["result"], pair["result"]);
+            let mut receipt = c.settle(&pair["result"]);
+            let bare = c.file("bare.json", &receipt);
+            assert_eq!(
+                c.call("verify", Some(&bare))["status"],
+                "correlation_conflict"
+            );
+            let mut ext = json!({"profile":"coven.psyche.protected-close-receipt.v1","producerInstance":i["producerInstance"],
+                "receiptId":receipt["baseReceipt"]["receiptId"],"receiptDigest":format!("sha256:{}",digest_of(&receipt)),
+                "closureDigest":closure_digest,"authentication":i["authentication"],"integrity":i["integrity"]});
+            seal(
+                &mut ext,
+                "opencoven:coven-psyche-protected-close-receipt:v1",
+            );
+            receipt["protectedClosure"] = ext;
+            let terminal = c.file("terminal.json", &receipt);
+            let verified = c.call("verify", Some(&terminal));
+            assert_eq!(verified["status"], "verified", "{verified}");
+            assert_eq!(verified["result"], pair["result"]);
+            assert_eq!(
+                c.call("verify", Some(&bare))["status"],
+                "correlation_conflict"
+            );
+            assert_eq!(c.call("protected-close", Some(&close)), closed);
+            assert_eq!(c.call("pair-host-count", None)["counts"], json!([1, 1]));
+            assert_eq!(c.call("protected-count", None)["count"], 0);
+            let restored = c.dir.path().join("restore");
+            psyche_store::prepare_data_dir(&restored).unwrap();
+            for name in ["automation.sqlite3", "automation-pair-host.sqlite3"] {
+                database_snapshot(&home.join(name), &restored.join(name));
+            }
+            config["data_dir"] = json!(restored);
+            fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(
+                c.call("verify", Some(&terminal))["status"],
+                "storage_unavailable"
+            );
+            assert_eq!(
+                c.call("protected-close", Some(&close))["status"],
+                "storage_unavailable"
+            );
+            let adjunct = restored.join("automation-protected-step.sqlite3");
+            fs::copy(&stale, &adjunct).unwrap();
+            assert_eq!(
+                c.call("lookup", Some(&packet_file))["status"],
+                "storage_unavailable"
+            );
+            assert_eq!(
+                c.call("protected-close", Some(&close))["status"],
+                "storage_unavailable"
+            );
+            fs::remove_file(&adjunct).unwrap();
+            database_snapshot(&home.join("automation-protected-step.sqlite3"), &adjunct);
+            assert_eq!(c.call("verify", Some(&terminal))["status"], "verified");
+            assert_eq!(c.call("protected-close", Some(&close)), closed);
+            assert_eq!(c.call("pair-host-count", None)["counts"], json!([1, 1]));
+            assert_eq!(c.call("protected-count", None)["count"], 0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protected_continuation_recovers_its_original_lane_and_consumes_once() {
+        let mut c = Case::new();
+        let (mut conf, packet) = configured_pair(&c);
         fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
-        let packet = pair_packet(&c, enrollment);
         c.receipt["packet"] = packet.clone();
         let packet_file = c.file("original.json", &packet);
         let damaged_dir = c.dir.path().join("damaged");

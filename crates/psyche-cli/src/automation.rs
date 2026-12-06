@@ -46,6 +46,16 @@ pub(crate) enum Command {
         #[arg(long)]
         packet: PathBuf,
     },
+    /// Reserve potential protected issuance before a producer signs an approval.
+    ProtectedReserveApproval {
+        #[arg(long)]
+        packet: PathBuf,
+    },
+    /// Record a signed no-effect expiry or owner withdrawal on its original request.
+    ProtectedClose {
+        #[arg(long)]
+        packet: PathBuf,
+    },
     /// Count committed fixture markers in the protected ledger.
     ProtectedCount,
 }
@@ -58,6 +68,10 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
         Command::HostCount => (Operation::HostCount, false),
         Command::ProtectedStep { packet } => (Operation::ProtectedStep(packet), false),
         Command::ProtectedLookup { packet } => (Operation::ProtectedLookup(packet), false),
+        Command::ProtectedClose { packet } => (Operation::ProtectedClose(packet), false),
+        Command::ProtectedReserveApproval { packet } => {
+            (Operation::ProtectedReserveApproval(packet), false)
+        }
         Command::ProtectedCount => (Operation::ProtectedCount, false),
         Command::PairHostCount => (Operation::PairHostCount, false),
     };
