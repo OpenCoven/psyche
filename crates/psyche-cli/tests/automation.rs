@@ -292,10 +292,17 @@ mod unix {
             self.call("host-count", None)["count"].as_u64().unwrap()
         }
         fn settle(&self, result: &Value) -> Value {
+            self.settle_with(result, None)
+        }
+        /// Signs a terminal receipt whose base receipt carries the given outcome.
+        fn settle_with(&self, result: &Value, outcome: Option<&Value>) -> Value {
             let mut receipt = self.receipt.clone();
             receipt["result"] = result.clone();
             let r = &mut receipt["baseReceipt"];
             r["producedAt"] = json!(timestamp(OffsetDateTime::now_utc()));
+            if let Some(outcome) = outcome {
+                r["outcome"] = outcome.clone();
+            }
             let mut integrity = r.as_object_mut().unwrap().remove("integrity").unwrap();
             r["resultDigest"]["value"] = json!(digest_of(result));
             integrity["value"] = json!(digest_of(r));
@@ -854,6 +861,518 @@ mod unix {
         assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
         assert_eq!(c.call("protected-count", None)["count"], 1);
     }
+    #[cfg(target_os = "macos")]
+    const OUTCOME_PROFILE: &str = "coven.psyche.two-lane-digest.v2";
+    #[cfg(target_os = "macos")]
+    const ORIGINAL_KEY: &str = "psyche.automation.two-lane.v1";
+    #[cfg(target_os = "macos")]
+    const OUTCOME_KEY: &str = "psyche.automation.two-lane.v2";
+
+    #[cfg(target_os = "macos")]
+    fn text_digest(text: &str) -> String {
+        format!("sha256:{}", digest(text.as_bytes()))
+    }
+
+    /// The diagnostic worker is an example target, so no package installs it. A default
+    /// `cargo test` builds it beside the tests. Naming one test target skips examples, and
+    /// naming the example under `cargo test` compiles a test harness in its place.
+    #[cfg(target_os = "macos")]
+    fn fault_worker() -> PathBuf {
+        let test = std::env::current_exe().unwrap();
+        let path = test
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("examples/psyche-fault-worker");
+        assert!(
+            path.is_file(),
+            "build the diagnostic worker first: cargo build --locked -p psyche-cli --example psyche-fault-worker"
+        );
+        path
+    }
+
+    /// Enrolls the installed digest worker and the given verifier under one profile's key.
+    #[cfg(target_os = "macos")]
+    fn enroll(c: &Case, key: &str, digest_path: &Path, verifier_path: &Path) -> Value {
+        let pin = |path: &Path| format!("sha256:{}", digest(&fs::read(path).unwrap()));
+        let enrollment = json!({
+            "digest": {"id": "test:digest", "executableDigest": pin(digest_path)},
+            "verifier": {"id": "test:verifier", "executableDigest": pin(verifier_path)}
+        });
+        let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        conf["extensions"][key] = json!({"enrollment": enrollment, "digestExecutable": digest_path, "verifierExecutable": verifier_path});
+        conf["extensions"]["psyche.automation.protected-step.v1"] = json!({"enabled": true});
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        enrollment
+    }
+
+    #[cfg(target_os = "macos")]
+    fn installed_workers() -> (&'static Path, &'static Path) {
+        (
+            Path::new(assert_cmd::cargo::cargo_bin!("psyche-digest-worker")),
+            Path::new(assert_cmd::cargo::cargo_bin!("psyche-verifier-worker")),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn outcome_packet(case: &Case, enrollment: &Value, text: &str, expected: &str) -> Value {
+        let descriptor = json!({
+            "profile": OUTCOME_PROFILE, "runtime": "psyche", "operation": "sha256-then-verify",
+            "maxTextBytes": 4096,
+            "workers": [
+                {"role": "digest", "enrollment": enrollment["digest"],
+                 "capabilities": ["analysis.read"],
+                 "scopes": [{"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
+                             "access": "read", "recursive": false}]},
+                {"role": "verifier", "enrollment": enrollment["verifier"],
+                 "capabilities": [], "scopes": []}
+            ]
+        });
+        let mut packet = case.receipt["packet"].clone();
+        packet["request"] = json!({"profile": OUTCOME_PROFILE, "operation": "sha256-then-verify",
+                                   "text": text, "expectedDigest": expected});
+        packet["invocation"]["profile"] = json!(OUTCOME_PROFILE);
+        packet["invocation"]["workerEnrollment"] = enrollment.clone();
+        let runtime = &mut packet["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("sha256-then-verify.2");
+        runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(&mut packet);
+        packet
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pair_count(c: &Case, profile: Option<&str>) -> Value {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("psyche"));
+        command
+            .arg("--config")
+            .arg(&c.config)
+            .args(["automation", "pair-host-count"]);
+        if let Some(profile) = profile {
+            command.args(["--profile", profile]);
+        }
+        report(command.output().unwrap())
+    }
+
+    /// Roles with a retained terminal observation, read independently of the runtime.
+    #[cfg(target_os = "macos")]
+    fn retained_roles(data: &Path) -> Vec<String> {
+        let db = rusqlite::Connection::open_with_flags(
+            data.join("automation-pair-host.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut statement = db
+            .prepare("SELECT role FROM results ORDER BY role")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn failed_outcome() -> Value {
+        json!({
+            "disposition": "failed",
+            "partialFailures": [
+                {"step": "verifier", "reason": "expectation_mismatch", "recovered": false}
+            ],
+            "recoveryDisposition": "not_required"
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn signed_expectation_mismatch_is_a_terminal_failure_recovered_on_the_original_attempt() {
+        let mut c = Case::new();
+        let (digest_path, verifier_path) = installed_workers();
+        let enrollment = enroll(&c, OUTCOME_KEY, digest_path, verifier_path);
+        let text = "Hello, Psyche!\n";
+        let observed = text_digest(text);
+        let expected = text_digest("the owner signed for different bytes");
+        let packet = outcome_packet(&c, &enrollment, text, &expected);
+        c.receipt["packet"] = packet.clone();
+        let packet_file = c.file("outcome.json", &packet);
+
+        let advertised = pair_count(&c, Some(OUTCOME_PROFILE));
+        assert_eq!(advertised["profile"], OUTCOME_PROFILE);
+        assert_eq!(advertised["workerEnrollment"], enrollment);
+        assert_eq!(advertised["counts"], json!([0, 0]));
+
+        let first = c.call("adopt", Some(&packet_file));
+        assert_eq!(first["status"], "result_available", "{first}");
+        let result = &first["result"];
+        let i = &packet["invocation"];
+        let lanes = result["workers"].as_array().unwrap();
+        assert_eq!(result["profile"], "psyche.automation.two-lane-result.v2");
+        assert_eq!(result["outcome"], "failed");
+        assert_eq!(result["attemptId"], i["attemptId"]);
+        assert_eq!(result["invocationKey"], i["invocationKey"]);
+        assert_eq!(result["requestDigest"], i["requestDigest"]);
+        assert_eq!(result["executionId"], first["executionId"]);
+        // The successful sibling is retained beside the failed lane.
+        assert_eq!(
+            lanes[0],
+            json!({"profile": "psyche.automation.worker-outcome.v1", "outcome": "succeeded",
+                   "role": "digest", "assignmentDigest": lanes[0]["assignmentDigest"],
+                   "outputDigest": observed, "entryDigest": lanes[0]["entryDigest"]})
+        );
+        assert_eq!(
+            lanes[1],
+            json!({"profile": "psyche.automation.worker-outcome.v1", "outcome": "failed",
+                   "role": "verifier", "assignmentDigest": lanes[1]["assignmentDigest"],
+                   "predecessorDigest": observed, "entryDigest": lanes[1]["entryDigest"],
+                   "failure": {"code": "expectation_mismatch", "expectedDigest": expected,
+                               "observedDigest": observed}})
+        );
+        assert_ne!(lanes[0]["assignmentDigest"], lanes[1]["assignmentDigest"]);
+        assert_ne!(lanes[0]["entryDigest"], lanes[1]["entryDigest"]);
+        assert_eq!(
+            result["failedDependency"],
+            json!({"role": "verifier", "assignmentDigest": lanes[1]["assignmentDigest"]})
+        );
+        let data = c.dir.path().join("data");
+        let counts = |c: &Case| pair_count(c, Some(OUTCOME_PROFILE))["counts"].clone();
+        assert_eq!(counts(&c), json!([1, 1]));
+        assert_eq!(retained_roles(&data), ["digest", "verifier"]);
+
+        // Exact replay returns the same bytes and enters no worker.
+        assert_eq!(c.call("adopt", Some(&packet_file)), first);
+        assert_eq!(c.call("lookup", Some(&packet_file)), first);
+        assert_eq!(counts(&c), json!([1, 1]));
+
+        // A receipt that disagrees with the retained outcome cannot settle it.
+        // The settlement names no failure class, so any class is a different outcome.
+        let mut classed = failed_outcome();
+        classed["failureClass"] = json!("runtime_error");
+        let mut wrong_reason = failed_outcome();
+        wrong_reason["partialFailures"][0]["reason"] = json!("other");
+        let mut recovered = failed_outcome();
+        recovered["partialFailures"][0]["recovered"] = json!(true);
+        let mut unrecorded = failed_outcome();
+        unrecorded
+            .as_object_mut()
+            .unwrap()
+            .remove("recoveryDisposition");
+        for (name, outcome) in [
+            ("succeeded", json!({"disposition": "succeeded"})),
+            ("bare", json!({"disposition": "failed"})),
+            ("class", classed),
+            ("reason", wrong_reason),
+            ("recovered", recovered),
+            ("unrecorded", unrecorded),
+        ] {
+            let refused = c.file(name, &c.settle_with(result, Some(&outcome)));
+            assert_eq!(
+                c.call("verify", Some(&refused))["status"],
+                "correlation_conflict",
+                "{name}"
+            );
+        }
+        // A failed receipt over a succeeded-looking aggregate is refused as well.
+        let mut promoted = result.clone();
+        promoted["outcome"] = json!("succeeded");
+        promoted.as_object_mut().unwrap().remove("failedDependency");
+        let refused = c.file(
+            "promoted.json",
+            &c.settle_with(&promoted, Some(&json!({"disposition": "succeeded"}))),
+        );
+        assert_eq!(
+            c.call("verify", Some(&refused))["status"],
+            "correlation_conflict"
+        );
+        assert_eq!(c.call("lookup", Some(&packet_file)), first);
+
+        let receipt = c.file(
+            "failed.json",
+            &c.settle_with(result, Some(&failed_outcome())),
+        );
+        let verified = c.call("verify", Some(&receipt));
+        assert_eq!(verified["status"], "verified", "{verified}");
+        assert_eq!(&verified["result"], result);
+        assert!(verified["receiptId"].is_string());
+
+        // No protected step continues a pair of the outcome profile.
+        let now = OffsetDateTime::now_utc();
+        let mut pending = json!({"profile":"coven.psyche.protected-step.v1","producerInstance":i["producerInstance"],"invocationId":i["invocationKey"],"attemptId":i["attemptId"],"graphId":first["executionId"],"laneId":lanes[1]["assignmentDigest"],"stepId":"test:marker","operation":"record-fixture-marker","scopeDigest":"ab".repeat(32),"requestDigest":"cd".repeat(32),"approvalRef":"test:request","decisionRef":null,"phase":"pending","issuedAt":timestamp(now),"expiresAt":timestamp(now+time::Duration::minutes(2)),"authentication":i["authentication"],"integrity":i["integrity"]});
+        seal(&mut pending, "opencoven:coven-psyche-protected-step:v1");
+        let pending = c.file("pending.json", &pending);
+        assert_eq!(
+            c.call("protected-step", Some(&pending))["status"],
+            "correlation_conflict"
+        );
+        assert_eq!(c.call("protected-count", None)["count"], 0);
+
+        // Restart with fresh admission disabled reopens both outcomes and the receipt.
+        let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+        conf["extensions"]["psyche.automation.v1"]["allowFresh"] = json!(false);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        assert_eq!(c.call("lookup", Some(&packet_file)), verified);
+        assert_eq!(c.call("adopt", Some(&packet_file)), verified);
+        assert_eq!(c.call("verify", Some(&receipt)), verified);
+        assert_eq!(counts(&c), json!([1, 1]));
+
+        // A complete restore verifies the same failed aggregate offline.
+        let restored = c.dir.path().join("restored");
+        psyche_store::prepare_data_dir(&restored).unwrap();
+        for name in ["automation.sqlite3", "automation-pair-host.sqlite3"] {
+            database_snapshot(&data.join(name), &restored.join(name));
+        }
+        conf["data_dir"] = json!(restored);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        assert_eq!(c.call("verify", Some(&receipt)), verified);
+        assert_eq!(c.call("lookup", Some(&packet_file)), verified);
+        assert_eq!(counts(&c), json!([1, 1]));
+
+        // An incomplete restore proves nothing and admits nothing.
+        let partial = c.dir.path().join("partial");
+        psyche_store::prepare_data_dir(&partial).unwrap();
+        database_snapshot(
+            &data.join("automation.sqlite3"),
+            &partial.join("automation.sqlite3"),
+        );
+        conf["data_dir"] = json!(partial);
+        fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+        for command in ["lookup", "adopt"] {
+            assert_eq!(
+                c.call(command, Some(&packet_file))["status"],
+                "indeterminate"
+            );
+        }
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "indeterminate");
+        assert_eq!(counts(&c), json!([0, 0]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn matching_expectation_succeeds_and_refuses_a_failed_receipt() {
+        let mut c = Case::new();
+        let (digest_path, verifier_path) = installed_workers();
+        let enrollment = enroll(&c, OUTCOME_KEY, digest_path, verifier_path);
+        let text = "Hello, Psyche!\n";
+        let observed = text_digest(text);
+        let packet = outcome_packet(&c, &enrollment, text, &observed);
+        c.receipt["packet"] = packet.clone();
+        let packet_file = c.file("outcome.json", &packet);
+        let first = c.call("adopt", Some(&packet_file));
+        assert_eq!(first["status"], "result_available", "{first}");
+        let result = &first["result"];
+        assert_eq!(result["outcome"], "succeeded");
+        assert!(result.get("failedDependency").is_none());
+        for lane in result["workers"].as_array().unwrap() {
+            assert_eq!(lane["outcome"], "succeeded");
+            assert_eq!(lane["outputDigest"], observed);
+            assert!(lane.get("failure").is_none());
+        }
+        let refused = c.file(
+            "failed.json",
+            &c.settle_with(result, Some(&failed_outcome())),
+        );
+        assert_eq!(
+            c.call("verify", Some(&refused))["status"],
+            "correlation_conflict"
+        );
+        let receipt = c.file("receipt.json", &c.settle(result));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(
+            pair_count(&c, Some(OUTCOME_PROFILE))["counts"],
+            json!([1, 1])
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn outcome_profile_needs_its_own_enrollment_and_leaves_the_original_pair_unchanged() {
+        let mut c = Case::new();
+        let (digest_path, verifier_path) = installed_workers();
+        let enrollment = enroll(&c, ORIGINAL_KEY, digest_path, verifier_path);
+        let text = "Hello, Psyche!\n";
+        let outcome = outcome_packet(&c, &enrollment, text, &text_digest("other"));
+        let outcome_file = c.file("outcome.json", &outcome);
+
+        // Enrolling the original pair admits and advertises only the original pair.
+        assert_eq!(
+            c.call("adopt", Some(&outcome_file))["status"],
+            "trust_unavailable"
+        );
+        for profile in [OUTCOME_PROFILE, "coven.psyche.two-lane-digest.v3"] {
+            assert_eq!(pair_count(&c, Some(profile))["status"], "trust_unavailable");
+        }
+        assert_eq!(pair_count(&c, None)["counts"], json!([0, 0]));
+        assert!(!c.dir.path().join("data/automation.sqlite3").exists());
+
+        // Malformed outcome requests are refused before any trust decision.
+        for (name, request) in [
+            (
+                "unsigned",
+                json!({"profile": OUTCOME_PROFILE, "operation": "sha256-then-verify", "text": text}),
+            ),
+            (
+                "short",
+                json!({"profile": OUTCOME_PROFILE, "operation": "sha256-then-verify", "text": text, "expectedDigest": "sha256:00"}),
+            ),
+            (
+                "extra",
+                json!({"profile": OUTCOME_PROFILE, "operation": "sha256-then-verify", "text": text, "expectedDigest": text_digest(text), "retry": true}),
+            ),
+            (
+                "operation",
+                json!({"profile": OUTCOME_PROFILE, "operation": "sha256", "text": text, "expectedDigest": text_digest(text)}),
+            ),
+            (
+                "crossed",
+                json!({"profile": "coven.psyche.two-lane-digest.v1", "operation": "sha256-then-verify", "text": text, "expectedDigest": text_digest(text)}),
+            ),
+        ] {
+            let mut packet = outcome.clone();
+            packet["request"] = request;
+            packet_sign(&mut packet);
+            let file = c.file(name, &packet);
+            let status = c.call("adopt", Some(&file))["status"].clone();
+            assert!(
+                status == "invalid_packet" || status == "grant_denied",
+                "{name}: {status}"
+            );
+        }
+
+        // The original pair keeps its exact result shape and refuses a failed receipt.
+        let original = pair_packet(&c, enrollment.clone());
+        c.receipt["packet"] = original.clone();
+        let original_file = c.file("original.json", &original);
+        let pair = c.call("adopt", Some(&original_file));
+        assert_eq!(pair["status"], "result_available", "{pair}");
+        let result = &pair["result"];
+        let observed = result["outputDigest"].clone();
+        assert_eq!(result["profile"], "psyche.automation.two-lane-result.v1");
+        assert!(result.get("outcome").is_none() && result.get("failedDependency").is_none());
+        let lanes = result["workers"].as_array().unwrap();
+        assert_eq!(
+            lanes[0],
+            json!({"role": "digest", "assignmentDigest": lanes[0]["assignmentDigest"],
+                   "outputDigest": observed, "entryDigest": lanes[0]["entryDigest"]})
+        );
+        assert_eq!(
+            lanes[1],
+            json!({"role": "verifier", "assignmentDigest": lanes[1]["assignmentDigest"],
+                   "outputDigest": observed, "predecessorDigest": observed,
+                   "entryDigest": lanes[1]["entryDigest"]})
+        );
+        let refused = c.file(
+            "failed.json",
+            &c.settle_with(result, Some(&failed_outcome())),
+        );
+        assert_eq!(
+            c.call("verify", Some(&refused))["status"],
+            "correlation_conflict"
+        );
+        let receipt = c.file("receipt.json", &c.settle(result));
+        assert_eq!(c.call("verify", Some(&receipt))["status"], "verified");
+        assert_eq!(pair_count(&c, None)["counts"], json!([1, 1]));
+
+        // The single-digest profile refuses a failed receipt too.
+        let single = Case::new();
+        let p = single.file("packet.json", &single.receipt["packet"]);
+        let digest_result = single.call("adopt", Some(&p))["result"].clone();
+        let refused = single.file(
+            "failed.json",
+            &single.settle_with(&digest_result, Some(&failed_outcome())),
+        );
+        assert_eq!(
+            single.call("verify", Some(&refused))["status"],
+            "correlation_conflict"
+        );
+
+        // Enrolling only the outcome profile does not admit the original pair.
+        let mut only = Case::new();
+        let enrollment = enroll(&only, OUTCOME_KEY, digest_path, verifier_path);
+        let original = pair_packet(&only, enrollment);
+        only.receipt["packet"] = original.clone();
+        let original_file = only.file("original.json", &original);
+        assert_eq!(
+            only.call("adopt", Some(&original_file))["status"],
+            "trust_unavailable"
+        );
+        assert_eq!(pair_count(&only, None)["status"], "trust_unavailable");
+    }
+
+    /// Every way a worker can fail to complete leaves the attempt indeterminate, with the
+    /// entry counted once and nothing retained for the faulty lane.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn incomplete_worker_observations_stay_indeterminate_and_never_reenter() {
+        let (digest_path, verifier_path) = installed_workers();
+        let fault = fault_worker();
+        // (pair profile uses the outcome frame, fault, the signed expectation matches)
+        let mut cases = Vec::new();
+        for versioned in [false, true] {
+            for mode in [
+                "exit-nonzero",
+                "silent",
+                "malformed",
+                "crossed",
+                "frame-then-nonzero",
+                "trailing",
+            ] {
+                cases.push((versioned, mode, false));
+            }
+        }
+        // A worker's claim alone never creates or erases a failure.
+        cases.push((true, "forged-failure", true));
+        cases.push((true, "forged-success", false));
+        cases.push((true, "hang", false));
+        for (versioned, mode, matches) in cases {
+            let mut c = Case::new();
+            let key = if versioned { OUTCOME_KEY } else { ORIGINAL_KEY };
+            let enrollment = enroll(&c, key, digest_path, &fault);
+            let text = format!("diagnostic fault:{mode}");
+            let packet = if versioned {
+                let expected = if matches {
+                    text_digest(&text)
+                } else {
+                    text_digest("other")
+                };
+                outcome_packet(&c, &enrollment, &text, &expected)
+            } else {
+                let mut packet = pair_packet(&c, enrollment);
+                packet["request"]["text"] = json!(text);
+                packet_sign(&mut packet);
+                packet
+            };
+            c.receipt["packet"] = packet.clone();
+            let file = c.file("packet.json", &packet);
+            let name = format!("{mode} versioned={versioned}");
+            let profile = versioned.then_some(OUTCOME_PROFILE);
+            let first = c.call("adopt", Some(&file));
+            assert_eq!(first["status"], "indeterminate", "{name}: {first}");
+            assert_eq!(first.as_object().unwrap().len(), 2, "{name}");
+            assert_eq!(pair_count(&c, profile)["counts"], json!([1, 1]), "{name}");
+            let data = c.dir.path().join("data");
+            assert_eq!(retained_roles(&data), ["digest"], "{name}");
+            // Replay and lookup reopen the same unresolved attempt without another entry.
+            assert_eq!(c.call("adopt", Some(&file)), first, "{name}");
+            assert_eq!(c.call("lookup", Some(&file)), first, "{name}");
+            assert_eq!(pair_count(&c, profile)["counts"], json!([1, 1]), "{name}");
+            assert_eq!(retained_roles(&data), ["digest"], "{name}");
+        }
+
+        // A faulty first lane never admits the verifier.
+        let mut c = Case::new();
+        let enrollment = enroll(&c, OUTCOME_KEY, &fault, verifier_path);
+        let text = "diagnostic fault:exit-nonzero";
+        let packet = outcome_packet(&c, &enrollment, text, &text_digest("other"));
+        c.receipt["packet"] = packet.clone();
+        let file = c.file("packet.json", &packet);
+        let first = c.call("adopt", Some(&file));
+        assert_eq!(first["status"], "indeterminate", "{first}");
+        assert_eq!(c.call("adopt", Some(&file)), first);
+        assert_eq!(
+            pair_count(&c, Some(OUTCOME_PROFILE))["counts"],
+            json!([1, 0])
+        );
+        assert!(retained_roles(&c.dir.path().join("data")).is_empty());
+    }
+
     #[test]
     fn single_digest_events_refuse_an_authenticated_pair_before_opening_storage() {
         let c = Case::new();
