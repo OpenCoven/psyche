@@ -102,10 +102,11 @@ fn known_digest(value: &str) -> bool {
 }
 
 /// The exact receipt outcome a producer signs to settle the one deterministic failure.
+/// It names no failure class. The producer keeps a closed class vocabulary for its own
+/// attempts, and the verifier's partial failure already carries the cause.
 pub(super) fn failed_receipt_outcome() -> Value {
     json!({
         "disposition": "failed",
-        "failureClass": "psyche.worker.expectation_mismatch",
         "partialFailures": [
             {"step": "verifier", "reason": EXPECTATION_MISMATCH, "recovered": false}
         ],

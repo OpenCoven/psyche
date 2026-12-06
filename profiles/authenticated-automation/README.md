@@ -131,7 +131,7 @@ done
 
 ## Settle a terminal verifier failure
 
-The opt-in `coven.psyche.two-lane-digest.v2` profile adds one signed member to the pair request, `expectedDigest`. The digest worker hashes the signed text as before. The verifier recomputes the hash, requires the retained predecessor digest to equal it and then compares it with the signed expectation. A mismatch is the terminal failure `expectation_mismatch`. The worker grants are the same as in the original pair, and the descriptor version is `sha256-then-verify.2`. [Approved contract](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7457397826)
+The opt-in `coven.psyche.two-lane-digest.v2` profile adds one signed member to the pair request, `expectedDigest`. The digest worker hashes the signed text as before. The verifier recomputes the hash, requires the retained predecessor digest to equal it and then compares it with the signed expectation. A mismatch is the terminal failure `expectation_mismatch`. The worker grants are the same as in the original pair, and the descriptor version is `sha256-then-verify.2`. [Approved contract](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7457397826) · [Receipt outcome amendment](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7460318953)
 
 Enroll the two workers for this profile under its own key in the disposable home. Enrollment of the original pair does not admit this profile, and this enrollment does not admit the original pair.
 
@@ -155,10 +155,10 @@ Both workers answer with one `psyche.automation.worker-outcome.v1` frame whose `
 
 A failure is terminal only when the enrolled executable matched before launch, the entry frame answered the fresh challenge before any input was sent, the worker wrote exactly one well-formed frame and exited zero inside the deadline, and the runtime recomputed the same outcome from the signed request. A missing, crossed or malformed frame, a nonzero exit, a timeout and a reported failure the signed request does not imply all stay `indeterminate`. An indeterminate attempt keeps its entry counts and is never re-entered. The digest worker has no deterministic failure, so a faulty first lane never admits the verifier.
 
-To settle a failed aggregate, the producer signs its existing base receipt and authority sidecar with this exact outcome. A succeeded aggregate keeps `disposition: succeeded`. Any other pairing is refused with `correlation_conflict`, and so is a `failed` receipt on the original pair or the single-digest profile.
+To settle a failed aggregate, the producer signs its existing base receipt and authority sidecar with this exact outcome. It names no `failureClass`. The producer keeps a closed class vocabulary for its own attempts, and the verifier entry carries the cause. A succeeded aggregate keeps `disposition: succeeded`. Any other pairing is refused with `correlation_conflict`, and so is a `failed` receipt on the original pair or the single-digest profile.
 
 ```json
-{"disposition":"failed","failureClass":"psyche.worker.expectation_mismatch","partialFailures":[{"step":"verifier","reason":"expectation_mismatch","recovered":false}],"recoveryDisposition":"not_required"}
+{"disposition":"failed","partialFailures":[{"step":"verifier","reason":"expectation_mismatch","recovered":false}],"recoveryDisposition":"not_required"}
 ```
 
 No store schema changes. The failed outcome is retained as the verifier's response in the existing pair-host ledger. A protected step cannot continue a pair of this profile. To roll back, remove the v2 enrollment and the v2 definition. An earlier reader refuses a v2 packet at its request profile and still verifies original-pair and single-digest receipts from the same stores. Take the matched backup described above before enrolling.

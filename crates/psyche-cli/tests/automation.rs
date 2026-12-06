@@ -975,7 +975,6 @@ mod unix {
     fn failed_outcome() -> Value {
         json!({
             "disposition": "failed",
-            "failureClass": "psyche.worker.expectation_mismatch",
             "partialFailures": [
                 {"step": "verifier", "reason": "expectation_mismatch", "recovered": false}
             ],
@@ -1044,8 +1043,11 @@ mod unix {
         assert_eq!(counts(&c), json!([1, 1]));
 
         // A receipt that disagrees with the retained outcome cannot settle it.
-        let mut wrong_class = failed_outcome();
-        wrong_class["failureClass"] = json!("psyche.worker.other");
+        // The settlement names no failure class, so any class is a different outcome.
+        let mut classed = failed_outcome();
+        classed["failureClass"] = json!("runtime_error");
+        let mut wrong_reason = failed_outcome();
+        wrong_reason["partialFailures"][0]["reason"] = json!("other");
         let mut recovered = failed_outcome();
         recovered["partialFailures"][0]["recovered"] = json!(true);
         let mut unrecorded = failed_outcome();
@@ -1056,7 +1058,8 @@ mod unix {
         for (name, outcome) in [
             ("succeeded", json!({"disposition": "succeeded"})),
             ("bare", json!({"disposition": "failed"})),
-            ("class", wrong_class),
+            ("class", classed),
+            ("reason", wrong_reason),
             ("recovered", recovered),
             ("unrecorded", unrecorded),
         ] {
