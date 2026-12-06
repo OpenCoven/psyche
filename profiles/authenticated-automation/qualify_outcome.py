@@ -2,7 +2,7 @@
 
 import argparse
 import copy
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -399,7 +399,7 @@ def recover(home, workers, expectation, evidence):
 
 
 def check_predecessors(home, workers, backup, retained, verified, evidence, previous_coven, previous_psyche):
-    """Runs the previous readers on the matched pre-opt-in backup and on the opted-in stores."""
+    """Runs the previous pair on the opted-in stores and on the matched pre-opt-in backup."""
     receipt_path = evidence[3]
     prior = copy.copy(home)
     prior.coven, prior.psyche = previous_coven, previous_psyche
@@ -420,28 +420,54 @@ def check_predecessors(home, workers, backup, retained, verified, evidence, prev
     fixture.require(prior.operator("pair-host-count", config=cfg)["counts"] == [2, 2],
                     "previous reader changed the worker ledger")
 
-    live = home.root.with_name("opted-in")
-    home.root.rename(live)
-    try:
-        shutil.copytree(backup, home.root)
-        write_config(prior, prior.cfg, prior.data, workers, False, outcome=False)
-        fixture.write_private(prior.bridge / "integration.json", json.dumps({
-            "executable": str(previous_psyche), "executableSha256": fixture.digest(previous_psyche),
-        }))
-        with prior.running():
-            fixture.require(prior.action(prior.lookup)["receipt"] == retained["digest"],
-                            "previous producer lost the single-digest receipt")
-            reopened = prior.action(pair.command("reconcile", adoptionKey=pair.KEY))
-            fixture.require(reopened["receipt"] == retained["pair"],
-                            "previous producer lost the original pair receipt")
-            for name, path in paths.items():
-                fixture.require(prior.operator("verify", "--receipt", path) == verified[name],
-                                f"previous reader does not verify the {name} receipt in the matched backup")
-            fixture.require(prior.count() == 1 and prior.operator("pair-host-count")["counts"] == [1, 1],
-                            "previous readers entered a worker on the matched backup")
-    finally:
-        shutil.rmtree(home.root)
-        live.rename(home.root)
+    @contextmanager
+    def previous_pair(source):
+        # Keep the absolute paths the owner attested. Only this runner's stopped temporary
+        # home is replaced by a copy, and the opted-in original is put back afterwards.
+        live = home.root.with_name("opted-in")
+        home.root.rename(live)
+        try:
+            shutil.copytree(source or live, home.root)
+            write_config(prior, prior.cfg, prior.data, workers, False, outcome=False)
+            fixture.write_private(prior.bridge / "integration.json", json.dumps({
+                "executable": str(previous_psyche), "executableSha256": fixture.digest(previous_psyche),
+            }))
+            with prior.running():
+                fixture.require(prior.action(prior.lookup)["receipt"] == retained["digest"],
+                                "previous producer lost the single-digest receipt")
+                reopened = prior.action(pair.command("reconcile", adoptionKey=pair.KEY))
+                fixture.require(reopened["receipt"] == retained["pair"],
+                                "previous producer lost the original pair receipt")
+                for name, path in paths.items():
+                    fixture.require(prior.operator("verify", "--receipt", path) == verified[name],
+                                    f"previous reader does not verify the {name} receipt")
+                yield
+        finally:
+            shutil.rmtree(home.root)
+            live.rename(home.root)
+
+    # The previous pair on a copy of the opted-in home. The outcome definition, attempt and
+    # receipt are still stored. It serves the earlier receipts and refuses the outcome key.
+    settled = evidence[5]
+    with previous_pair(None):
+        refusals = {
+            "outcome": prior.action(command("reconcile", adoptionKey=KEY), expected=422),
+            "outcomeAsOriginalPair": prior.action(pair.command("reconcile", adoptionKey=KEY), expected=409),
+            "dispatch": prior.action(
+                command("dispatch", automationId="outcome", expectedRevision=1, adoptionKey=KEY), expected=422),
+        }
+        fixture.require(refusals == {"outcome": "CAPABILITY_UNSUPPORTED",
+                                     "outcomeAsOriginalPair": "ADOPTION_REPLAY_MISMATCH",
+                                     "dispatch": "CAPABILITY_UNSUPPORTED"},
+                        f"previous producer answered the outcome key with {refusals}")
+        fixture.require(producer(home, KEY) == settled and prior.count() == 1
+                        and prior.operator("pair-host-count")["counts"] == [2, 2],
+                        "previous pair changed the outcome attempt or entered a worker")
+
+    # The previous pair on the matched pre-opt-in backup.
+    with previous_pair(backup):
+        fixture.require(prior.count() == 1 and prior.operator("pair-host-count")["counts"] == [1, 1],
+                        "previous readers entered a worker on the matched backup")
     with home.running():
         fixture.require(home.action(home.lookup)["receipt"] == retained["digest"]
                         and home.action(pair.command("reconcile", adoptionKey=pair.KEY))["receipt"] == retained["pair"]
@@ -453,6 +479,7 @@ def check_predecessors(home, workers, backup, retained, verified, evidence, prev
            previousIssuer=fixture.digest(previous_coven), previousConsumer=fixture.digest(previous_psyche),
            outcomeReceiptOnPreviousReader=refused["status"],
            outcomePacketOnPreviousReader=refused_packet["status"],
+           outcomeKeyOnPreviousProducer=refusals,
            backupEntries={"digest": 1, "pair": [1, 1]})
 
 

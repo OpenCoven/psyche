@@ -171,7 +171,7 @@ The runner recomputes both lane outcomes, the dependency and the failed dependen
 
 Two incomplete restores are observed. Without the worker ledger, `verify`, `lookup` and `adopt` return `indeterminate`. Without the execution store, they return `not_found`, `not_found` and `admissions_disabled`. Neither restore returns a result or enters a worker.
 
-With both previous executables, the previous Psyche still verifies the earlier receipts in the opted-in stores and refuses the outcome packet and receipt. The previous pair then reopens both earlier receipts from the matched pre-opt-in backup with unchanged entry counts.
+With both previous executables, the previous Psyche still verifies the earlier receipts in the opted-in stores and refuses the outcome packet and receipt. The previous pair is then started on a copy of the opted-in home, where the outcome definition, attempt and receipt are still stored. It reopens both earlier receipts, refuses the outcome key and leaves the outcome attempt and every entry count unchanged. Last, the previous pair reopens both earlier receipts from the matched pre-opt-in backup.
 
 `qualify_interrupt.py` runs scenario 12 against unmodified binaries. It holds the verifier lane with two ordinary locks from the runner's own process: a SQLite write lock on the worker ledger, and an exclusive lock on the data directory. It grants nothing.
 
