@@ -223,11 +223,36 @@ def check_case(home, workers, mode, baseline=None):
                      receipt=receipt["baseReceipt"]["receiptId"], freshAdmission=False, lostReply=mode == "withdrawal")
 
 
+def check_issued_records(home, pending):
+    """Read the committed issuer records over a separate, read-only connection."""
+    with closing(protected.read_db(home.home / "coven.sqlite3")) as db:
+        row = db.execute(
+            "SELECT a.packet, a.bundle, d.packet FROM automation_psyche_protected_approvals_v1 a "
+            "JOIN automation_psyche_protected_decisions_v2 d USING (adoption_key) "
+            "WHERE a.adoption_key = ?", (KEY,),
+        ).fetchone()
+    assert row is not None
+    approval, consent, reservation = map(json.loads, row)
+    digest = pair.digest_json(pending)
+    state_path = home.home / "protected-continuity-v1" / digest.split(":", 1)[1] / "state"
+    journal = json.loads(state_path.read_text())
+    assert journal["pendingDigest"] == reservation["pendingDigest"] == digest
+    assert journal["decision"] == reservation
+    assert journal["issued"] == {"packet": approval, "bundle": consent}
+    assert approval["issuedAt"] == reservation["reservedAt"] == consent["approval"]["issued_at"]
+    assert approval["issuedAt"] < pending["expiresAt"]
+    assert approval["phase"] == "approved" and approval["decisionRef"]
+    for field in ("attemptId", "approvalRef", "scopeDigest", "graphId", "laneId", "stepId"):
+        assert approval[field] == reservation[field] == pending[field], field
+    return approval
+
+
 def check_serial_approval(home, workers):
     with home.running():
         pending, result, original_rows, _ = seed(home, workers)
         approved = home.action(command("approve", **scope(pending)))
         assert approved["host"]["status"] == "applied"
+        assert check_issued_records(home, pending) == approved["packet"]
         assert home.action_response(command("withdraw", **scope(pending)))[0] != 200
         receipt = home.action(pair.command("settle", adoptionKey=pair.KEY, result=result))
         assert "protectedClosure" not in receipt
