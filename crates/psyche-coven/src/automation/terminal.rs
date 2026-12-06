@@ -45,6 +45,7 @@ impl Terminal {
             )?;
             require(
                 packet.workers().is_some()
+                    && packet.expected_digest().is_none()
                     && ext["profile"] == "coven.psyche.protected-close-receipt.v1"
                     && ext["producerInstance"] == packet.pin.producer_instance
                     && ext["receiptId"] == receipt["receiptId"]
@@ -72,7 +73,7 @@ impl Terminal {
             e["baseReceiptDigest"] == computed
                 && receipt["integrity"] == integrity
                 && receipt["resultDigest"] == digest_value(&hex_digest(&canonical(result)?))
-                && receipt["outcome"]["disposition"] == "succeeded"
+                && packet.accepts_receipt_outcome(&receipt["outcome"])?
                 && receipt["producer"] == b["producer"]
                 && receipt["sideEffectClass"] == b["risk"]["sideEffectClass"]
                 && receipt["runtime"]["runtimeId"] == b["runtime"]["runtimeId"]
