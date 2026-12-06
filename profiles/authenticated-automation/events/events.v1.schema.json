@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opencoven.ai/spec/psyche/automation/events.v1.schema.json",
+  "title": "Owner-local verified automation event replay",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/query"
+    },
+    {
+      "$ref": "#/$defs/page"
+    },
+    {
+      "$ref": "#/$defs/error"
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "minLength": 71,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cursor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streamId",
+        "sequence",
+        "epoch"
+      ],
+      "properties": {
+        "streamId": {
+          "$ref": "#/$defs/digest"
+        },
+        "sequence": {
+          "$ref": "#/$defs/sequence"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "stream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "producerInstance",
+        "invocationKey",
+        "attemptId",
+        "executionId",
+        "requestDigest"
+      ],
+      "properties": {
+        "producerInstance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z][A-Za-z0-9._:@-]{0,255}$"
+        },
+        "invocationKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        },
+        "attemptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "executionId": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^psyche-execution:[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+        },
+        "requestDigest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streamId",
+        "sequence",
+        "kind"
+      ],
+      "properties": {
+        "streamId": {
+          "$ref": "#/$defs/digest"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "kind": {
+          "enum": [
+            "reserved",
+            "result_available",
+            "receipt_verified"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "sequence": {
+              "const": 1
+            },
+            "kind": {
+              "const": "reserved"
+            }
+          }
+        },
+        {
+          "properties": {
+            "sequence": {
+              "const": 2
+            },
+            "kind": {
+              "const": "result_available"
+            }
+          }
+        },
+        {
+          "properties": {
+            "sequence": {
+              "const": 3
+            },
+            "kind": {
+              "const": "receipt_verified"
+            }
+          }
+        }
+      ]
+    },
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "executionId",
+        "cursor",
+        "limit"
+      ],
+      "properties": {
+        "profile": {
+          "const": "psyche.automation.events.request.v1"
+        },
+        "executionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[!-~]+$"
+        },
+        "cursor": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cursor"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "stream",
+        "streamId",
+        "after",
+        "events",
+        "cursor",
+        "hasMore"
+      ],
+      "properties": {
+        "profile": {
+          "const": "psyche.automation.events.page.v1"
+        },
+        "stream": {
+          "$ref": "#/$defs/stream"
+        },
+        "streamId": {
+          "$ref": "#/$defs/digest"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "hasMore": {
+          "type": "boolean"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "invalid_event_request",
+            "unsupported_event_profile",
+            "cursor_expired",
+            "cursor_ahead",
+            "not_found",
+            "untrusted_producer",
+            "invalid_signature",
+            "invalid_packet",
+            "correlation_conflict",
+            "grant_denied",
+            "trust_unavailable",
+            "unsupported_platform",
+            "packet_unavailable",
+            "storage_unavailable",
+            "invalid_host_evidence",
+            "grant_expired"
+          ]
+        }
+      }
+    }
+  }
+}

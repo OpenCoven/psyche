@@ -1,0 +1,9 @@
+{
+  "landed": "070f8c74357c1d78bfbcc59745034c1b48b028ec",
+  "package_source": "39dd01a4e6d93b59af7c7a6af07dc8e04b45971b",
+  "previous": "d5d5ed7c3077d70114504192d1512580bfde07d8",
+  "archive_sha256": "38e28a27fabdec4f6105dfcef64fdb219ba63867882b868c31450534d1edc465",
+  "artifact_id": 15387143068,
+  "producer_run": 46435610158,
+  "main_push_run": 46441319856
+}

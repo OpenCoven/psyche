@@ -69,6 +69,17 @@ pub enum StoreError {
         /// Conflicting one-based record version.
         record_version: u64,
     },
+    /// Admission refused a record whose write carries authority. Nothing
+    /// was written, and the refusal permits no retry or redispatch.
+    #[error("record admission was denied: {}", reason.as_str())]
+    AdmissionDenied {
+        /// Schema kind of the refused record.
+        kind: SchemaKind,
+        /// Identity of the refused record.
+        record_id: RecordId,
+        /// The closed refusal code.
+        reason: crate::AdmissionDenial,
+    },
     /// A quarantine identifier did not use the strict `qua_` ULID shape.
     #[error("quarantine identifier is invalid")]
     InvalidQuarantineId,
@@ -101,6 +112,15 @@ pub enum StoreError {
         /// Digest of the competing resolution.
         resolution_digest: Sha256Digest,
     },
+    /// A local verifier input, observation, or handle is malformed or exceeds its bound.
+    #[error("receipt verification input is invalid")]
+    InvalidVerification,
+    /// A valid handle has no local verifier submission.
+    #[error("receipt verification request was not found")]
+    VerificationNotFound,
+    /// A retry supplied different bytes for an existing request, context, or policy.
+    #[error("receipt verification registration conflicts with immutable inputs")]
+    VerificationRegistrationConflict,
     /// A retention cutoff was not expressed in UTC.
     #[error("retention cutoff is invalid")]
     InvalidRetentionCutoff,

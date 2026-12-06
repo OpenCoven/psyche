@@ -69,7 +69,8 @@ async fn start_opens_the_configured_store_and_shutdown_leaves_schema_v1_reopenab
 
     let reopened = Store::open(&database).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_DATABASE_VERSION);
-    assert_eq!(CURRENT_DATABASE_VERSION, 1);
+    // Migration 2 (#87 item C) added the transition evidence column.
+    assert_eq!(CURRENT_DATABASE_VERSION, 2);
 }
 
 #[tokio::test]

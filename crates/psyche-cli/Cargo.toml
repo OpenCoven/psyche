@@ -28,6 +28,14 @@ path = "src/main.rs"
 name = "psyched"
 path = "src/bin/psyched.rs"
 
+[[bin]]
+name = "psyche-digest-worker"
+path = "src/bin/psyche-digest-worker.rs"
+
+[[bin]]
+name = "psyche-verifier-worker"
+path = "src/bin/psyche-verifier-worker.rs"
+
 [dependencies]
 psyche-config = { workspace = true }
 psyche-runtime = { workspace = true }
@@ -38,13 +46,19 @@ tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# Deliberately NOT depending on psyche-core: everything this crate needs from it
+# No production dependency on psyche-core: everything the binaries need from it
 # arrives through `psyche_config::Config` (`schema_version()` returns
 # `psyche_core::schema::CONFIG_SCHEMA_VERSION`, and a `SchemaError` reaches the
 # operator through `ConfigError`). An unused manifest entry is a false edge in
 # the dependency graph, and nothing here would fail to compile without it.
 
 [dev-dependencies]
+psyche-core.workspace = true
+ring = "0.17.14"
+sha2.workspace = true
+time.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
 assert_cmd = { workspace = true }
 predicates = { workspace = true }
 

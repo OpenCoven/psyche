@@ -1,0 +1,143 @@
+name: Installed native npm smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-npm-smoke.yml'
+      - 'scripts/smoke-installed-npm.py'
+      - 'scripts/qualify-npm-set.py'
+      - 'scripts/npm_package*.py'
+      - 'packages/psyche-npm/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'docs/G2-SCOPE-EVIDENCE.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Both source revisions must compile the exact committed SQL, including for Windows readers.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CURRENT: ${{ github.event.pull_request.head.sha }}
+  PREVIOUS: d5d5ed7c3077d70114504192d1512580bfde07d8
+
+jobs:
+  produce:
+    name: Native npm packages (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: &native_hosts
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+          - os: macos-15
+            platform: darwin-arm64
+          - os: macos-15-intel
+            platform: darwin-x64
+          - os: windows-2022
+            platform: win32-x64
+    env:
+      PSYCHE_EXPECTED_NPM_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with: &candidate
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with: &previous
+          ref: d5d5ed7c3077d70114504192d1512580bfde07d8
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: &node
+          node-version: '24.22.0'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: &python
+          python-version: '3.12'
+      - name: Build and smoke both immutable revisions
+        shell: bash
+        run: |
+          python current/scripts/smoke-installed-npm.py --source-root current --source "$CURRENT" --retain "$RUNNER_TEMP/native-input/current"
+          python current/scripts/smoke-installed-npm.py --source-root previous --source "$PREVIOUS" --retain "$RUNNER_TEMP/native-input/previous"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-input-${{ matrix.platform }}
+          path: ${{ runner.temp }}/native-input
+          if-no-files-found: error
+          compression-level: 0
+
+  assemble:
+    name: Assemble both npm sets and seed the rollback stores
+    needs: produce
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with: *candidate
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with: *previous
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: *node
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: *python
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-input-*
+          path: ${{ runner.temp }}/inputs
+      - name: Pin the binaries and record both SQLite states with the installed launchers
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/native-bundle"
+          python -B current/scripts/npm_package_rollback_test.py
+          python current/scripts/qualify-npm-set.py assemble --current current --previous previous --source "$CURRENT" --inputs "$RUNNER_TEMP/inputs" --out "$bundle"
+          python current/scripts/qualify-npm-set.py install --set "$bundle/previous" --source "$PREVIOUS" --work "$RUNNER_TEMP/old"
+          python current/scripts/qualify-npm-set.py install --set "$bundle/current" --source "$CURRENT" --work "$RUNNER_TEMP/new"
+          curl --fail --location --silent --show-error 'https://raw.githubusercontent.com/OpenCoven/psyche-build/c3ac7b715cabc848061bf65f5f47c2adfee4cc4b/protocol-fixtures/psyche-receipt-binding/verify-build-binding-x86_64-unknown-linux-gnu.tar.gz' -o "$RUNNER_TEMP/linux-kit.tar.gz"
+          python current/scripts/npm_package_rollback.py seed --launcher "$RUNNER_TEMP/old/node_modules/.bin/psyche" --current-launcher "$RUNNER_TEMP/new/node_modules/.bin/psyche" --kit "$RUNNER_TEMP/linux-kit.tar.gz" --out "$bundle/rollback-fixtures"
+          cp current/scripts/{qualify-npm-set,npm_package_tools,npm_package_rollback}.py "$bundle/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-npm-replay-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/native-bundle
+          if-no-files-found: error
+          compression-level: 0
+
+  consume:
+    name: Native npm install and rollback (${{ matrix.platform }})
+    needs: assemble
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: *native_hosts
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: *node
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: *python
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-npm-replay-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/bundle
+      - name: Install from the artifact and exercise the verified and quarantined stores
+        env:
+          TARGET: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          python "$RUNNER_TEMP/bundle/qualify-npm-set.py" replay --require-migration --source "$CURRENT" --platform "$TARGET" --bundle "$RUNNER_TEMP/bundle" --work "$RUNNER_TEMP/replay"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-consumer-${{ matrix.platform }}
+          path: ${{ runner.temp }}/replay/consumer-result.json
+          if-no-files-found: error

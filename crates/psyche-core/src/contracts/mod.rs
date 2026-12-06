@@ -19,11 +19,14 @@ use crate::id::RecordId;
 use crate::serde_json_number;
 
 macro_rules! validated_struct {
+    (@decode $deserializer:ident) => { serde::Deserialize::deserialize($deserializer) };
+    (@decode $deserializer:ident, $read:path) => { $read($deserializer) };
     (
-        pub struct $name:ident, $wire:ident {
+        $(#[$struct_meta:meta])* pub struct $name:ident, $wire:ident $(using $read:path)? {
             $($(#[$field_meta:meta])* pub $field:ident: $ty:ty),+ $(,)?
         }
     ) => {
+        $(#[$struct_meta])*
         #[derive(Debug, Clone, PartialEq, serde::Serialize)]
         pub struct $name {
             $($(#[$field_meta])* pub $field: $ty),+
@@ -39,7 +42,7 @@ macro_rules! validated_struct {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<Self, D::Error> {
-                let wire = <$wire as serde::Deserialize>::deserialize(deserializer)?;
+                let wire: $wire = validated_struct!(@decode deserializer $(, $read)?)?;
                 let value = Self {
                     $($field: wire.$field),+
                 };
@@ -162,20 +165,26 @@ pub(crate) mod strict_string_map {
     }
 }
 
+pub mod approval;
+pub mod build_receipt;
 pub mod error;
 pub mod execution;
 pub mod foundation;
 pub mod graph;
 pub mod identity;
 pub mod intent;
+pub mod lease;
 pub mod surface;
+pub mod transition_table;
 
+pub use approval::{ApprovalConsumption, ApprovalResponse};
 pub use error::ErrorEnvelope;
 pub use execution::ExecutionBinding;
 pub use foundation::{Addon, Approval, Budget, Delegation, Evidence, Recovery, Verdict};
 pub use graph::{Graph, GraphNode};
 pub use identity::IdentitySnapshot;
 pub use intent::Intent;
+pub use lease::{Lease, LeaseRevocation};
 pub use surface::{Delivery, SurfaceEffect, SurfaceEvent};
 
 /// Maximum accepted encoded or embedded canonical document size.
@@ -287,7 +296,7 @@ pub enum ContractError {
     DocumentTooLarge,
 }
 
-/// The fifteen kinds of record this build persists, each identified by a
+/// The nineteen kinds of record this build persists, each identified by a
 /// stable four-character prefix baked into every [`crate::id::RecordId`] of
 /// that kind.
 ///
@@ -328,11 +337,19 @@ pub enum RecordKind {
     /// `del_` — a delivery record. Not to be confused with `dly_`, which this
     /// build never accepts.
     Delivery,
+    /// `aps_` — an append-only response to an approval request.
+    ApprovalResponse,
+    /// `apc_` — an append-only consumption of an approved response.
+    ApprovalConsumption,
+    /// `lse_` — an append-only lease of one exact capability.
+    Lease,
+    /// `lrv_` — an append-only revocation of one lease.
+    LeaseRevocation,
 }
 
 impl RecordKind {
     /// Every [`RecordKind`] this build defines, in declaration order.
-    pub const ALL: [RecordKind; 15] = [
+    pub const ALL: [RecordKind; 19] = [
         RecordKind::IdentitySnapshot,
         RecordKind::Intent,
         RecordKind::Graph,
@@ -348,6 +365,10 @@ impl RecordKind {
         RecordKind::SurfaceEvent,
         RecordKind::SurfaceEffect,
         RecordKind::Delivery,
+        RecordKind::ApprovalResponse,
+        RecordKind::ApprovalConsumption,
+        RecordKind::Lease,
+        RecordKind::LeaseRevocation,
     ];
 
     /// The stable four-character prefix every `RecordId` of this kind begins
@@ -369,11 +390,15 @@ impl RecordKind {
             RecordKind::SurfaceEvent => "sev_",
             RecordKind::SurfaceEffect => "sfx_",
             RecordKind::Delivery => "del_",
+            RecordKind::ApprovalResponse => "aps_",
+            RecordKind::ApprovalConsumption => "apc_",
+            RecordKind::Lease => "lse_",
+            RecordKind::LeaseRevocation => "lrv_",
         }
     }
 }
 
-/// The sixteen record/document shapes this build's schema registry knows
+/// The twenty record/document shapes this build's schema registry knows
 /// about, one of which (`Error`) never round-trips through a `RecordKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -408,15 +433,23 @@ pub enum SchemaKind {
     SurfaceEffect,
     /// `psyche.delivery.vN`
     Delivery,
+    /// `psyche.approval_response.vN`
+    ApprovalResponse,
+    /// `psyche.approval_consumption.vN`
+    ApprovalConsumption,
+    /// `psyche.lease.vN`
+    Lease,
+    /// `psyche.lease_revocation.vN`
+    LeaseRevocation,
     /// `psyche.error.vN` — an error document. Never a stored record, so it
     /// has no corresponding `RecordKind`.
     Error,
 }
 
 impl SchemaKind {
-    /// All sixteen kinds, in the order their canonical strings are listed in
+    /// All twenty kinds, in the order their canonical strings are listed in
     /// the registry.
-    const ALL: [SchemaKind; 16] = [
+    const ALL: [SchemaKind; 20] = [
         SchemaKind::IdentitySnapshot,
         SchemaKind::Intent,
         SchemaKind::SurfaceEvent,
@@ -432,6 +465,10 @@ impl SchemaKind {
         SchemaKind::Addon,
         SchemaKind::SurfaceEffect,
         SchemaKind::Delivery,
+        SchemaKind::ApprovalResponse,
+        SchemaKind::ApprovalConsumption,
+        SchemaKind::Lease,
+        SchemaKind::LeaseRevocation,
         SchemaKind::Error,
     ];
 
@@ -454,6 +491,10 @@ impl SchemaKind {
             SchemaKind::Addon => "addon",
             SchemaKind::SurfaceEffect => "surface_effect",
             SchemaKind::Delivery => "delivery",
+            SchemaKind::ApprovalResponse => "approval_response",
+            SchemaKind::ApprovalConsumption => "approval_consumption",
+            SchemaKind::Lease => "lease",
+            SchemaKind::LeaseRevocation => "lease_revocation",
             SchemaKind::Error => "error",
         }
     }
@@ -487,6 +528,10 @@ impl SchemaKind {
             SchemaKind::Addon => Some(RecordKind::Addon),
             SchemaKind::SurfaceEffect => Some(RecordKind::SurfaceEffect),
             SchemaKind::Delivery => Some(RecordKind::Delivery),
+            SchemaKind::ApprovalResponse => Some(RecordKind::ApprovalResponse),
+            SchemaKind::ApprovalConsumption => Some(RecordKind::ApprovalConsumption),
+            SchemaKind::Lease => Some(RecordKind::Lease),
+            SchemaKind::LeaseRevocation => Some(RecordKind::LeaseRevocation),
             SchemaKind::Error => None,
         }
     }
@@ -514,7 +559,7 @@ const MAX_RETAINED_SCHEMA_VERSION_BYTES: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SchemaVersion {
-    /// Which of the sixteen registry kinds this version names.
+    /// Which of the twenty registry kinds this version names.
     pub kind: SchemaKind,
     /// The major version declared. This build only accepts `1`.
     pub major: u16,
@@ -856,6 +901,14 @@ pub enum CanonicalDocument {
     SurfaceEffect(SurfaceEffect),
     /// Delivery.
     Delivery(Delivery),
+    /// Approval response.
+    ApprovalResponse(ApprovalResponse),
+    /// Approval consumption.
+    ApprovalConsumption(ApprovalConsumption),
+    /// Lease.
+    Lease(Lease),
+    /// Lease revocation.
+    LeaseRevocation(LeaseRevocation),
     /// Non-persistable typed error envelope.
     Error(ErrorEnvelope),
 }
@@ -879,6 +932,10 @@ impl CanonicalDocument {
             Self::Addon(v) => v.validate(),
             Self::SurfaceEffect(v) => v.validate(),
             Self::Delivery(v) => v.validate(),
+            Self::ApprovalResponse(v) => v.validate(),
+            Self::ApprovalConsumption(v) => v.validate(),
+            Self::Lease(v) => v.validate(),
+            Self::LeaseRevocation(v) => v.validate(),
             Self::Error(v) => v.validate(),
         }?;
         if crate::digest::canonical_bytes(self)?.len() > MAX_DOCUMENT_BYTES {
@@ -905,6 +962,10 @@ impl CanonicalDocument {
             Self::Addon(v) => v.schema_version(),
             Self::SurfaceEffect(v) => v.schema_version(),
             Self::Delivery(v) => v.schema_version(),
+            Self::ApprovalResponse(v) => v.schema_version(),
+            Self::ApprovalConsumption(v) => v.schema_version(),
+            Self::Lease(v) => v.schema_version(),
+            Self::LeaseRevocation(v) => v.schema_version(),
             Self::Error(v) => v.schema_version,
         }
     }
@@ -927,6 +988,10 @@ impl CanonicalDocument {
             Self::Addon(v) => Some(v.record_id()),
             Self::SurfaceEffect(v) => Some(v.record_id()),
             Self::Delivery(v) => Some(v.record_id()),
+            Self::ApprovalResponse(v) => Some(v.record_id()),
+            Self::ApprovalConsumption(v) => Some(v.record_id()),
+            Self::Lease(v) => Some(v.record_id()),
+            Self::LeaseRevocation(v) => Some(v.record_id()),
             Self::Error(_) => None,
         }
     }
@@ -934,9 +999,6 @@ impl CanonicalDocument {
 
 /// Strictly decodes one known v1 canonical document.
 pub fn decode_document(bytes: &[u8]) -> Result<CanonicalDocument, ContractError> {
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        return Err(ContractError::DocumentTooLarge);
-    }
     let value = strict_json(bytes)?;
     let probe: VersionProbe = serde_json::from_value(value.clone())
         .map_err(|_| invalid(SchemaKind::Error, "schema_version"))?;
@@ -963,6 +1025,16 @@ pub fn decode_document(bytes: &[u8]) -> Result<CanonicalDocument, ContractError>
         SchemaKind::Addon => decode(value, CanonicalDocument::Addon, schema.kind)?,
         SchemaKind::SurfaceEffect => decode(value, CanonicalDocument::SurfaceEffect, schema.kind)?,
         SchemaKind::Delivery => decode(value, CanonicalDocument::Delivery, schema.kind)?,
+        SchemaKind::ApprovalResponse => {
+            decode(value, CanonicalDocument::ApprovalResponse, schema.kind)?
+        }
+        SchemaKind::ApprovalConsumption => {
+            decode(value, CanonicalDocument::ApprovalConsumption, schema.kind)?
+        }
+        SchemaKind::Lease => decode(value, CanonicalDocument::Lease, schema.kind)?,
+        SchemaKind::LeaseRevocation => {
+            decode(value, CanonicalDocument::LeaseRevocation, schema.kind)?
+        }
         SchemaKind::Error => CanonicalDocument::Error(ErrorEnvelope::decode(value)?),
     };
     document.validate()?;
@@ -974,7 +1046,11 @@ struct VersionProbe {
     schema_version: String,
 }
 
-fn strict_json(bytes: &[u8]) -> Result<Value, ContractError> {
+/// Decodes one bounded JSON value, rejecting duplicate keys, excessive nesting and trailing data.
+pub fn strict_json(bytes: &[u8]) -> Result<Value, ContractError> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(ContractError::DocumentTooLarge);
+    }
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let value = StrictValueSeed { depth: 0 }
         .deserialize(&mut deserializer)
@@ -1297,6 +1373,25 @@ fn inspect_typed_enums(value: &Value, schema: SchemaKind) -> Result<(), Contract
             schema,
             "code",
         ),
+        SchemaKind::ApprovalResponse => inspect_enum(
+            value,
+            &["decision"],
+            &["approved", "denied", "expired", "withdrawn"],
+            schema,
+            "decision",
+        ),
+        SchemaKind::LeaseRevocation => inspect_enum(
+            value,
+            &["reason"],
+            &[
+                "released",
+                "superseded",
+                "authority_revoked",
+                "policy_changed",
+            ],
+            schema,
+            "reason",
+        ),
         SchemaKind::IdentitySnapshot
         | SchemaKind::Intent
         | SchemaKind::SurfaceEvent
@@ -1307,7 +1402,9 @@ fn inspect_typed_enums(value: &Value, schema: SchemaKind) -> Result<(), Contract
         | SchemaKind::Verdict
         | SchemaKind::Recovery
         | SchemaKind::Addon
-        | SchemaKind::SurfaceEffect => Ok(()),
+        | SchemaKind::SurfaceEffect
+        | SchemaKind::ApprovalConsumption
+        | SchemaKind::Lease => Ok(()),
     }
 }
 
@@ -1325,10 +1422,10 @@ fn inspect_enum(
         };
         current = next;
     }
-    if let Some(spelling) = current.as_str() {
-        if !accepted.contains(&spelling) {
-            return Err(ContractError::UnknownEnumValue { schema, field });
-        }
+    if let Some(spelling) = current.as_str()
+        && !accepted.contains(&spelling)
+    {
+        return Err(ContractError::UnknownEnumValue { schema, field });
     }
     Ok(())
 }
@@ -1568,8 +1665,8 @@ mod tests {
     }
 
     #[test]
-    fn record_kind_all_has_exactly_fifteen_entries() {
-        assert_eq!(RecordKind::ALL.len(), 15);
+    fn record_kind_all_has_exactly_nineteen_entries() {
+        assert_eq!(RecordKind::ALL.len(), 19);
     }
 
     #[test]
@@ -1587,7 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_accepts_exactly_the_sixteen_known_strings() {
+    fn schema_version_accepts_exactly_the_twenty_known_strings() {
         for known in [
             "psyche.identity_snapshot.v1",
             "psyche.intent.v1",
@@ -1604,6 +1701,10 @@ mod tests {
             "psyche.addon.v1",
             "psyche.surface_effect.v1",
             "psyche.delivery.v1",
+            "psyche.approval_response.v1",
+            "psyche.approval_consumption.v1",
+            "psyche.lease.v1",
+            "psyche.lease_revocation.v1",
             "psyche.error.v1",
         ] {
             let parsed = SchemaVersion::parse(known).unwrap_or_else(|err| {

@@ -1,5 +1,7 @@
 //! Durable SQLite substrate for Psyche contracts.
 
+mod admission;
+pub mod automation;
 mod connection;
 mod error;
 mod execution_bindings;
@@ -8,8 +10,10 @@ mod execution_bindings;
 pub mod migration_test_support;
 mod migrations;
 mod quarantine;
+pub mod receipt_verification;
 mod records;
 mod retention;
+mod transition_rules;
 mod transitions;
 
 use std::{
@@ -19,6 +23,7 @@ use std::{
 
 use rusqlite::TransactionBehavior;
 
+pub use admission::{AdmissionDenial, AdmissionFinding, AdmissionOutcome};
 pub use error::StoreError;
 pub use migrations::CURRENT_DATABASE_VERSION;
 pub use quarantine::{
@@ -27,6 +32,7 @@ pub use quarantine::{
 };
 pub use records::IngestOutcome;
 pub use retention::PruneReport;
+pub use transition_rules::{TransitionDenial, TransitionFinding};
 pub use transitions::Transition;
 
 /// Prepares a directory suitable for the durable store.
@@ -61,10 +67,10 @@ impl Store {
 
         if file_state == connection::DatabaseFileState::Existing {
             let preflight = connection::open_read_only(&database_path)?;
-            if let Some(found) = connection::file_user_version(&database_path)? {
-                if found > CURRENT_DATABASE_VERSION {
-                    return Err(StoreError::UnsupportedDatabaseVersion { found });
-                }
+            if let Some(found) = connection::file_user_version(&database_path)?
+                && found > CURRENT_DATABASE_VERSION
+            {
+                return Err(StoreError::UnsupportedDatabaseVersion { found });
             }
             let found = match preflight
                 .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
@@ -94,12 +100,18 @@ impl Store {
         }
 
         if found < CURRENT_DATABASE_VERSION {
+            // Upgrade only a genuine older schema; anything else is corrupt.
+            if found > 0 {
+                migrations::validate_schema_at(&transaction, found)?;
+                receipt_verification::validate_all(&transaction)?;
+            }
             for version in (found + 1)..=CURRENT_DATABASE_VERSION {
                 migrations::apply_migration_sql(&transaction, version)?;
             }
             transaction.pragma_update(None, "user_version", CURRENT_DATABASE_VERSION)?;
         }
         migrations::validate_current_schema(&transaction)?;
+        receipt_verification::schema_present(&transaction)?;
         transaction.commit()?;
 
         Ok(Self { connection })

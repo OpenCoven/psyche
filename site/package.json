@@ -6,7 +6,7 @@
   "description": "Psyche documentation in the Coven Docs visual style.",
   "scripts": {
     "build": "node build.mjs",
-    "check": "node build.mjs --check"
+    "check": "node build.mjs --check && python3 -B check-disclosures.py"
   },
   "dependencies": {
     "markdown-it": "14.3.3"

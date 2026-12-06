@@ -3,7 +3,7 @@
 //! This module gates exactly one thing: the on-disk `psyched` configuration
 //! file's own `schema_version` field. It is a separate authority from
 //! [`crate::contracts::SchemaVersion`] on purpose, not a duplicate one:
-//! `crate::contracts` is the registry for the sixteen *domain contract*
+//! `crate::contracts` is the registry for the twenty *domain contract*
 //! kinds (`psyche.intent.v1`, `psyche.graph.v1`, and so on) that Psyche's
 //! records and documents declare, and `"psyche.config.v1"` deliberately does
 //! not appear in that registry's [`crate::contracts::SchemaKind`] — config

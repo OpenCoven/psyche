@@ -12,8 +12,10 @@ Property runs set `PROPTEST_CASES` and `PROPTEST_RNG_SEED`; CI fixes them to
 store state after each operation. Crash tests inject named before/after-commit
 points, kill a writer, reopen the database, and observe only committed state.
 The C-S6 matrix covers immutable correlation, durable return, durable fence,
-fault injection, restart, and a no-redispatch decision unless a fence makes a
-new dispatch eligible.
+fault injection, restart, and a no-redispatch decision. A fence resolves the
+ambiguity of its own attempt only. A new dispatch also needs a fresh admission
+that names a new request and attempt for the same work
+([#12 ADR 3](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)).
 
 The full-request digest suite constructs digests only through
 `AdoptionRequest::new`, forces both owners to recompute them, and retains a
@@ -41,7 +43,9 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
   negative: unknown or adopted dispositions never masquerade as proof.
 - C-S6 positive: immutable correlation yields durable return or durable fence;
   negative: faults, restart, unresolved state, and no-redispatch without fence
-  remain blocked.
+  remain blocked. A fence, its replay and its restart only resolve the old
+  attempt. They never admit a new one, and neither does a stale or mismatched
+  correlation.
 - C-S7 positive: cursor pages are ordered and restart-stable; negative: gaps,
   duplicates, drift, and before/after-page faults are rejected.
 - C-S8 positive: typed terminal authority persists before use; negative: raw
@@ -56,3 +60,91 @@ blob URLs and SHA-256 values bind the evidence to the reviewed sources.
   cannot claim success.
 - C-S12 positive: known denials preserve the canonical structured error;
   negative: unknown enums/kinds/majors quarantine rather than dispatch.
+
+## Canonical document vectors
+
+The canonical vector suite, `crates/psyche-core/tests/canonical_vectors.rs`,
+pins one document for each of the twenty registered schema kinds under
+`crates/psyche-core/tests/fixtures/vectors/`: the nineteen durable record kinds
+and the error envelope. Each `psyche.<kind>.v1.json` file is byte-for-byte the
+RFC 8785 output of `canonical_bytes` for a typed synthetic document, with no
+trailing newline, and its SHA-256 is a literal in the test. The suite fails
+when a file, a typed construction, the encoder, or a literal drifts, when a
+kind has no file, and when the directory holds a file no kind claims. Beyond
+the drift checks it has three acceptance controls and four denials. The
+acceptance controls show that a non-canonical spelling (for surface_event's
+free-form content, also respelled numbers) and a trailing newline decode and re-encode to the pinned bytes and
+digest, and that a one-byte value change still decodes but no longer carries
+the pinned digest. The denials cover an unknown field, an unknown major, an
+unknown schema name, and a duplicate key. The vectors are experimental inputs
+to #11, not a published artifact or store-acceptable records, and the suite is
+not a G2 matrix row. The directory README gives the one regeneration command;
+a default test run never writes a file, and a regenerating run that creates
+or changes a file always fails.
+
+## Intent schema parity
+
+`crates/psyche-core/tests/intent_schema.rs` compares the experimental `schemas/psyche.intent.v1.schema.json` with `decode_document` on one corpus derived from the pinned intent vector. Each case pins the decoder's exact error and the schema's verdict. Positive: the vector keeps its bytes and digest, and every accepted case and its canonical re-encoding pass both. Negative: unknown members, missing members, unsupported majors, wrong ID prefixes, malformed ULIDs, digests and timestamps, bound violations and malformed input fail both. An exhaustive single-character sweep over the IDs, the digest and `created_at` requires that the schema never rejects a value the decoder accepts. Parser-only rules fail only the decoder and must be listed in `docs/protocol/INTENT-SCHEMA.md`. The test is offline: the validator refuses every URL load. It is not a G2 matrix row.
+
+`crates/psyche-core/tests/record_schemas/` applies the same checks, through the shared harness `crates/psyche-core/tests/schema_parity/mod.rs`, to each other #50 kind that has a schema, one module per kind. Each kind also pins its cross-member rules, nested closed objects and enum vocabularies. Parser-only rules must be listed in `docs/protocol/RECORD-SCHEMAS.md`. Run it with `cargo test --locked -p psyche-core --test record_schemas`.
+
+A consumer can verify an offline copy with the generated `SHA256SUMS` index and a standard SHA-256 tool. The suite checks every entry against the exact fixture bytes. [Offline verification](../crates/psyche-core/tests/fixtures/vectors/README.md#verify-an-offline-copy)
+
+## First Build profile prerelease kit
+
+`crates/psyche-test-support/tests/first_build_profile.rs` checks each of the
+80 generated cases in `profiles/first-build-profile/denials.json` against
+`decode_document`. It covers unknown and older majors and an unknown field
+for every selected kind, global shape, schema, enum and unsafe-integer
+rejections, and reordered or re-spaced spellings that must re-encode to the
+pinned vector. It then runs the `verify-profile` runner end to end on
+assembled kits. The intact kit passes. Tampered, missing, extra or linked
+members, re-pinned non-canonical vectors, older and newer profile majors,
+unknown profiles, widened manifest fields, undispositioned kinds,
+mismatched provenance, a laundered denial and an identity canonicalization
+case are each refused with their own code. The workflow
+`.github/workflows/first-build-profile.yml` builds the kit on five native
+targets and runs its consumer smoke. That smoke includes the ADR 4 binding
+dispositions and the network-isolated receipt-replay restart witness on
+Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
+
+The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)
+
+## First Build profile producer checks
+
+For #11, replay the signed Familiar Contract fixtures against the experimental Psyche identity snapshot. The same snapshot passes the Draft 2020-12 schema and typed Rust decoder. A separately verified direct-session binding names the same familiar, principal and revision but a different execution target. The correlation check must refuse that substitution. The guide identifies the snapshot fields that still need resolver evidence. [Offline prerequisites and command](../profiles/identity-snapshot-proof/README.md)
+
+For surface events, run `cargo test --offline --locked -p psyche-core --test record_schemas surface_event -- --nocapture` to check the Psyche consumer, including malformed actor and locator values and the document byte limit. To qualify a supplying adapter, its owner must name the adapter revision and replay those inputs at its ingress. [Publication selection](protocol/PUBLICATION-SURFACE.md)
+
+## Rows 5–7 experimental representations
+
+These cover the #11 owner decision of 30 November 2026. None of them is a G2 matrix row, and none is in the first Build profile kit.
+
+- Row 7: `cargo test --locked -p psyche-core --test approval_records` decodes the approval response and consumption fixtures and refuses widened decisions, wrong prefixes, unknown members and other majors. It then runs `verify_approval_consumption`. Positive: one first consumption of an approved, unexpired response for the approved action, including at the expiry boundary. Negative: one refusal code per rule, including consume-once against a replay, a second attempt and a prior consumption through another response.
+- Row 6: `cargo test --locked -p psyche-core --test lease_records` decodes the lease and revocation fixtures and refuses a zero epoch, a self-predecessor, an empty window and an unknown or `fenced` revocation reason. Positive: an exact presentation inside the window, and a renewal at the next epoch. Negative: a stale, wider or different presentation after reconnect, a superseded or revoked lease, and a renewal that widens the grant, skips an epoch or falls outside the previous window.
+- Row 5: `cargo test --locked -p psyche-core --test task_lane_projection` checks the task and lane projection and its experimental transition table against the decoder's vocabularies. It checks that dispatch binds the lane to its canonical attempt, recovery preserves the prior attempt’s disposition, renewed admission requires a fresh attempt, both unknown states remain protected, and success requires named evidence. Negative controls exercise missing or mismatched disposition evidence, required retained checks for terminal outcomes and reconciliation, and weakened projection rules.
+- `crates/psyche-store/tests/records.rs` ingests, reloads, re-ingests and prunes each new kind. An approval consumption goes through admission instead, because the generic path refuses it.
+- Store admission (#87): `cargo test --locked -p psyche-store --test admission`.
+  - Positive: the linked vectors admit one first consumption, which survives restart and prune, and an exact replay is `AlreadyPresent`.
+  - Negative: the generic paths refuse the kind and write nothing. Missing references are refused. A second attempt, a second response and an identity reused with other content are refused. Every verifier refusal reaches the caller and writes nothing. Of two concurrent writers, exactly one is admitted. Stored history that admission would refuse is reported by the audit and keeps the approval consumed.
+  - Crash: `cargo test --locked -p psyche-store --features test-fault-injection --test crash killed_` aborts after a consumption or a lease is written but before commit. After reopening, nothing is stored and the same record is admitted once.
+- Transition table (#87 item C): `cargo test --locked -p psyche-store --test transition_rules`.
+  - Positive: a lane goes from `proposed` to `verified` citing an adoption and a passing verdict, across a restart, and its task then completes.
+  - Recovery tests retain the bound attempt across restart, distinguish its disposition from another attempt on the same node, refuse an unattributable prior attempt and admit a new one only after proven non-adoption. A terminal fact for the prior attempt can close a recovering lane as failed. Two concurrent lanes contest the same fresh attempt, task cancellation requires a dispatched lane, and conflicting adoption revisions block a later dispatch.
+  - Negative: each refusal code is reached and writes nothing: a wrong first state or record state, an unlisted edge, a missing, unexpected or wrong-kind citation, evidence on another node, task or attempt, a binding that does not show the edge's fact, a reused attempt at fresh admission, a denied approval, a non-`pass` verdict for `verified`, a `pass` verdict for `failed`, and a task whose lanes are not all verified. An exact replay is accepted after the binding moves on, and the same version with another citation conflicts. Of two concurrent successors, exactly one is recorded. A rewritten or removed citation reads as corruption. The audit reports stored history that breaks the table, in order, and changes nothing.
+  - Crash: `killed_transition_append_leaves_the_lane_unadopted_and_appendable_once` aborts after an evidence-gated transition is written but before commit; after reopening the lane is still `dispatching` and the same transition appends once.
+  - Migration: `cargo test --locked -p psyche-store --test migrations` upgrades a v1 database with a stored transition to version 2 and keeps its digest. It refuses a forged v1 that already has the column and a version 2 database missing its ledger row or column, and reads a v1 database without upgrading it.
+- Lease admission (#87): `cargo test --locked -p psyche-store --test lease_admission`.
+  - Positive: a renewal chain is admitted, presented and survives restart and prune. A revoked lease frees its node.
+  - Negative: the generic paths refuse both kinds. Each of the following is refused with its own code: an epoch conflict, a skipped epoch, a grant while a lease is live, a renewal of a superseded lease, a wider or late renewal, a missing predecessor, a stale, wider or expired presentation, a revocation that does not match its lease, and a second revocation. Of two concurrent grants for one node, exactly one is admitted. The audit reports forked epochs and inconsistent revocations in insertion order.
+
+## Owner-local authenticated event replay
+
+Run the following from the Psyche repository root. The CLI tests start fresh processes against private test homes, perform live admission with the paired test issuer, verify the independent host result and receipt and then exercise event pagination, bad correlation, revocation, expiry, explicit reset and read-only rollback behavior. The schema test checks the installed golden and rejects changed event fields. The query unit test exercises strict JSON wire types.
+
+```sh
+cargo test --locked -p psyche-cli --test automation -p psyche-coven --test automation
+cargo test --locked -p psyche-runtime event_queries_require_closed
+```
+
+For an installed pair, run `python3 -IB profiles/authenticated-automation/qualify_installed.py --coven "$COVEN_BIN" --psyche "$PSYCHE_BIN" --evidence-dir "$NEW_PROOF_DIR"` with a new evidence directory. This exercises the original digest protocol and preserves closed-store backups, the signed receipt and the independent public pin. For event qualification, use the public receipt’s packet and execution ID, verify the host’s advertised `eventProfile`, and invoke the documented events command with a null cursor and a limit of one. Reopen a new process with each returned cursor, repeat a page, verify all three kind/sequence pairs, and explicitly reset after crossing an epoch. Compare the original lookup, verified receipt and host count before and after. The scenario matrix records the installed subscriber and older-reader checks. [Wire fields and operator command](../profiles/authenticated-automation/README.md#read-the-authenticated-event-stream) · [Scenario evidence](../conformance/automation-adoption/SCENARIOS.md#owner-local-event-replay-evidence)

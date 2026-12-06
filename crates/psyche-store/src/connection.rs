@@ -28,10 +28,7 @@ pub(crate) enum DatabaseFileState {
 
 pub(crate) fn prepare(path: &Path) -> Result<(PathBuf, DatabaseFileState), StoreError> {
     validate_path(path)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = database_parent(path);
     prepare_data_dir(parent)?;
     let state = prepare_database_file(path)?;
     let open_path = database_open_path(path)?;
@@ -212,6 +209,47 @@ fn ensure_local_database_file(path: &Path) -> Result<(), StoreError> {
     ensure_local_filesystem(path)
 }
 
+/// Opens an existing private ledger without preparing storage, tightening permissions, or migrating.
+pub(crate) fn open_existing_reader(path: &Path) -> Result<Option<Connection>, StoreError> {
+    open_versioned_reader(path, crate::CURRENT_DATABASE_VERSION)
+}
+
+pub(crate) fn open_versioned_reader(
+    path: &Path,
+    maximum: u32,
+) -> Result<Option<Connection>, StoreError> {
+    validate_path(path)?;
+    let parent = database_parent(path);
+    ensure_local_filesystem(parent)?;
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) => validate_parent_metadata(&metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::directory_operation(error)),
+    }
+    let path = database_open_path(path)?;
+    validate_sidecars(&path)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => validate_database_metadata(&metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            for sidecar in sqlite_sidecar_paths(&path) {
+                if existing_file_len(&sidecar)?.is_some() {
+                    return Err(StoreError::DatabaseCorruption);
+                }
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(StoreError::file_operation(error)),
+    }
+    ensure_local_database_file(&path)?;
+    // Reject future schemas without even asking SQLite to open a WAL read transaction.
+    if let Some(found) = file_user_version(&path)?
+        && found > maximum
+    {
+        return Err(StoreError::UnsupportedDatabaseVersion { found });
+    }
+    open_read_only(&path).map(Some)
+}
+
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, StoreError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -276,9 +314,27 @@ pub(crate) fn enforce_database_permissions(path: &Path) -> Result<(), StoreError
     Ok(())
 }
 
+fn read_sidecar<T>(mut read: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    // Windows can deny access while SQLite removes a sidecar as a connection
+    // closes. Retry the same operation so only a real NotFound signals absence.
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        for delay_ms in [1, 4, 16] {
+            match read() {
+                Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                result => return result,
+            }
+        }
+    }
+    read()
+}
+
 pub(crate) fn validate_sidecars(path: &Path) -> Result<(), StoreError> {
     for sidecar in sqlite_sidecar_paths(path) {
-        match fs::symlink_metadata(sidecar) {
+        match read_sidecar(|| fs::symlink_metadata(&sidecar)) {
             Ok(metadata) => validate_database_metadata(&metadata)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(StoreError::file_operation(error)),
@@ -383,7 +439,7 @@ enum WalFileVersion {
 }
 
 fn existing_file_len(path: &Path) -> Result<Option<u64>, StoreError> {
-    match fs::symlink_metadata(path) {
+    match read_sidecar(|| fs::symlink_metadata(path)) {
         Ok(metadata) => {
             validate_database_metadata(&metadata)?;
             Ok(Some(metadata.len()))
@@ -427,7 +483,7 @@ fn wal_file_user_version(
     path: &Path,
     expected_page_size: u32,
 ) -> Result<WalFileVersion, StoreError> {
-    let file = match File::open(path) {
+    let file = match read_sidecar(|| File::open(path)) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(WalFileVersion::Absent);
@@ -490,10 +546,10 @@ fn wal_file_user_version(
         if read_u32_be(&frame_header[..4]) == 1 {
             pending_page_one = Some(read_u32_be(&page[60..64]));
         }
-        if read_u32_be(&frame_header[4..8]) != 0 {
-            if let Some(version) = pending_page_one.take() {
-                committed_page_one = Some(version);
-            }
+        if read_u32_be(&frame_header[4..8]) != 0
+            && let Some(version) = pending_page_one.take()
+        {
+            committed_page_one = Some(version);
         }
     }
 
@@ -532,7 +588,7 @@ fn read_u32_be(bytes: &[u8]) -> u32 {
 }
 
 fn enforce_existing_sidecar_permissions(path: &Path) -> Result<(), StoreError> {
-    match fs::symlink_metadata(path) {
+    match read_sidecar(|| fs::symlink_metadata(path)) {
         Ok(metadata) => validate_database_metadata(&metadata)?,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(StoreError::file_operation(error)),
@@ -650,11 +706,14 @@ fn prepare_database_file(path: &Path) -> Result<DatabaseFileState, StoreError> {
     Ok(state)
 }
 
-fn database_open_path(path: &Path) -> Result<PathBuf, StoreError> {
-    let parent = path
-        .parent()
+fn database_parent(path: &Path) -> &Path {
+    path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn database_open_path(path: &Path) -> Result<PathBuf, StoreError> {
+    let parent = database_parent(path);
     let parent = fs::canonicalize(parent).map_err(StoreError::directory_operation)?;
     let file_name = path.file_name().ok_or(StoreError::InvalidDatabasePath)?;
     Ok(parent.join(file_name))
@@ -687,6 +746,31 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{configure, ensure_local_filesystem, open_read_write, prepare};
+
+    #[cfg(windows)]
+    #[test]
+    fn sidecar_read_rechecks_transient_denial_and_preserves_terminal_errors() {
+        use std::io::Error;
+
+        // Each sequence must be consumed exactly, including the final error.
+        for (codes, expected) in [
+            (&[5, 0][..], 0),
+            (&[5, 2][..], 2),
+            (&[5, 5, 5, 5][..], 5),
+            (&[32][..], 32),
+        ] {
+            let mut sequence = codes.iter();
+            let result = super::read_sidecar(|| match *sequence.next().unwrap() {
+                0 => Ok(()),
+                code => Err(Error::from_raw_os_error(code)),
+            });
+            assert_eq!(
+                result.err().map_or(0, |e| e.raw_os_error().unwrap()),
+                expected
+            );
+            assert_eq!(sequence.next(), None);
+        }
+    }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
