@@ -7,6 +7,12 @@ const RESERVATIONS: &str = "CREATE TABLE reservations (producer TEXT NOT NULL, i
 const TERMINALS: &str = "CREATE TABLE terminals (execution TEXT PRIMARY KEY NOT NULL REFERENCES reservations(execution), receipt BLOB NOT NULL) STRICT";
 const ENTRIES: &str = "CREATE TABLE entries (entry INTEGER PRIMARY KEY, execution TEXT NOT NULL UNIQUE, packet BLOB NOT NULL, producer TEXT NOT NULL, invocation TEXT NOT NULL, attempt TEXT NOT NULL, UNIQUE(producer,invocation), UNIQUE(producer,attempt)) STRICT";
 const RESULTS: &str = "CREATE TABLE results (entry INTEGER PRIMARY KEY REFERENCES entries(entry), result BLOB NOT NULL) STRICT";
+const LEDGER_V3: &[&str] = &[
+    commitments::TABLE,
+    commitments::OUTCOMES,
+    RESERVATIONS,
+    TERMINALS,
+];
 const LEDGER_V2: &[&str] = &[commitments::TABLE, RESERVATIONS, TERMINALS];
 const LEDGER: &[&str] = &[RESERVATIONS, TERMINALS];
 const HOST: &[&str] = &[ENTRIES, RESULTS];
@@ -50,6 +56,7 @@ fn validate(db: &Connection, ddl: &[&str]) -> Result<()> {
     let expected = match version {
         1 => ddl,
         2 if ddl == LEDGER => LEDGER_V2,
+        3 if ddl == LEDGER => LEDGER_V3,
         _ => return Err(Error::Storage),
     };
     if records(db)? != expected {
@@ -58,7 +65,8 @@ fn validate(db: &Connection, ddl: &[&str]) -> Result<()> {
     Ok(())
 }
 fn reader(path: &Path, ddl: &[&str]) -> Result<Option<Connection>> {
-    let Some(mut db) = connection::open_existing_reader(path)? else {
+    let maximum = if ddl == LEDGER { 3 } else { 1 };
+    let Some(mut db) = connection::open_versioned_reader(path, maximum)? else {
         return Ok(None);
     };
     // A concurrent first writer creates its private file before its atomic schema commit.
@@ -82,7 +90,7 @@ fn writer(path: &Path, ddl: &[&str]) -> Result<Connection> {
         let version: u32 = check.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
             0 if records(&check)?.is_empty() => {}
-            1 | 2 => validate(&check, ddl)?,
+            1..=3 => validate(&check, ddl)?,
             _ => return Err(Error::Storage),
         }
     }
@@ -268,7 +276,9 @@ fn retain_checked(
     }
     if pair {
         let latest = protected::bound_lookup(dir, id, res.continuation.as_ref())?;
-        if latest.as_ref() != checked || latest.is_some_and(|r| r.applied.is_none()) {
+        if latest.as_ref() != checked
+            || latest.is_some_and(|r| r.applied.is_none() && r.closed.is_none())
+        {
             return Err(Error::Conflict);
         }
     }

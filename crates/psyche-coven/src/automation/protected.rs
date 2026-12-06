@@ -3,6 +3,13 @@ use super::*;
 
 /// Versioned producer profile for the bounded fixture operation.
 pub const PROFILE: &str = "coven.psyche.protected-step.v1";
+/// Version admitting independently signed closure or issuance reservations.
+pub const PROFILE_V2: &str = "coven.psyche.protected-step.v2";
+/// Signed terminal no-effect outcome profile.
+pub const CLOSE_PROFILE: &str = "coven.psyche.protected-close.v1";
+/// Signed pre-issuance reservation profile.
+pub const ISSUANCE_PROFILE: &str = "coven.psyche.protected-issuance.v1";
+const DOMAIN_V2: &str = "opencoven:coven-psyche-protected-step:v2";
 const DOMAIN: &str = "opencoven:coven-psyche-protected-step:v1";
 
 /// Immutable names and commitments shared by the pending request and its exact approval.
@@ -43,6 +50,8 @@ pub struct Step {
     /// Canonical current verification pin.
     pub original_pin: Vec<u8>,
     pin: Pin,
+    /// The pending request positively enrolled in the recoverable close profile.
+    pub close_enabled: bool,
     /// Decision timestamp.
     pub issued: OffsetDateTime,
     /// Fresh admission deadline.
@@ -76,7 +85,8 @@ impl Step {
             ],
         )?;
         require(
-            v["profile"] == PROFILE && v["operation"] == "record-fixture-marker",
+            (v["profile"] == PROFILE || v["profile"] == PROFILE_V2)
+                && v["operation"] == "record-fixture-marker",
             Error::Grant,
         )?;
         for field in [
@@ -112,8 +122,10 @@ impl Step {
         let pin = pins.next().ok_or(Error::Trust)?;
         require(pins.next().is_none(), Error::Trust)?;
         pin.valid_at(issued)?;
-        pin.verify(&v, DOMAIN)?;
+        let close_enabled = v["profile"] == PROFILE_V2;
+        pin.verify(&v, if close_enabled { DOMAIN_V2 } else { DOMAIN })?;
         Ok(Self {
+            close_enabled,
             correlation: serde_json::from_value(v.clone()).map_err(|_| Error::Invalid)?,
             decision_ref,
             packet: canonical(&v)?,
@@ -132,4 +144,85 @@ impl Step {
 
 fn valid_ref(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Verified immutable closure or issuance reservation, tied to the full signed pending request.
+#[derive(Debug)]
+pub struct Fence {
+    /// Complete canonical signed body.
+    pub packet: Vec<u8>,
+    /// Timestamp under the producer signature.
+    pub at: OffsetDateTime,
+    /// Closure disposition. An issuance reservation has no closure outcome.
+    pub outcome: Option<String>,
+}
+
+impl Fence {
+    /// Verify the signature and all fields against the retained pending packet.
+    pub fn verify(raw: &[u8], pending: &Step, close: bool, now: OffsetDateTime) -> Result<Self> {
+        let value = strict_json(raw).map_err(|_| Error::Invalid)?;
+        let mut keys = vec![
+            "profile",
+            "producerInstance",
+            "invocationId",
+            "attemptId",
+            "graphId",
+            "laneId",
+            "stepId",
+            "operation",
+            "scopeDigest",
+            "requestDigest",
+            "approvalRef",
+            "pendingDigest",
+            "integrity",
+            "authentication",
+        ];
+        let (profile, domain, stamp) = if close {
+            keys.push("outcome");
+            (
+                CLOSE_PROFILE,
+                "opencoven:coven-psyche-protected-close:v1",
+                "closedAt",
+            )
+        } else {
+            (
+                ISSUANCE_PROFILE,
+                "opencoven:coven-psyche-protected-issuance:v1",
+                "reservedAt",
+            )
+        };
+        keys.push(stamp);
+        exact_keys(&value, &keys)?;
+        let correlation: Correlation =
+            serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
+        require(
+            pending.close_enabled
+                && pending.decision_ref.is_none()
+                && value["profile"] == profile
+                && correlation == pending.correlation
+                && value["pendingDigest"] == format!("sha256:{}", hex_digest(&pending.packet)),
+            Error::Conflict,
+        )?;
+        let at = time_field(&value[stamp])?;
+        require(pending.issued <= at && at <= now, Error::Expired)?;
+        pending.pin.valid_at(at)?;
+        pending.pin.verify(&value, domain)?;
+        let outcome = if close {
+            let outcome = text(&value, "outcome")?;
+            require(matches!(outcome, "expired" | "withdrawn"), Error::Invalid)?;
+            require(
+                outcome != "expired" || at >= pending.expires,
+                Error::Expired,
+            )?;
+            Some(outcome.to_owned())
+        } else {
+            require(at < pending.expires, Error::Expired)?;
+            None
+        };
+        Ok(Self {
+            packet: canonical(&value)?,
+            at,
+            outcome,
+        })
+    }
 }

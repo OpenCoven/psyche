@@ -1,5 +1,49 @@
 # Psyche roadmap
 
+## 2026-12-06 protected two-worker delivery
+
+Psyche #118 landed at `6fd0f85764d7a18b3abcb66f1408f1d8978daa84`. Psyche #124 followed at `c59fede55b8de0967f6e2214af1b13d0f7a45ef5` and its main checks passed before Coven #1893 entered the protected queue. Coven #1893 landed at `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` with parent `e38f0540ff39e80d1b80db70dda74c2766e3f646`. Its feature patch matches signed producer source `103d5a26710616697d60bf0b5d5bff90b267c3f3` byte for byte. [Psyche #118 main CI](https://github.com/OpenCoven/psyche/actions/runs/47525655867) · [Psyche #124 main CI](https://github.com/OpenCoven/psyche/actions/runs/47624551079) · [Psyche #124 Delivery readiness](https://github.com/OpenCoven/psyche/actions/runs/47626167373) · [Coven merge group](https://github.com/OpenCoven/coven/actions/runs/47626399007) · [Coven main CI](https://github.com/OpenCoven/coven/actions/runs/47628604601)
+
+Rebuilt both delivered revisions with their pinned Rust toolchains and ran the opt-in profile against disposable macOS arm64 state. The original authenticated Threads proposal reopened after restart with zero executable bindings, worker entries or writes. Both approval runs held at zero consumptions and writes before consent, then recorded one of each after matching consent. The lost acknowledgement preserved the original attempt and both worker results through restart. Changed scope and stale consent were refused. Complete cold restore verified the signed receipt. Missing and pending-only protected state returned `storage_unavailable`.
+
+The approval lost-acknowledgement case retained attempt `attempt-run-21ca75988a914b26ba37a83d12ea11ab-1` and receipt `receipt-58968c2206ab4b0c928d2339db2ef369`. Signed expiry reopened receipt `receipt-289c7181d6734491bb36a1f306be1f65` and owner withdrawal reopened `receipt-f8ee49b3833b45f5841b430116238d70` on their original attempts after restart and matched restore with fresh admission disabled. Each kept both worker results, one entry per worker, zero approval consumptions and zero protected writes. A reservation reply arriving after the signed deadline returned `AUTHORITY_REQUIRED`. Its existing signed approval kept the parent unresolved with both results retained and zero consumptions or writes. Rewinding either ledger alongside the producer database could not issue a new closure.
+
+The matched pre-opt-in predecessor replay verified digest receipt `receipt-521bd08ec839428b98643133625c8676` with one host entry and fresh admission disabled. The prior v1-capable readers independently recovered their matched pre-opt-in backup with fresh admission disabled. Both restore paths preserved the newer database evidence.
+
+| Executable | Source SHA | SHA-256 |
+| --- | --- | --- |
+| Delivered Coven | `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` | `973c8b782ac1042e100592f6f5fc8a575e92e3dd4cde280a215637035798bdbd` |
+| Delivered Psyche | `c59fede55b8de0967f6e2214af1b13d0f7a45ef5` | `543dbed8079f831f4c04450ff3fb4cdb4623404f612140f1053a1ab3fdb950a4` |
+| Digest worker | `c59fede55b8de0967f6e2214af1b13d0f7a45ef5` | `7f96c0d2f87c85f64e6c8a0259b48a38e7c6792abac1b29ca65bea3c2867ed20` |
+| Verifier worker | `c59fede55b8de0967f6e2214af1b13d0f7a45ef5` | `f7fef1358a3724cbec4da8cf5392e0dc78f7b5259ea93c027bf630630a0ed2e4` |
+| Digest predecessor Coven | `e38f0540ff39e80d1b80db70dda74c2766e3f646` | `1fbddc11938e6403975c8956f47f9f7a82cdf482200ba8c813be70681471f8ba` |
+| Digest predecessor Psyche | `943b6f4392c64d501a6f7e340439613e4414b025` | `792c6ba812880a907189622b30b3966f9cf33f8df98f4aeb3bd7edf3c3c82c7d` |
+| v1-capable predecessor Coven | `864fb3504b2ad84345d1cc36bf00f083a3f1a6eb` | `b2bf8ae5c53bfd16d98bfad90b1bb521c4522fb7dafbbc258549690cfada2c67` |
+| v1-capable predecessor Psyche | `6fd0f85764d7a18b3abcb66f1408f1d8978daa84` | `69083147f9ff1c71c77d8d858746dadf2550c5acb9bbed64d6f3c4a07abc4a77` |
+
+```sh
+# Use clean checkouts of the exact revisions above and their pinned Rust toolchains.
+(cd "$COVEN_CHECKOUT" && COVEN_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked -p coven-cli --bin coven)
+cd "$PSYCHE_CHECKOUT"
+cargo build --locked -p psyche-cli --bin psyche --bin psyche-digest-worker --bin psyche-verifier-worker
+# Use absolute paths for the installed executables, including the matched predecessors.
+python3 -B profiles/authenticated-automation/qualify_protected.py \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+  --previous-coven "$DIGEST_PREVIOUS_COVEN" --previous-psyche "$DIGEST_PREVIOUS_PSYCHE"
+python3 -B profiles/authenticated-automation/qualify_protected.py \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+  --previous-coven "$DIGEST_PREVIOUS_COVEN" --previous-psyche "$DIGEST_PREVIOUS_PSYCHE" --expiry-only
+for scenario in expiry expiry-race withdrawal approval race issued rollback; do
+  python3 -B profiles/authenticated-automation/qualify_protected_close.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+    --previous-coven "$V1_COVEN" --previous-psyche "$V1_PSYCHE" || exit 1
+done
+```
+
+The protected profile is qualified on disposable state. #98 remains open for authenticated terminal worker failure and the remaining active-lane interruption and recovery evidence. [Terminal worker failure #120](https://github.com/OpenCoven/psyche/issues/120) · [Active-lane recovery #99](https://github.com/OpenCoven/psyche/issues/99)
+
+[Acceptance tracker and verification records](https://github.com/OpenCoven/psyche/issues/98)
+
 ## 2026-12-03 experimental publication and store admission
 
 PR #86 delivered the experimental task and lane projections at `323662e818fa13adf4cfe0ce04512bad572b9320`. The squash matches Cody’s reviewed tree. Main CI, all three G2 relationships, contributor qualification and Delivery readiness passed. Issue #11 closed with evidence for rows 4–7 and 15. The packages remain experimental. [Verified squash](https://github.com/OpenCoven/psyche/pull/86#issuecomment-7378956869) · [Publication receipt](https://github.com/OpenCoven/psyche/issues/11#issuecomment-7378964648)
@@ -28,7 +72,7 @@ Psyche’s owner-local reader shipped in #101 and the Coven subscriber shipped i
 
 | Pending lane | Owner and dependency | Next acceptance gate |
 |---|---|---|
-| [#98 two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | BunsDev and the Coven, Threads and Psyche runtime owners | The [delivered pair replay](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7427004733) passed. The opt-in profile returns an authenticated proposal with zero executable bindings. For the additional step, one matching owner approval produced one protected mutation on the original attempt. Next, qualify an authenticated terminal worker failure with its successful sibling and failed dependency on the installed graph. [Native qualification](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7436736433) |
+| [#98 two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | BunsDev and the Coven, Threads and Psyche runtime owners | The [delivered protected profile](#2026-12-06-protected-two-worker-delivery) passed installed proposal, single-use approval, expiry, withdrawal and matched restore on disposable state. [#120](https://github.com/OpenCoven/psyche/issues/120) tracks authenticated terminal worker failure. [#99](https://github.com/OpenCoven/psyche/issues/99) tracks active-lane interruption and recovery. |
 | [#99 cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Coven automation and the Psyche runtime and worker-host owners | Carry the exact-attempt stop into the paired producer. Exercise stop before verifier assignment and stop or timeout after worker entry. Preserve the original counts and keep recovery pending until authenticated host evidence permits settlement. |
 | [#107 retention report](https://github.com/OpenCoven/psyche/pull/107) | Psyche runtime, Coven #1889 and Compass #163 owners | Agree producer and Compass pins and qualify the supported installed evaluator. The retained-reader baseline verified the reference receipt while the mission stayed reconciling. The evaluator must accept the reference and retain the unresolved lost-acknowledgement control at one host entry each. |
 

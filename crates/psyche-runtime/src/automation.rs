@@ -31,6 +31,10 @@ pub enum Operation<'a> {
     ProtectedStep(&'a Path),
     /// Reopen the original pending request and any consumed decision.
     ProtectedLookup(&'a Path),
+    /// Fence approval issuance on a v2 pending request.
+    ProtectedReserveApproval(&'a Path),
+    /// Apply a signed expiry or withdrawal to the original never-approved request.
+    ProtectedClose(&'a Path),
     /// Observe the protected fixture ledger.
     ProtectedCount,
 }
@@ -167,6 +171,14 @@ fn dispatch(
             &read(path)?,
             matches!(op, Operation::ProtectedLookup(_)),
         ),
+        Operation::ProtectedClose(path) | Operation::ProtectedReserveApproval(path) => {
+            protected::fence(
+                config,
+                trust,
+                &read(path)?,
+                matches!(op, Operation::ProtectedClose(_)),
+            )
+        }
         Operation::ProtectedCount => protected::count(config, trust),
         Operation::PairHostCount => {
             let config = pair.ok_or(Error::Trust)?;
@@ -333,6 +345,13 @@ fn process(
         } else {
             None
         };
+    let closure_digest = protected_record
+        .as_ref()
+        .and_then(|r| r.closed.as_deref())
+        .map(psyche_core::digest::Sha256Digest::from_raw_bytes);
+    if let Some(digest) = &closure_digest {
+        report["closureDigest"] = json!(digest);
+    }
     // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
     let original = reservation
         .receipt
@@ -341,7 +360,9 @@ fn process(
         .transpose()?;
 
     for verified in original.iter().chain(terminal) {
-        if verified.packet.bytes()? != bytes {
+        if verified.packet.bytes()? != bytes
+            || verified.closure_digest() != closure_digest.as_ref().map(|d| d.as_str())
+        {
             return Err(wire::Error::Conflict.into());
         }
         verified.after_admission(at_millis(reservation.admitted_ms)?)?;

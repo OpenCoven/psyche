@@ -1,6 +1,7 @@
 //! Negotiated protected mutation on a verified pair's retained verifier lane.
 use super::*;
-use psyche_coven::automation::protected::Step;
+use psyche_core::digest::Sha256Digest;
+use psyche_coven::automation::protected::{Fence, Step};
 use psyche_store::automation::protected as ledger;
 use serde::Deserialize;
 
@@ -20,9 +21,19 @@ fn configuration(config: &Config) -> Result<Configuration, Error> {
 
 pub(super) fn count(config: &Config, trust: &Trust) -> Result<Value, Error> {
     let settings = configuration(config)?;
-    Ok(
-        json!({"status":"observed","profile":wire::protected::PROFILE,"freshAdmission":settings.enabled && trust.allow_fresh,"count":ledger::count(&config.data_dir)?}),
-    )
+    let mut view = json!({"status":"observed","profile":wire::protected::PROFILE,"freshAdmission":settings.enabled && trust.allow_fresh,"count":ledger::count(&config.data_dir)?});
+    if closure_enabled(config)? {
+        view["closeProfile"] = json!(wire::protected::CLOSE_PROFILE);
+    }
+    Ok(view)
+}
+
+fn closure_enabled(config: &Config) -> Result<bool, Error> {
+    Ok(config
+        .extensions
+        .get::<Configuration>("psyche.automation.protected-close.v1")
+        .map_err(|_| Error::Trust)?
+        .is_some_and(|c| c.enabled))
 }
 
 fn require(ok: bool) -> Result<(), Error> {
@@ -85,6 +96,7 @@ pub(super) fn run(
             let original = Step::verify(&r.pending, trust, now)?;
             require(
                 original.decision_ref.is_none()
+                    && original.close_enabled == step.close_enabled
                     && original.correlation == *c
                     && original.original_pin == step.original_pin
                     && original.issued <= step.issued,
@@ -102,7 +114,10 @@ pub(super) fn run(
         require(step.decision_ref.is_none())?;
         existing.ok_or(Error::Missing)?
     } else {
-        if !settings.enabled || !trust.allow_fresh {
+        if !settings.enabled
+            || !trust.allow_fresh
+            || (step.close_enabled && !closure_enabled(config)?)
+        {
             return Err(Error::Disabled);
         }
         if let Some(record) = &existing
@@ -114,29 +129,108 @@ pub(super) fn run(
         if !step.fresh(now) || !pending.fresh(now) {
             return Err(wire::Error::Expired.into());
         }
+        if step.close_enabled && step.decision_ref.is_some() {
+            let reserved = existing
+                .as_ref()
+                .and_then(|r| r.issuance.as_deref())
+                .ok_or(wire::Error::Conflict)?;
+            require(Fence::verify(reserved, &pending, false, now)?.at <= step.issued)?;
+        }
         ledger::apply(
             dir,
             &id,
             &pending.packet,
             step.decision_ref
                 .as_deref()
-                .map(|reference| ledger::Decision {
-                    reference,
-                    packet: &step.packet,
-                    issued: step.issued,
-                }),
+                .map(|reference| {
+                    ledger::Write::Approve(ledger::Decision {
+                        reference,
+                        packet: &step.packet,
+                        issued: step.issued,
+                    })
+                })
+                .unwrap_or(ledger::Write::Pending),
             |at| step.fresh(at) && pending.fresh(at),
         )?
     };
-    let (applied, _) = observation(dir, trust, &pending, &record)?;
-    Ok(
-        json!({"status":if applied.is_some() {"applied"} else {"pending"}, "graphId":c.graph_id,"laneId":c.lane_id,"stepId":c.step_id,"approvalRef":c.approval_ref,"attemptId":c.attempt_id,"decisionRef":applied.and_then(|r|r.decision_ref)}),
-    )
+    projection(dir, trust, &pending, &record)
+}
+
+fn projection(
+    dir: &Path,
+    trust: &Trust,
+    pending: &Step,
+    record: &ledger::Record,
+) -> Result<Value, Error> {
+    let (applied, _) = observation(dir, trust, pending, record)?;
+    let c = &pending.correlation;
+    let mut report = json!({"status":if applied.is_some() {"applied"} else if record.issuance.is_some() {"reserved"} else {"pending"},
+        "graphId":c.graph_id,"laneId":c.lane_id,"stepId":c.step_id,"approvalRef":c.approval_ref,"attemptId":c.attempt_id,"decisionRef":applied.and_then(|r|r.decision_ref)});
+    if let Some(raw) = &record.closed {
+        let fence = Fence::verify(raw, pending, true, OffsetDateTime::now_utc())?;
+        let packet = strict_json(raw).map_err(|_| Error::Host)?;
+        report["status"] = json!("closed");
+        report["outcome"] = json!(fence.outcome);
+        report["closedAt"] = packet["closedAt"].clone();
+        report["closureDigest"] = json!(Sha256Digest::from_raw_bytes(raw));
+    }
+    Ok(report)
+}
+
+/// Accepts a signed exclusive pre-issuance reservation or authenticated no-effect closure.
+pub(super) fn fence(
+    config: &Config,
+    trust: &Trust,
+    raw: &[u8],
+    close: bool,
+) -> Result<Value, Error> {
+    let dir = &config.data_dir;
+    let envelope = strict_json(raw).map_err(|_| wire::Error::Invalid)?;
+    let graph = envelope["graphId"].as_str().ok_or(wire::Error::Invalid)?;
+    let parent_packet = store::original_packet(dir, graph)?.ok_or(Error::Missing)?;
+    let _view = view_lock(dir, true)?;
+    let Some(record) = ledger::lookup(dir, graph)? else {
+        // A known parent may positively commit a missing adjunct. Reopen that
+        // commitment before treating this as a request the host never admitted.
+        let packet = Packet::verify(&parent_packet, trust, OffsetDateTime::now_utc())?;
+        process(dir, trust, None, &packet, Action::ProtectedParent)?;
+        return Err(Error::Missing);
+    };
+    let now = OffsetDateTime::now_utc();
+    let pending = Step::verify(&record.pending, trust, now)?;
+    let fence = Fence::verify(raw, &pending, close, now)?;
+    parent(dir, trust, &pending, &parent_packet)?;
+    let previous = if close {
+        &record.closed
+    } else {
+        &record.issuance
+    };
+    if let Some(original) = previous {
+        require(*original == fence.packet)?;
+        return projection(dir, trust, &pending, &record);
+    }
+    if !closure_enabled(config)?
+        || (!close && (!configuration(config)?.enabled || !trust.allow_fresh))
+    {
+        return Err(Error::Disabled);
+    }
+    require(record.closed.is_none() && record.issuance.is_none() && record.applied.is_none())?;
+    observation(dir, trust, &pending, &record)?;
+    let write = if close {
+        ledger::Write::Close(&fence.packet)
+    } else {
+        ledger::Write::Reserve(&fence.packet)
+    };
+    let result = ledger::apply(dir, &identity(&pending), &pending.packet, write, |at| {
+        close || pending.fresh(at)
+    })?;
+    projection(dir, trust, &pending, &result)
 }
 
 fn identity(pending: &Step) -> ledger::Identity<'_> {
     let c = &pending.correlation;
     ledger::Identity {
+        close_enabled: pending.close_enabled,
         producer: &c.producer_instance,
         invocation: &c.invocation_id,
         attempt: &c.attempt_id,
@@ -165,6 +259,15 @@ fn observation(
         .as_deref()
         .map(|raw| Step::verify(raw, trust, now))
         .transpose()?;
+    if let Some(raw) = &record.issuance {
+        let reserve = Fence::verify(raw, pending, false, now)?;
+        require(applied.as_ref().is_none_or(|a| a.issued >= reserve.at))?;
+    }
+    if let Some(raw) = &record.closed {
+        Fence::verify(raw, pending, true, now)?;
+        require(record.issuance.is_none() && applied.is_none())?;
+    }
+    require(!pending.close_enabled || applied.is_none() || record.issuance.is_some())?;
     let decision = applied.as_ref().and_then(|r| {
         r.decision_ref.as_deref().map(|reference| ledger::Decision {
             reference,
@@ -175,14 +278,15 @@ fn observation(
     let consumed_at = ledger::observe(dir, &id, decision.as_ref())?;
     if let Some(r) = &applied {
         require(
-            r.correlation == *c
+            r.close_enabled == pending.close_enabled
+                && r.correlation == *c
                 && r.original_pin == pending.original_pin
                 && r.decision_ref.is_some()
                 && r.issued >= pending.issued
                 && r.issued < pending.expires,
         )?;
     }
-    require(applied.is_some() == consumed_at.is_some())?;
+    require((applied.is_some() || record.closed.is_some()) == consumed_at.is_some())?;
     Ok((applied, consumed_at))
 }
 

@@ -12,8 +12,13 @@ impl Terminal {
     /// Authenticates the original invocation, terminal sidecar, base receipt and result commitments.
     pub fn verify(bytes: &[u8], trust: &Trust, now: OffsetDateTime) -> Result<Self> {
         let value = strict_json(bytes).map_err(|_| Error::Invalid)?;
+        let mut original = value.clone();
+        let extension = original
+            .as_object_mut()
+            .ok_or(Error::Invalid)?
+            .remove("protectedClosure");
         exact_keys(
-            &value,
+            &original,
             &["packet", "result", "baseReceipt", "receiptEvidence"],
         )?;
         let packet = Packet::from_value(value["packet"].clone(), trust, now)?;
@@ -25,6 +30,36 @@ impl Terminal {
         packet.pin.verify(e, RECEIPT_DOMAIN)?;
         let produced = time_field(&receipt["producedAt"])?;
         packet.pin.valid_at(produced)?;
+        if let Some(ext) = extension {
+            exact_keys(
+                &ext,
+                &[
+                    "profile",
+                    "producerInstance",
+                    "receiptId",
+                    "receiptDigest",
+                    "closureDigest",
+                    "integrity",
+                    "authentication",
+                ],
+            )?;
+            require(
+                packet.workers().is_some()
+                    && ext["profile"] == "coven.psyche.protected-close-receipt.v1"
+                    && ext["producerInstance"] == packet.pin.producer_instance
+                    && ext["receiptId"] == receipt["receiptId"]
+                    && ext["receiptDigest"]
+                        == format!("sha256:{}", hex_digest(&canonical(&original)?))
+                    && text(&ext, "closureDigest")?
+                        .strip_prefix("sha256:")
+                        .and_then(lower_hex::<32>)
+                        .is_some(),
+                Error::Conflict,
+            )?;
+            packet
+                .pin
+                .verify(&ext, "opencoven:coven-psyche-protected-close-receipt:v1")?;
+        }
         require(packet.decision <= produced && produced <= now, Error::Trust)?;
         let mut body = receipt.clone();
         body.as_object_mut()
@@ -78,6 +113,14 @@ impl Terminal {
         packet.check_result(text(result, "executionId")?, result)?;
         Ok(Self { packet, value })
     }
+    /// Signed closure commitment on the aggregate terminal, if present.
+    pub fn closure_digest(&self) -> Option<&str> {
+        self.value
+            .get("protectedClosure")?
+            .get("closureDigest")?
+            .as_str()
+    }
+
     /// Checks a verified terminal claim against the actual persisted host result.
     pub fn check_host(&self, result: &Value) -> Result<()> {
         require(self.value["result"] == *result, Error::Conflict)
