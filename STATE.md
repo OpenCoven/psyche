@@ -2,13 +2,13 @@
 
 ## 6 December 2026 qualification checkpoint
 
-Main is `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The delivered pair that both installed profiles have run on is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`. Its protected two-worker profile is qualified on disposable state. [Delivery record](docs/ROADMAP.md#2026-12-06-protected-two-worker-delivery)
+Main is `546fbf6dd9219763f574be64008a33c102d25511`. The delivered pair that both installed profiles have run on is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`. Its protected two-worker profile is qualified on disposable state. [Delivery record](docs/ROADMAP.md#2026-12-06-protected-two-worker-delivery)
 
 Scenario 12 passed on that delivered pair. Psyche killed before the verifier lane's terminal commit reopens the same execution, claims, entries and worker attempt and stays `indeterminate` with no second entry. Killed after the commit, it recovers both results and the aggregate, and the signed receipt verifies after restart and complete restore. [Interruption record](docs/ROADMAP.md#2026-12-06-active-lane-interruption-on-the-delivered-pair)
 
 Scenario 5, authenticated terminal worker failure, is half delivered. BunsDev approved the contract on #120 and amended the failed receipt outcome so it names no failure class. The Psyche consumer #129 landed at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The Coven producer is Coven #1923 at signed candidate `84f935cdad238be036cdb5d670104923c5db454b` and has not landed. That candidate passed the installed outcome runner against the delivered Psyche, including the previous pair on the opted-in home and on a matched pre-opt-in backup. [Contract and candidate record](https://github.com/OpenCoven/psyche/issues/120) · [Psyche consumer](https://github.com/OpenCoven/psyche/pull/129) · [Coven producer](https://github.com/OpenCoven/coven/pull/1923)
 
-Next for #98: BunsDev merges Coven #1923. Rebuild both delivered commits, repeat `qualify_outcome.py` and the three `--expectation mismatch` interruptions, and record sources, executable digests and transcripts on #98 and #18. Then close #120. Coven main was red on the macOS run-budget fixture (Coven #1814, repair in Coven #1904) when this checkpoint was written.
+Next for #98: BunsDev merges Coven #1923. Rebuild both delivered commits, repeat `qualify_outcome.py` and the three `--expectation mismatch` interruptions, and record sources, executable digests and transcripts on #98 and #18. Then close #120. The Coven run-budget repair (Coven #1904) has merged, so Coven #1923 is no longer behind a red main.
 
 ## 5 December 2026 delivery checkpoint
 
