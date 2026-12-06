@@ -150,3 +150,40 @@ python3 -IB profiles/authenticated-automation/qualify_installed.py --coven /abso
 ```
 
 The second command reopens the saved public evidence and local host result with fresh admissions disabled. It must return `status: verified` for the original execution while Coven is offline. After copying this evidence directory elsewhere, set `data_dir` in its `verify.toml` to the new absolute path of the copied `data` directory, retain owner-private permissions and pass the copied config and receipt paths. Offline verification reads the locally pinned key and requires no socket connection. [Installed qualification runner](qualify_installed.py)
+
+## Qualify terminal failure and interruption on the installed pair
+
+Both runners are macOS only, because the two workers run under the macOS sandbox. Each creates its producer home, keys, stores and worker ledger under a new temporary directory and removes it on exit. Neither changes the installed binaries or touches any other state. Pass absolute paths to the four installed executables.
+
+`qualify_outcome.py` needs a pair that implements `coven.psyche.two-lane-digest.v2`. It first settles one single-digest and one original-pair receipt and copies the stopped home as the matched pre-opt-in backup. It then enrolls the outcome profile and drives one authenticated verifier failure with a retained digest success.
+
+```sh
+python3 -B profiles/authenticated-automation/qualify_outcome.py \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+  --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE"
+python3 -B profiles/authenticated-automation/qualify_outcome.py --lose-dispatch-ack \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER"
+python3 -B profiles/authenticated-automation/qualify_outcome.py --expectation match \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER"
+```
+
+The runner recomputes both lane outcomes, the dependency and the failed dependency from the signed packet and the independently read worker ledger. It requires one new entry per worker on one producer attempt, the exact failed receipt outcome, a failed attempt and run with a null failure class, and identical bytes on exact replay. A changed assignment, dependency, entry, outcome, expectation, profile or revision is refused by the producer. A packet with a changed request, worker enrollment or attempt is refused by the consumer. After restart and after a complete restore, both with fresh admission disabled, the same aggregate and receipt verify with unchanged entry counts.
+
+Two incomplete restores are observed. Without the worker ledger, `verify`, `lookup` and `adopt` return `indeterminate`. Without the execution store, they return `not_found`, `not_found` and `admissions_disabled`. Neither restore returns a result or enters a worker.
+
+With both previous executables, the previous Psyche still verifies the earlier receipts in the opted-in stores and refuses the outcome packet and receipt. The previous pair then reopens both earlier receipts from the matched pre-opt-in backup with unchanged entry counts.
+
+`qualify_interrupt.py` runs scenario 12 against unmodified binaries. It holds the verifier lane with two ordinary locks from the runner's own process: a SQLite write lock on the worker ledger, and an exclusive lock on the data directory. It grants nothing.
+
+```sh
+for scenario in before after control; do
+  python3 -B profiles/authenticated-automation/qualify_interrupt.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+done
+```
+
+- `before` commits the verifier's entry, lets the worker exit, and kills Psyche while it waits to commit the terminal result. The execution, both lane claims, both entries, the digest result and the original worker attempt are retained byte for byte. The lane stays `indeterminate` through reopen, restart with fresh admission disabled and complete restore. Dispatch replay is refused and no worker is entered again.
+- `after` kills Psyche after the terminal result commits and before it reads the result back. A fresh process recovers both results and the aggregate under the same execution and attempt. The producer settles it, and the receipt verifies after restart and complete restore.
+- `control` holds the same commit and releases it without a kill. The dispatch completes normally.
+
+Add `--expectation mismatch` on a pair that implements the outcome profile to hold the terminal failure write instead. A failure whose write was interrupted stays `indeterminate`. It becomes a terminal failure only once the authenticated outcome is committed. Containment of a worker that survives its host remains with the execution host. [Scenario table](../../conformance/automation-adoption/SCENARIOS.md) · [Outcome runner](qualify_outcome.py) · [Interruption runner](qualify_interrupt.py)
