@@ -2,7 +2,7 @@
 
 The accountable owner approved the assignments and compatibility policy below for the first Build profile. Broader domain entries remain planning guidance. [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)
 
-Last reconciled on 24 November 2026.
+Last reconciled on 6 December 2026.
 
 This document prevents implementation order from becoming accidental canonical ownership.
 
@@ -27,6 +27,7 @@ Psyche owns the versioned binding from its execution request ID and canonical re
 | Familiar identity and person binding | `OpenCoven/familiar-contract` | Psyche references stable familiar/person bindings |
 | Protected-surface authorization decision | `OpenCoven/coven-threads` | Psyche carries and enforces the decision/constraints; it does not redefine policy |
 | Orchestration task/graph/lane/attempt/delegation/delivery | `OpenCoven/psyche` | Products and runtimes implement versioned adapters |
+| Orchestration role definition and assignment admission | `OpenCoven/psyche` | Coven templates pin a role profile by digest. A familiar `ROLE.md` (Familiar Contract) can only narrow the assignment. See [the role boundary](#orchestration-role-boundary). |
 | Orchestration lease, approval, receipt correlation, cancellation and recovery vocabulary | `OpenCoven/psyche` | Build retains native receipt bytes. Psyche issues the request-to-receipt binding. |
 | Daemon sessions, execution admission, adoption, fencing and native terminal state | `OpenCoven/coven` | Psyche carries correlated orchestration evidence through typed boundaries. The #19 graph host issues a disposition using containment evidence from each acting resource owner. |
 | Runtime capability descriptors | `OpenCoven/coven-runtimes` | Psyche negotiates a pinned supported capability profile |
@@ -50,13 +51,13 @@ The separate opt-in profile for #98 keeps the signed Threads decision bound to i
 
 For an additional protected step, Threads verifies the authority of the responding owner. Coven binds that authority to its original attempt. Psyche retains the pending graph and lane and checks the action and scope against the one-use approval. The execution host owns the observable protected operation. Restart must recover the same correlation and preserve the committed consumption and operation counts. The former digest profile and its signed receipt readers retain their existing compatibility contract. [Producer ownership](https://github.com/OpenCoven/coven/issues/857#issuecomment-7436398233)
 
-## Proposed orchestration role boundary
+## Orchestration role boundary
 
-**Status: proposed in [#127](https://github.com/OpenCoven/psyche/issues/127), awaiting owner approval.** This section makes no contract claim. No record, schema, vector, wire format or store constraint may depend on it until the owner approves it on #127.
+BunsDev approved this boundary on 6 December 2026. It governs the role records tracked in [#127](https://github.com/OpenCoven/psyche/issues/127). No record, schema, vector, wire format or store constraint exists yet. Each one needs its own reviewed slice. [Owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7461641773)
 
-"Role" already means different things in three repositories, so the proposal assigns one owner to each meaning:
+"Role" already means different things in three repositories, so each meaning has one owner:
 
-| Concept | Proposed canonical owner | What it is | What it is not |
+| Concept | Canonical owner | What it is | What it is not |
 |---|---|---|---|
 | Orchestration role | `OpenCoven/psyche` | A versioned, closed definition of a position in a task graph: its input and output contract, grant ceiling, required runtime behaviors, evidence obligations, dependency and separation-of-duty constraints, cardinality and indeterminate disposition | Who performs it, how a runtime is launched, or any persona |
 | Familiar role (`ROLE.md`) | `OpenCoven/familiar-contract` | A familiar-held, context-scoped identity layer that may only restrict the familiar's authority. Psyche pins it through the identity snapshot's `role_skill_digest`. [Schema](https://github.com/OpenCoven/familiar-contract/blob/main/schemas/role.schema.json) | An orchestration position or a grant |
@@ -71,14 +72,11 @@ In this document, *role* means the orchestration role unless it is qualified.
 
 **Compatibility.** `coven.psyche.two-lane-digest.v1` keeps its descriptor, the fixed digest and verifier worker roles, the store's role constraint and its readers. A catalog expression of the pair either reproduces the v1 descriptor digest byte for byte or ships as a new profile version while the v1 readers are retained. The identifier prefix and record kind for a role definition are protected decisions reserved for the first record slice.
 
-**Decisions requested from the owner on #127:**
+Threads keyring roles, such as `principal` and `protected_owner`, remain Threads authority inputs and are not orchestration roles.
 
-1. Approve the four-way split above and the term *orchestration role*.
-2. Confirm that a familiar `ROLE.md` restriction is an input to the intersection through the pinned identity snapshot, and that an uninterpretable restriction fails closed pending a Familiar Contract vocabulary.
-3. Name the Coven owner and issue for template binding. Coven does not currently define harness templates.
-4. Confirm that Threads keyring roles (for example `principal` and `protected_owner`) remain Threads authority inputs and are not orchestration roles.
+Coven does not yet define harness templates. A named Coven owner and issue for template binding is a precondition for the role-profile pin, not for the role record itself.
 
-Affected owners: Familiar Contract, coven-runtimes, Coven, Threads, Psyche Build and the SDK. Rollback is reverting this section, since nothing depends on it.
+Affected owners: Familiar Contract, coven-runtimes, Coven, Threads, Psyche Build and the SDK.
 
 ## Psyche ownership
 
@@ -87,6 +85,7 @@ Psyche canonically owns:
 - orchestration record kinds and identifier namespaces;
 - task graph and execution correlation;
 - lane, attempt, delegation, and delivery semantics;
+- orchestration role definitions and assignment admission;
 - capability/lease lifecycle;
 - approval lifecycle;
 - action and receipt lifecycle;
