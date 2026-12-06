@@ -1,0 +1,416 @@
+//! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
+mod events;
+mod pair;
+pub mod pair_worker;
+mod protected;
+
+use psyche_config::Config;
+use psyche_core::{contracts::strict_json, digest::canonical_bytes};
+use psyche_coven::automation::{self as wire, Challenge, Packet, Permit, Terminal, Trust};
+use psyche_store::automation::{self as store, Association, HostEntry, Reservation};
+use serde_json::{Value, json};
+use std::path::Path;
+use time::OffsetDateTime;
+
+/// The only actions the opt-in operator bridge supports.
+#[derive(Debug, Clone, Copy)]
+pub enum Operation<'a> {
+    /// Authorize and reserve a fresh invocation, or inspect its original mapping.
+    Adopt(&'a Path),
+    /// Inspect only the original association, host observation and any retained receipt.
+    Lookup(&'a Path),
+    /// Verify and retain a terminal receipt with its exact host result.
+    Verify(&'a Path),
+    /// Inspect a bounded event page for the existing authenticated execution.
+    Events(&'a Path, &'a Path),
+    /// Count entries at the host independently of results.
+    HostCount,
+    /// Advertise the opt-in pair and count separately observed worker entries.
+    PairHostCount,
+    /// Apply a signed opt-in protected-step request or decision.
+    ProtectedStep(&'a Path),
+    /// Reopen the original pending request and any consumed decision.
+    ProtectedLookup(&'a Path),
+    /// Fence approval issuance on a v2 pending request.
+    ProtectedReserveApproval(&'a Path),
+    /// Apply a signed expiry or withdrawal to the original never-approved request.
+    ProtectedClose(&'a Path),
+    /// Observe the protected fixture ledger.
+    ProtectedCount,
+}
+
+/// Stable, payload-free refusals across transport, trust and storage.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Disabled or malformed trust configuration.
+    #[error("trust_unavailable")]
+    Trust,
+    /// The owner suspended fresh admissions while preserving recovery.
+    #[error("admissions_disabled")]
+    Disabled,
+    /// Local packet-file transport requires a supported descriptor-based reader.
+    #[error("unsupported_platform")]
+    Platform,
+    /// Packet failed authentication, correlation or grant validation.
+    #[error(transparent)]
+    Packet(#[from] wire::Error),
+    /// Durable state could not establish the claimed outcome.
+    #[error(transparent)]
+    Store(#[from] store::Error),
+    /// No mapping exists.
+    #[error("not_found")]
+    Missing,
+    /// The transport input is unsupported or is not a bounded regular file.
+    #[error("packet_unavailable")]
+    Input,
+    /// A previously unseen execution needs an interactive authorization from the installed producer.
+    #[error("live_authorization_required")]
+    Live,
+    /// The producer closed or failed the bounded interactive exchange.
+    #[error("live_authorization_unavailable")]
+    Exchange,
+    /// Host evidence could not be decoded safely.
+    #[error("invalid_host_evidence")]
+    Host,
+    /// Event query shape, size or numeric bounds were invalid.
+    #[error("invalid_event_request")]
+    EventRequest,
+    /// The requested event profile is unsupported.
+    #[error("unsupported_event_profile")]
+    EventProfile,
+    /// Resume requires explicit replay after the cursor epoch expired.
+    #[error("cursor_expired")]
+    CursorExpired,
+    /// The requested sequence exceeds the known committed stream.
+    #[error("cursor_ahead")]
+    CursorAhead,
+}
+
+/// Runs one local operation, returning a bounded operator projection.
+pub fn run(
+    config: &Config,
+    op: Operation<'_>,
+    exchange: Option<LiveExchange>,
+) -> Result<Value, Error> {
+    let trust: Trust = config
+        .extensions
+        .get(wire::AUDIENCE)
+        .map_err(|_| Error::Trust)?
+        .ok_or(Error::Trust)?;
+    if trust.pins.is_empty() {
+        return Err(Error::Trust);
+    }
+    if !cfg!(unix) {
+        return Err(Error::Platform);
+    }
+    let pair = config
+        .extensions
+        .get::<pair::Configuration>(pair::CONFIG_KEY)
+        .map_err(|_| Error::Trust)?;
+    dispatch(config, &trust, pair.as_ref(), op, exchange)
+}
+
+/// Bounded challenge/response transport. The signed reply is verified before any reservation.
+pub type LiveExchange = fn(&str) -> Result<Vec<u8>, Error>;
+
+fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).map_err(|_| Error::Host)
+}
+
+enum Action<'a> {
+    Adopt(Option<LiveExchange>),
+    Lookup,
+    // The protected command already owns the directory view lock.
+    ProtectedParent,
+    Verify(&'a Terminal),
+    Events(events::Query),
+}
+
+fn dispatch(
+    config: &Config,
+    trust: &Trust,
+    pair: Option<&pair::Configuration>,
+    op: Operation<'_>,
+    exchange: Option<LiveExchange>,
+) -> Result<Value, Error> {
+    let dir = &config.data_dir;
+    let read = |path: &Path| {
+        crate::snapshot::read(path, psyche_core::contracts::MAX_DOCUMENT_BYTES as u64)
+            .map_err(|_| Error::Input)
+    };
+    match op {
+        Operation::Adopt(raw) | Operation::Lookup(raw) | Operation::Events(raw, _) => {
+            let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            let action = match op {
+                Operation::Events(_, query) => {
+                    if packet.workers().is_some() || packet.is_retention_report() {
+                        return Err(Error::EventProfile);
+                    }
+                    let bytes = crate::snapshot::read(query, events::MAX_QUERY_BYTES)
+                        .map_err(|_| Error::EventRequest)?;
+                    Action::Events(events::Query::parse(&bytes)?)
+                }
+                Operation::Adopt(_) => Action::Adopt(exchange),
+                _ => Action::Lookup,
+            };
+            process(dir, trust, pair, &packet, action)
+        }
+        Operation::Verify(raw) => {
+            let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            process(
+                dir,
+                trust,
+                pair,
+                &terminal.packet,
+                Action::Verify(&terminal),
+            )
+        }
+        Operation::ProtectedStep(path) | Operation::ProtectedLookup(path) => protected::run(
+            config,
+            trust,
+            &read(path)?,
+            matches!(op, Operation::ProtectedLookup(_)),
+        ),
+        Operation::ProtectedClose(path) | Operation::ProtectedReserveApproval(path) => {
+            protected::fence(
+                config,
+                trust,
+                &read(path)?,
+                matches!(op, Operation::ProtectedClose(_)),
+            )
+        }
+        Operation::ProtectedCount => protected::count(config, trust),
+        Operation::PairHostCount => {
+            let config = pair.ok_or(Error::Trust)?;
+            let _prepared = config.prepare()?;
+            let counts = store::pair::counts(dir)?;
+            Ok(json!({
+                "status": "observed", "profile": wire::pair::PROFILE, "audience": wire::AUDIENCE,
+                "freshAdmission": wire::LIVE_PROFILE,
+                "workerEnrollment": config.enrollment,
+                "counts": counts
+            }))
+        }
+        Operation::HostCount => {
+            let mut descriptors = vec!["sha256-text.1"];
+            if trust.allow_retention_report && trust.allow_fresh {
+                descriptors.push("retention-report.1");
+            }
+            Ok(
+                json!({"status":"observed","profile":wire::PROFILE,"audience":wire::AUDIENCE,"freshAdmission":wire::LIVE_PROFILE,"eventProfile":events::PAGE,"operationDescriptors":descriptors,"count":store::host_count(dir)?}),
+            )
+        }
+    }
+}
+
+fn process(
+    dir: &Path,
+    trust: &Trust,
+    configuration: Option<&pair::Configuration>,
+    packet: &Packet,
+    action: Action<'_>,
+) -> Result<Value, Error> {
+    let terminal = match &action {
+        Action::Verify(t) => Some(*t),
+        _ => None,
+    };
+    let event_page = |query: &events::Query, id: &str, high| {
+        let day = OffsetDateTime::now_utc().unix_timestamp().div_euclid(86400);
+        query.page(
+            packet,
+            id,
+            high,
+            u64::try_from(day).map_err(|_| Error::Host)?,
+        )
+    };
+    let bytes = packet.bytes()?;
+    let pin = packet.pin_bytes()?;
+    let (producer, invocation, attempt) = packet.identity()?;
+    let assoc = Association {
+        producer,
+        invocation,
+        attempt,
+        packet: &bytes,
+        pin: &pin,
+    };
+    let mut installation = None;
+    let reservation = match store::lookup(dir, &assoc)? {
+        Some(existing) => existing,
+        None if !matches!(action, Action::Adopt(_)) => return Err(Error::Missing),
+        None if !trust.allow_fresh
+            || (packet.is_retention_report() && !trust.allow_retention_report) =>
+        {
+            return Err(Error::Disabled);
+        }
+        None if !packet.fresh(OffsetDateTime::now_utc()) => return Err(wire::Error::Expired.into()),
+        None => {
+            if let Some(workers) = packet.workers() {
+                let configuration = configuration.ok_or(Error::Trust)?;
+                if &configuration.enrollment != workers {
+                    return Err(Error::Trust);
+                }
+                installation = Some(configuration.prepare()?);
+            }
+            let Action::Adopt(Some(exchange)) = action else {
+                return Err(Error::Live);
+            };
+            let challenge = Challenge::new()?;
+            let raw = exchange(challenge.nonce())?;
+            let permit = challenge.answer(packet, &raw, OffsetDateTime::now_utc())?;
+            store::reserve(dir, &assoc, permit.bytes(), |ms| {
+                at_millis(ms).is_ok_and(|at| permit.fresh(packet, at))
+            })?
+        }
+    };
+    packet.check_original_pin(&reservation.original_pin)?;
+    let permit = Permit::verify(
+        packet,
+        &reservation.permit,
+        at_millis(reservation.admitted_ms)?,
+    )?;
+    if packet.workers().is_some() && reservation.first {
+        // Refuse a damaged adjunct before either worker enters. Worker execution itself
+        // must not hold the shared view or block unrelated protected admissions.
+        {
+            let _view = protected::view_lock(dir, false)?;
+            store::protected::bound_lookup(
+                dir,
+                &reservation.execution,
+                reservation.continuation.as_ref(),
+            )?;
+        }
+        if pair::launch(
+            dir,
+            &reservation.execution,
+            &assoc,
+            packet,
+            &permit,
+            installation.as_ref().ok_or(Error::Trust)?,
+        )
+        .is_err()
+        {
+            return Ok(uncertain(&reservation));
+        }
+    }
+    let view = if packet.workers().is_some() && !matches!(action, Action::ProtectedParent) {
+        Some(protected::view_lock(dir, false)?)
+    } else {
+        None
+    };
+    // Reservation creates the directory on first admission. Refresh the mutable receipt
+    // and commitment under the same lock used to read and authenticate the adjunct.
+    let reservation = if view.is_some() {
+        store::lookup(dir, &assoc)?.ok_or(Error::Missing)?
+    } else {
+        reservation
+    };
+    let id = &reservation.execution;
+    let protected_record = if packet.workers().is_some() {
+        store::protected::bound_lookup(dir, id, reservation.continuation.as_ref())?
+    } else {
+        if reservation.continuation.is_some() {
+            return Err(store::Error::Storage.into());
+        }
+        None
+    };
+    let observed = if packet.workers().is_some() {
+        pair::result(dir, id, &assoc, packet)?
+    } else {
+        if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
+            return Ok(uncertain(&reservation));
+        }
+        match store::host_result(dir, id, &assoc) {
+            Ok(raw) => raw
+                .map(|raw| strict_json(&raw).map_err(|_| Error::Host))
+                .transpose()?,
+            Err(store::Error::Storage) if !matches!(action, Action::Events(_)) => {
+                return Ok(uncertain(&reservation));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let Some(result) = observed else {
+        return match &action {
+            Action::Events(_) if reservation.receipt.is_some() => Err(Error::Host),
+            Action::Events(query) => event_page(query, id, events::Committed::Reservation),
+            _ => Ok(uncertain(&reservation)),
+        };
+    };
+    packet.check_result(id, &result)?;
+    let mut report = json!({"status":"result_available","executionId":id,"result":result,"pinDigest":packet.pin_digest()?});
+    let protected_time =
+        if let (Some(c), Some(record)) = (&reservation.continuation, &protected_record) {
+            report["protectedStepDigest"] = json!(c.pending);
+            protected::recover(dir, trust, packet, id, &result, record)?
+        } else {
+            None
+        };
+    let closure_digest = protected_record
+        .as_ref()
+        .and_then(|r| r.closed.as_deref())
+        .map(psyche_core::digest::Sha256Digest::from_raw_bytes);
+    if let Some(digest) = &closure_digest {
+        report["closureDigest"] = json!(digest);
+    }
+    // A retained verdict is never cached as a boolean. Revalidate the full signed terminal packet.
+    let original = reservation
+        .receipt
+        .as_deref()
+        .map(|raw| Terminal::verify(raw, trust, OffsetDateTime::now_utc()))
+        .transpose()?;
+
+    for verified in original.iter().chain(terminal) {
+        if verified.packet.bytes()? != bytes
+            || verified.closure_digest() != closure_digest.as_ref().map(|d| d.as_str())
+        {
+            return Err(wire::Error::Conflict.into());
+        }
+        verified.after_admission(at_millis(reservation.admitted_ms)?)?;
+        verified.check_host(&result)?;
+        if protected_record.is_some() {
+            verified.after_admission(protected_time.ok_or(wire::Error::Conflict)?)?;
+        }
+        report["status"] = json!("verified");
+        report["receiptId"] = json!(verified.receipt_id()?);
+    }
+    if let Action::Events(query) = &action {
+        return event_page(
+            query,
+            id,
+            if original.is_some() {
+                events::Committed::VerifiedReceipt
+            } else {
+                events::Committed::HostResult
+            },
+        );
+    }
+    if let Some(verified) = terminal {
+        let bytes = verified.bytes()?;
+        if packet.workers().is_some() {
+            store::retain_with_continuation(dir, &assoc, id, &bytes, protected_record.as_ref())?;
+        } else {
+            store::retain(dir, &assoc, id, &bytes)?;
+        }
+    }
+    Ok(report)
+}
+
+fn uncertain(res: &Reservation) -> Value {
+    json!({"status":"indeterminate","executionId":res.execution})
+}
+
+fn run_host(
+    dir: &Path,
+    id: &str,
+    packet: &Packet,
+    association: &Association<'_>,
+    permit: &Permit,
+) -> Result<(), Error> {
+    // The append commits before the first operation on user bytes. A dead host leaves an entry, never a fabricated result.
+    let entry = HostEntry::enter(dir, id, association, || {
+        permit.fresh(packet, OffsetDateTime::now_utc())
+    })?;
+    let result = canonical_bytes(&packet.observed_result(id)?).map_err(|_| Error::Host)?;
+    entry.finish(&result)?;
+    Ok(())
+}

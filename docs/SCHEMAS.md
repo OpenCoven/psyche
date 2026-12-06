@@ -108,7 +108,7 @@ The store enforces them (#87, experimental). Leases and revocations are written 
 
 - Another lease at the same node and epoch is refused with `lease_epoch_conflict`.
 - A renewal must pass `verify_lease_renewal` and be the node's next epoch. A renewal of a lease that is no longer the node's latest is refused with `lease_superseded`.
-- A fresh grant must take the next epoch (`lease_epoch_not_next`), and is refused with `lease_live_on_node` while an unrevoked lease on the node is live at its `issued_at`.
+- A fresh grant must take the next epoch (`lease_epoch_not_next`), and is refused with `lease_live_on_node` when its issuance precedes the expiry of any earlier unrevoked lease on the node. A fresh grant is eligible at the prior lease's exact expiry.
 - A revocation must name a stored lease at that lease's node and epoch (`lease_revocation_mismatch`), and a lease is revoked at most once (`lease_already_revoked`).
 - A missing predecessor or lease is refused with `admission_reference_missing`.
 

@@ -207,3 +207,7 @@ validates anything, so neither can fail.
   reason a configuration failed to load.
 - A configuration is never rendered with `{:?}`, and an extension value is never
   printed. Both are pinned by tests.
+
+## Authenticated automation
+
+`psyche automation host-count` negotiates the bounded digest profile. Coven launches the negotiated `adopt --packet FILE --live` process and signs its one-use challenge before fresh execution. File-only `adopt` can reopen an existing mapping. `lookup --packet FILE` reads the correlated host result and rechecks any retained receipt. `verify --receipt FILE` authenticates and retains the producer's terminal packet. Each command prints JSON. An indeterminate execution exits nonzero with its local ID. [Configuration, responses and recovery](../profiles/authenticated-automation/README.md)

@@ -211,6 +211,13 @@ fn ensure_local_database_file(path: &Path) -> Result<(), StoreError> {
 
 /// Opens an existing private ledger without preparing storage, tightening permissions, or migrating.
 pub(crate) fn open_existing_reader(path: &Path) -> Result<Option<Connection>, StoreError> {
+    open_versioned_reader(path, crate::CURRENT_DATABASE_VERSION)
+}
+
+pub(crate) fn open_versioned_reader(
+    path: &Path,
+    maximum: u32,
+) -> Result<Option<Connection>, StoreError> {
     validate_path(path)?;
     let parent = database_parent(path);
     ensure_local_filesystem(parent)?;
@@ -236,7 +243,7 @@ pub(crate) fn open_existing_reader(path: &Path) -> Result<Option<Connection>, St
     ensure_local_database_file(&path)?;
     // Reject future schemas without even asking SQLite to open a WAL read transaction.
     if let Some(found) = file_user_version(&path)?
-        && found > crate::CURRENT_DATABASE_VERSION
+        && found > maximum
     {
         return Err(StoreError::UnsupportedDatabaseVersion { found });
     }

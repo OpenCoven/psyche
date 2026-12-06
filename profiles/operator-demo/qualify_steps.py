@@ -50,7 +50,7 @@ def read_terminal(fd, until_prompt):
         if until_prompt and output.endswith(PROMPT):
             break
     if until_prompt and not output.endswith(PROMPT):
-        raise RuntimeError("Launcher exited before its prompt: " + output.decode(errors="replace")[-500:])
+        raise RuntimeError("Launcher exited before its prompt")
     return output.decode().replace("\r", "")
 
 
@@ -82,15 +82,17 @@ def rehearse(build, cli, exit_at, key, keep, expected_exit):
             commands = {name: shlex.split(line) for name, line in
                         re.findall(r"^Reopen (acknowledged|lost-ack): (.+)$", output, re.M)}
             require(set(commands) == {"acknowledged", "lost-ack"}, "Both reopen commands must precede the first pause")
-            root = Path(commands["acknowledged"][2]).parent
+            root = Path(commands["acknowledged"][4]).parent
             require(root.parent.resolve() == Path(work).resolve(), "Launcher used unexpected session directory")
             before = native_snapshot(root)
             views = {}
             for name, args in commands.items():
                 vid = (root / name / "verification-id").read_text().strip()
-                require(args[1:] == ["--config", str(root / "psyche.toml"), "verification", "show", vid],
+                require(args[:5] == [sys.executable, "-B", str(Path(__file__).with_name("run.py").resolve()),
+                                     "--reopen", str(root / "psyche.toml")]
+                        and len(args) == 9 and args[5] == "--psyche" and args[7:] == ["--inspect", vid],
                         "Unexpected read-only inspection command")
-                views[name] = json.loads(subprocess.check_output(args, cwd=work, timeout=30))
+                views[name] = json.loads(subprocess.check_output(args, cwd=work, timeout=30, stderr=subprocess.PIPE))
                 require(views[name]["verification_id"] == vid and views[name]["redispatch"] is False,
                         "Reopened the wrong verification")
             require(views["lost-ack"]["observation_count"] == 0, "Lost acknowledgment was supplied before inspection")
@@ -101,7 +103,7 @@ def rehearse(build, cli, exit_at, key, keep, expected_exit):
                 require(f"Checkpoint: {label} ({args[-1]})" in output, "Unexpected checkpoint or ID")
                 inspect = re.search(r"^Inspect: (.+)$", output, re.M)
                 require(inspect and shlex.split(inspect[1]) == args, "Printed inspection command differs")
-                view = json.loads(subprocess.check_output(args, cwd=work, timeout=30))
+                view = json.loads(subprocess.check_output(args, cwd=work, timeout=30, stderr=subprocess.PIPE))
                 require((view["result"], view["code"], view["redispatch"]) == (result, code, False), label)
                 if index == 0:
                     require(view["missing_evidence"] == ["receipt"], "Missing receipt was not identified")
@@ -130,7 +132,7 @@ def rehearse(build, cli, exit_at, key, keep, expected_exit):
             if keep:
                 require(f"Private operator session: {root}" in tail, "Retained session missing from output")
                 for name, args in commands.items():
-                    require(json.loads(subprocess.check_output(args, cwd=work, timeout=30)) == views[name],
+                    require(json.loads(subprocess.check_output(args, cwd=work, timeout=30, stderr=subprocess.PIPE)) == views[name],
                             "Saved state differs after exit")
                 require(native_snapshot(root) == before, "Native evidence changed after exit")
             else:

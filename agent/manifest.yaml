@@ -46,6 +46,8 @@ risk:
       generator: PSYCHE_REGENERATE_VECTORS=1 cargo test --locked -p psyche-core --test canonical_vectors -- --nocapture
     - path: crates/psyche-core/tests/fixtures/vectors/SHA256SUMS
       generator: PSYCHE_REGENERATE_VECTORS=1 cargo test --locked -p psyche-core --test canonical_vectors -- --nocapture
+    - path: crates/psyche-coven/tests/fixtures/automation/paired.json
+      generator: node profiles/authenticated-automation/make-vector.cjs "$COVEN_SOURCE/spec/coven-automations/authority/v1/test-vectors.json" crates/psyche-coven/tests/fixtures/automation/paired.json
     - path: profiles/first-build-profile/denials.json
       generator: python3 -I profiles/first-build-profile/make_denials.py
   external_side_effects:
@@ -61,6 +63,11 @@ agent:
   verify:
     fast: ./scripts/agent-check fast
     full: ./scripts/agent-check full
+    hygiene: ./scripts/agent-check hygiene --live
+  worktree_lifecycle:
+    guide: docs/WORKTREE-LIFECYCLE.md
+    inventory: python3 -IB scripts/task-worktree.py inventory --live
+    allocator: scripts/task-worktree.py
   required_completion_evidence:
     - owning-issue
     - exact-head-sha
@@ -83,6 +90,9 @@ contracts:
     - id: coven.typed-adapter-boundary
       status: implemented
       path: crates/psyche-coven
+    - id: coven.psyche.invocation.v1
+      status: opt-in-owner-local
+      path: profiles/authenticated-automation/README.md
     - id: familiar.person-binding
       status: ownership-decision-pending
       owner: https://github.com/OpenCoven/psyche/issues/12

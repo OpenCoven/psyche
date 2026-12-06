@@ -49,16 +49,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Verify delivered squash, main push and package archives
+      - name: Verify delivered squash, main push and retained package archives
         id: pins
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           dir=repair/conformance/receipt-store-compatibility
-          args=()
-          if [[ "$TARGET" == win32-x64 ]]; then args+=(--historical); fi
-          python "$dir/download_packages.py" --pins "$dir/delivery-pins.json" --out archives "${args[@]}"
+          python -B -m unittest discover -s "$dir" -p test_native_matrix.py
+          python -B "$dir/qualify_retained.py" --pins "$dir/delivery-pins.json" --out archives
           python -c 'import json;print("landed="+json.load(open("archives/provenance.json"))["pins"]["landed"])' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

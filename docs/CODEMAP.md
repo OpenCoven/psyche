@@ -239,3 +239,9 @@ Each of these contradicts the code cited above. They are listed, not fixed, beca
 Accurate but incomplete:
 
 - `docs/TESTING.md`, raw-status paragraph: of the tests that cover all seven statuses, only `c_s9_cancellation_acknowledgement` is tracked.
+
+## Authenticated automation restart
+
+`crates/psyche-coven/src/automation/` verifies Coven's invocation, execution binding and terminal receipt with the owner-provisioned Ed25519 pin and five embedded producer schemas. `crates/psyche-store/src/automation.rs` owns reservations, terminal evidence and the independent host observation ledger. `crates/psyche-runtime/src/automation.rs` composes those boundaries and performs the one read-only digest. The normal operator entry point is `psyche automation`. The shared immutable vector, source provenance, pin provisioning, crash controls and exact test commands are in the [operator profile](../profiles/authenticated-automation/README.md).
+
+The protected-step verifier lives in `crates/psyche-coven/src/automation/protected.rs`. The parent ledger stores the outcome commitment in `crates/psyche-store/src/automation/commitments.rs`, and the protected store retains the signed decision in `crates/psyche-store/src/automation/protected.rs`. Recovery compares them before accepting the aggregate terminal receipt. [Installed recovery instructions](../profiles/authenticated-automation/README.md#recover-an-abandoned-protected-step)

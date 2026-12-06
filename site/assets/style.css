@@ -1076,6 +1076,17 @@ kbd {
   box-shadow: 0 24px 64px rgb(0 0 0 / 0.35);
 }
 
+/* Keep the painted edges aligned with whole-pixel pointer coordinates. */
+@supports (translate: round(up, -50%, 1px) 0) {
+  #ct-search {
+    margin-top: round(12vh, 1px);
+    margin-inline: 0;
+    left: round(down, 50%, 1px);
+    right: auto;
+    translate: round(up, -50%, 1px) 0;
+  }
+}
+
 #ct-search[open] {
   display: flex;
   flex-direction: column;
@@ -1223,7 +1234,7 @@ a[aria-selected='true'] .ct-search-hit-title {
     display: flex;
   }
 
-  .ct-topbar button {
+  .ct-topbar button:not([data-slot='accordion-trigger']) {
     display: grid;
     width: 2.75rem;
     height: 2.75rem;
@@ -1247,7 +1258,13 @@ a[aria-selected='true'] .ct-search-hit-title {
       visibility 0s 250ms;
   }
 
+  [data-menu='open'] .ct-topbar {
+    z-index: 51;
+  }
+
   [data-menu='open'] #ct-sidebar {
+    top: var(--topbar-height);
+    height: calc(100dvh - var(--topbar-height));
     translate: 0 0;
     visibility: visible;
     transition-delay: 0s;
@@ -1319,3 +1336,48 @@ a[aria-selected='true'] .ct-search-hit-title {
     display: none !important;
   }
 }
+
+/* Native HTML port of shadcn/ui's Nova AccordionTrigger. Both the operator
+ * viewer and the manual load this sheet. See site/README.md for attribution. */
+[data-slot='accordion-trigger'] {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: .6rem;
+  padding: .625rem .875rem;
+  border: 1px solid currentColor;
+  border-radius: .5rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  list-style: none;
+  cursor: pointer;
+}
+[data-slot='accordion-trigger']::-webkit-details-marker { display: none; }
+[data-slot='accordion-trigger']:hover > span { text-decoration: underline; }
+[data-slot='accordion-trigger']:focus-visible {
+  outline: 3px solid var(--disclosure-ring, currentColor);
+  outline-offset: 2px;
+}
+[data-slot='accordion-trigger'] small {
+  margin-inline-start: auto;
+  font-size: .8em;
+  font-weight: 500;
+}
+[data-slot='accordion-trigger']::after {
+  content: '';
+  width: .5rem;
+  height: .5rem;
+  flex: none;
+  margin-inline-start: auto;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+[data-slot='accordion-trigger']:has(small)::after { margin-inline-start: 0; }
+details[open] > [data-slot='accordion-trigger']::after,
+[data-slot='accordion-trigger'][aria-expanded='true']::after { transform: rotate(225deg); }
