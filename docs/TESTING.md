@@ -110,6 +110,32 @@ Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
 
 The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)
 
+## Cave observation profile kit
+
+`crates/psyche-test-support/tests/cave_observation_profile.rs` checks the 42 generated cases in `profiles/cave-observation/denials.json` against `decode_document`. The cases cover:
+
+- unknown and older majors, an unknown field, and two re-spellings that must re-encode, for each of the six selected kinds;
+- a state or decision outside its closed set for `graph`, `graph_node` and `approval_response`;
+- seven global shape and schema rejections;
+- `approval_consumption` and `delegation`, which decode but are outside the profile.
+
+The suite also checks that every state in the task and lane projection decodes in its kind. It then runs the `verify-cave-observation` runner on assembled kits. The intact kit passes. Each of these is refused with its own code:
+
+- tampered, missing, extra or linked members;
+- a widened or narrowed selection;
+- a class other than experimental;
+- a changed or repinned schema or projection;
+- non-canonical, repinned and foreign vectors;
+- older and newer profile majors;
+- widened manifest fields;
+- mismatched provenance;
+- an unapproved target;
+- a laundered denial;
+- a selected kind presented as outside the profile;
+- an identity canonicalization case.
+
+The workflow `.github/workflows/cave-observation-profile.yml` builds the kit on `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. It runs the consumer smoke with networking denied. The kit is an experimental prerelease, not a G2 matrix row.
+
 ## First Build profile producer checks
 
 For #11, replay the signed Familiar Contract fixtures against the experimental Psyche identity snapshot. The same snapshot passes the Draft 2020-12 schema and typed Rust decoder. A separately verified direct-session binding names the same familiar, principal and revision but a different execution target. The correlation check must refuse that substitution. The guide identifies the snapshot fields that still need resolver evidence. [Offline prerequisites and command](../profiles/identity-snapshot-proof/README.md)
