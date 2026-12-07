@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use psyche_store::migration_test_support::{
-    MigrationFaultPoint, StoreFaultPoint, run_admission_with_fault, run_migration_with_fault,
-    run_store_with_fault, run_transition_with_fault,
+    MigrationFaultPoint, RoleBindingFaultPoint, StoreFaultPoint, run_admission_with_fault,
+    run_migration_with_fault, run_role_binding_with_fault, run_store_with_fault,
+    run_transition_with_fault,
 };
 
 const EXIT_BEFORE_COMMIT: &str = "exit-before-commit";
@@ -14,6 +15,8 @@ const EXIT_AFTER_COMMIT_BEFORE_CHECKPOINT: &str = "exit-after-commit-before-chec
 const EXIT_DURING_MIGRATION: &str = "exit-during-migration";
 const EXIT_AFTER_ADMISSION_BEFORE_COMMIT: &str = "exit-after-admission-before-commit";
 const EXIT_AFTER_TRANSITION_BEFORE_COMMIT: &str = "exit-after-transition-before-commit";
+const EXIT_AFTER_ROLE_BINDING_BEFORE_COMMIT: &str = "exit-after-role-binding-before-commit";
+const EXIT_AFTER_ROLE_BINDING_COMMIT: &str = "exit-after-role-binding-commit";
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -72,11 +75,28 @@ fn main() {
             };
             run_transition_with_fault(database, &bytes)
         }
+        // The role-binding modes take the host directory in place of a database path.
+        EXIT_AFTER_ROLE_BINDING_BEFORE_COMMIT => {
+            role_binding(database, RoleBindingFaultPoint::BeforeCommit)
+        }
+        EXIT_AFTER_ROLE_BINDING_COMMIT => {
+            role_binding(database, RoleBindingFaultPoint::AfterCommit)
+        }
         _ => fail("unknown crash mode"),
     };
     if let Err(error) = result {
         fail(&error.to_string());
     }
+}
+
+fn role_binding(
+    dir: &Path,
+    fault_point: RoleBindingFaultPoint,
+) -> Result<(), psyche_store::StoreError> {
+    if let Err(error) = run_role_binding_with_fault(dir, fault_point) {
+        fail(&error.to_string());
+    }
+    Ok(())
 }
 
 fn fail(message: &str) -> ! {
