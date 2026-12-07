@@ -13,7 +13,7 @@ Scenario 12 passed on that delivered pair. Psyche killed before the verifier lan
 
 Scenario 5, authenticated terminal worker failure, is half delivered. BunsDev approved the contract on #120 and amended the failed receipt outcome so it names no failure class. The Psyche consumer #129 landed at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The Coven producer is Coven #1923 at signed candidate `84f935cdad238be036cdb5d670104923c5db454b` and has not landed. That candidate passed the installed outcome runner against the delivered Psyche, including the previous pair on the opted-in home and on a matched pre-opt-in backup. [Contract and candidate record](https://github.com/OpenCoven/psyche/issues/120) · [Psyche consumer](https://github.com/OpenCoven/psyche/pull/129) · [Coven producer](https://github.com/OpenCoven/coven/pull/1923)
 
-Next for #98: BunsDev merges Coven #1923. Rebuild both delivered commits, repeat `qualify_outcome.py` and the three `--expectation mismatch` interruptions, and record sources, executable digests and transcripts on #98 and #18. Then close #120. The Coven run-budget repair (Coven #1904) has merged, so Coven #1923 is no longer behind a red main.
+Next for #98: BunsDev merges Coven #1923. Rebuild both delivered commits, repeat `qualify_outcome.py` and the three `--expectation mismatch` interruptions, and record sources, executable digests and transcripts on #98 and #18. Then close #120. Coven #1923 reached the head of the merge queue on 7 December and was removed when the dependency audit began failing for every Coven change on two new `serde_json` advisories (Coven #1950). It is not requeued behind that failure.
 
 ## 5 December 2026 delivery checkpoint
 
