@@ -1,0 +1,1 @@
+{"catalog_version":1,"roles":[{"digest":"sha256:6028e104728f4943b004dc188c2aedee94fceb7172549c15b9c752cfcb4bf14a","key":"digest","version":1},{"digest":"sha256:0bfd6d8eb3745125129d2ef983a9eae9b025c3327802e5207cf6433017ebab32","key":"verifier","version":1}],"schema_version":"psyche.experimental.orchestration_role_catalog.v1"}

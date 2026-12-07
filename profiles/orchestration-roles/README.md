@@ -28,7 +28,7 @@ The type is `psyche_core::contracts::role::RoleDefinition`. Every field is requi
 
 Every closed value comes from the approved two-lane flow, `coven.psyche.two-lane-digest.v1`. Its digest worker reads only the signed input under `analysis.read`. Its verifier has no external grant and consumes the signed input and the retained digest. Each worker owes an entry acknowledgement and a terminal result, and the attempt holds for reconciliation when interrupted. A new value needs a cited flow and a new schema version.
 
-Ordering is by the wire spelling, so any language can check the canonical form without knowing the Rust declaration order. Cross-role rules are not checked here. These include whether every referenced key exists, whether dependencies are acyclic and whether separation is symmetric. They belong to the catalog.
+Ordering is by the wire spelling, so any language can check the canonical form without knowing the Rust declaration order. Cross-role rules are checked when a catalog is resolved. See [Catalog v1](#catalog-v1).
 
 ## Refusals
 
@@ -70,9 +70,29 @@ PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orche
 
 A run that rewrites the file fails on purpose and prints the new size and digest. Review the diff, re-pin `PINNED_DIGEST`, and re-run without the variable. If the file is already current, the run is an ordinary check. Any value other than exactly `1` fails the run.
 
+## Catalog v1
+
+[`catalog.v1.json`](catalog.v1.json) (`psyche.experimental.orchestration_role_catalog.v1`) pins one version of each role by the SHA-256 of its canonical definition. Definitions are in [`roles/`](roles/):
+
+| Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
+|---|---|---|---|---|---|
+| `digest` | `sha256:6028e104728f4943b004dc188c2aedee94fceb7172549c15b9c752cfcb4bf14a` | `analysis.read` over `signed_input_read` | `signed_input` | none | `verifier` |
+| `verifier` | `sha256:0bfd6d8eb3745125129d2ef983a9eae9b025c3327802e5207cf6433017ebab32` | none | `predecessor_result`, `signed_input` | `digest` | `digest` |
+
+Each role takes exactly one assignee, owes an entry acknowledgement and a terminal result, and holds for reconciliation. The catalog itself is pinned as `sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e`.
+
+`RoleCatalog::resolve` admits a set of definitions only when each listed `(key, version)` is supplied exactly once and matches its pin. Every `depends_on` and `separated_from` key must be listed, every separation must be declared on both sides, and dependencies must be acyclic. Each failure is a `CatalogError` naming the key: `UnlistedDefinition`, `DigestMismatch`, `MissingDefinition`, `UnknownReference`, `AsymmetricSeparation` or `DependencyCycle`. A catalog lists exactly one version per key, so a changed role means a new catalog version.
+
+The two-lane descriptor and worker protocol remain the authority for the live pair, and the catalog does not change them. The same two roles serve `coven.psyche.two-lane-digest.v1` and its v2 outcome profile. v2 commits the same grants, its signed expectation is part of the verifier's signed input, and a failed verdict is still the verifier's terminal result. Two tests hold the catalog equal to the pair under both profiles, so neither side can change alone:
+
+- `crates/psyche-coven/tests/role_catalog_two_lane.rs` checks that each v1 and v2 descriptor worker's capabilities and scopes are exactly its role's ceiling, that there is one worker per role, and that the pair refuses one enrollment for both roles.
+- `crates/psyche-runtime/tests/role_catalog_workers.rs` checks that the catalog keys are the worker role spellings, and that each installed worker accepts exactly the predecessor input its role declares, in the original frame and in the versioned outcome frame.
+
+`crates/psyche-core/tests/orchestration_role_catalog.rs` generates the catalog and both role files with the same command as the vector and pins all three digests.
+
 ## Not settled here
 
-- The catalog: digest and verifier entries that reproduce today's behavior, with the cross-role rules.
+- A JSON Schema for the catalog document.
 - The deterministic assignment resolver and the grant intersection.
 - The role-profile pin that Coven templates reference. That needs a named Coven owner first.
 
