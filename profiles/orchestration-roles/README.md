@@ -90,10 +90,50 @@ The two-lane descriptor and worker protocol remain the authority for the live pa
 
 `crates/psyche-core/tests/orchestration_role_catalog.rs` generates the catalog and both role files with the same command as the vector and pins all three digests.
 
+## Assignment admission
+
+A planner, human or model, may propose who takes which role in one execution. A proposal is never authority. `psyche_core::contracts::role::assignment::admit` checks it against a resolved catalog and returns either the admitted assignments or every structured denial it found ([owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7470338174)). It is a pure function: it reads no clock, store or environment, and the result does not depend on the order of the proposal.
+
+Each assignment names a role key and an enrollment, the behaviors its runtime declares, and one bound from each authority. Each authority's own adapter authenticates its bound, and Psyche never parses a Coven descriptor, a Threads payload or a familiar `ROLE.md`:
+
+| Authority | Bound | Rule |
+|---|---|---|
+| Coven definition grant | `coven_grant` | Must lie within the role ceiling. A wider grant is refused, never clipped. |
+| Delegation | `delegation` | Narrows. A wider bound adds nothing. |
+| Threads decision | `threads_decision` | Narrows. A wider bound adds nothing. |
+| Familiar `ROLE.md` | `familiar` | `unrestricted`, a restriction bound that narrows, or uninterpretable, which is refused. |
+
+Every bound is required, so a missing bound is a denial, never "unrestricted". The effective grant is the role ceiling intersected with every bound. Its capabilities are the ceiling's tokens that every bound lists, and its scope is the narrowest. A grant left with no capability keeps no scope. Runtime behaviors are preconditions: the assignee's runtime must declare each behavior the role requires, and a behavior grants nothing.
+
+Across the proposal, each role present must have between `min` and `max` distinct enrollments, every role it depends on must be assigned, and no enrollment may hold two roles that are separated. A role the proposal does not use is not required. The proposal must name the catalog digest it was planned against.
+
+An admitted set (`psyche.experimental.role_assignment.v1`) lists each assignment with its role version, its role pin, its enrollment and its effective grant, in ascending order by role and then enrollment, together with the catalog pin. Its digest is the SHA-256 of its RFC 8785 bytes. The two-lane pair with the descriptor's grants admits as `sha256:f4fda8c831174cee4b33da0d31c760977f93eb3df513bf28e17d9e6c3da98b04`.
+
+Denials are returned in ascending order without repeats. Each has a stable code:
+
+| Code | Meaning |
+|---|---|
+| `assignment_empty_proposal` | No assignment. |
+| `assignment_too_many` | More than 64 assignments. Nothing else is checked. |
+| `assignment_catalog_mismatch` | Planned against a different catalog. |
+| `assignment_malformed` | A role key, enrollment or bound is malformed. The denial names the position and field and never echoes the value. |
+| `assignment_unknown_role` | The role key is not in the catalog. |
+| `assignment_duplicate` | One enrollment is proposed twice for one role. |
+| `assignment_cardinality_below`, `assignment_cardinality_above` | Too few or too many distinct enrollments for a role. |
+| `assignment_missing_dependency` | A role depends on a role the proposal does not assign. |
+| `assignment_separation_violated` | One enrollment holds two separated roles. |
+| `assignment_missing_behavior` | The runtime does not declare a required behavior. |
+| `assignment_missing_bound` | An authority's bound is absent. |
+| `assignment_uninterpretable_restriction` | Familiar Contract could not interpret the restriction. |
+| `assignment_grant_exceeds_ceiling` | Coven's grant asks for more than the role ceiling. |
+
+An enrollment is 1–128 printable, non-space ASCII bytes. Nothing here persists an assignment.
+
 ## Not settled here
 
 - A JSON Schema for the catalog document.
-- The deterministic assignment resolver and the grant intersection.
+- The persisted assignment binding that recovery rebinds to, with crash and restart tests. That needs its own store decision (M3b).
+- Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
 - The role-profile pin that Coven templates reference. That needs a named Coven owner first.
 
-Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile.
+Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile or on admission.
