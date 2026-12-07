@@ -1,6 +1,6 @@
 # Branch and worktree lifecycle
 
-Psyche follows Coven’s bounded allocation and owner-released retirement model. The budgets are 12 linked worktrees, 32 local topic branches, 48 origin topic branches, and zero tracking refs in unconfigured namespaces. The worktree budget includes detached, locked and missing registrations. Branch budgets exclude `main` and the symbolic `origin/HEAD`. Configured non-origin remotes have their own namespaces.
+Psyche follows Coven’s bounded allocation and owner-released retirement model. The budgets are 15 linked worktrees, 32 local topic branches, 48 origin topic branches, and zero tracking refs in unconfigured namespaces. The worktree budget includes detached, locked and missing registrations. Branch budgets exclude `main` and the symbolic `origin/HEAD`. Configured non-origin remotes have their own namespaces.
 
 ## Ownership and handoff
 

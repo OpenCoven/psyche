@@ -40,6 +40,24 @@ Ordering is by the wire spelling, so any language can check the canonical form w
 - `Invalid { field }`: a rule in the table above is broken. The field is a dotted path.
 - `NonCanonical`: returned by `RoleDefinition::decode_canonical` when the bytes are not the definition's own canonical encoding. Pinned files must use that entry point.
 
+## JSON Schema
+
+[`schemas/psyche.experimental.orchestration_role.v1.schema.json`](../../schemas/psyche.experimental.orchestration_role.v1.schema.json) is a Draft 2020-12 structural schema. It accepts every definition the decoder accepts, but passing it does not make a definition valid. Only `RoleDefinition::decode` decides validity. `crates/psyche-core/tests/orchestration_role_schema.rs` runs one corpus through both and pins each verdict. It compiles the schema offline, and its loader refuses every URL.
+
+## Parser-only rules
+
+The decoder refuses these and the schema cannot state them:
+
+| Rule | Why the schema accepts |
+|---|---|
+| **strictly ascending** | `uniqueItems` refuses a duplicate, but JSON Schema cannot require an order. This applies to capabilities, runtime behaviors, inputs, evidence obligations, `depends_on` and `separated_from`. |
+| **never its own key** | A schema cannot compare a list item with the sibling `key`. |
+| **min not above max** | A schema cannot compare `cardinality.min` with `cardinality.max`. |
+| **byte lengths** | `maxLength` counts code points. The decoder bounds `purpose` in bytes, so a multibyte purpose can pass the schema and fail the decoder. |
+| **document size** | The 64 KiB bound applies to the bytes, which a schema never sees. |
+| **integral spelling** | A schema treats `1.0` as an integer. The decoder refuses any fractional spelling. |
+| **duplicate keys** | An ordinary JSON parser keeps one of the duplicates before the schema runs. The decoder refuses the document. |
+
 ## Vector
 
 [`vectors/synthetic-role.v1.json`](vectors/synthetic-role.v1.json) is one synthetic definition that exercises every field. It names no real role and binds nothing. Its canonical bytes have no trailing newline, and its reviewed digest is `sha256:6627471c7ae9b5afc94df9882ed2903f096337b9adeab7cdee73e42d7982bc6f`, pinned as `PINNED_DIGEST` in `crates/psyche-core/tests/orchestration_role.rs`.
@@ -54,7 +72,6 @@ A run that rewrites the file fails on purpose and prints the new size and digest
 
 ## Not settled here
 
-- The JSON Schema and its parity test.
 - The catalog: digest and verifier entries that reproduce today's behavior, with the cross-role rules.
 - The deterministic assignment resolver and the grant intersection.
 - The role-profile pin that Coven templates reference. That needs a named Coven owner first.
