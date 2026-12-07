@@ -2,7 +2,7 @@
 
 ## 6 December 2026 qualification checkpoint
 
-Main is `546fbf6dd9219763f574be64008a33c102d25511`. The delivered pair that both installed profiles have run on is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`. Its protected two-worker profile is qualified on disposable state. [Delivery record](docs/ROADMAP.md#2026-12-06-protected-two-worker-delivery)
+The terminal failure consumer #129 is on main at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The delivered pair that both installed profiles have run on is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`. Its protected two-worker profile is qualified on disposable state. [Delivery record](docs/ROADMAP.md#2026-12-06-protected-two-worker-delivery)
 
 Scenario 12 passed on that delivered pair. Psyche killed before the verifier lane's terminal commit reopens the same execution, claims, entries and worker attempt and stays `indeterminate` with no second entry. Killed after the commit, it recovers both results and the aggregate, and the signed receipt verifies after restart and complete restore. [Interruption record](docs/ROADMAP.md#2026-12-06-active-lane-interruption-on-the-delivered-pair)
 
