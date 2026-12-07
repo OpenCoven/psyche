@@ -73,6 +73,17 @@ class Lifecycle(unittest.TestCase):
         ))
         self.assertFalse((self.root / "fresh").exists())
 
+    def test_fifteenth_linked_checkout_fits_and_sixteenth_is_refused(self):
+        for number in range(14):
+            self.git("worktree", "add", "--detach", str(self.root / f"held-{number}"), self.tip)
+        self.run_helper("create", "--issue", 9, "--branch", "fifteenth", "--path", self.task)
+        self.run_helper("check")
+        refused = self.root / "sixteenth"
+        self.assertIn("linked worktrees", self.run_helper(
+            "create", "--issue", 9, "--branch", "sixteenth", "--path", refused, code=1
+        ))
+        self.assertFalse(refused.exists())
+
     def test_create_uses_origin_main_and_rejects_existing_destination(self):
         self.git("commit", "--allow-empty", "-qm", "local only")
         self.run_helper("create", "--issue", 108, "--branch", "task", "--path", self.task)
