@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:opencoven:psyche:schema:psyche.experimental.orchestration_role.v1",
+  "title": "Psyche orchestration role definition v1 (experimental, unpublished)",
+  "description": "Structural schema for one psyche.experimental.orchestration_role.v1 definition as accepted by psyche_core::contracts::role::RoleDefinition::decode. Experimental under #127: not a released artifact and not a stable contract. The schema accepts every definition the typed decoder accepts. It cannot express the parser-only rules listed in profiles/orchestration-roles/README.md (strictly ascending order, a role never naming itself, cardinality min not above max, byte lengths and the document size bound, integral number spellings and duplicate keys), so a definition that passes this schema is not thereby valid. Only the typed decoder decides validity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "key",
+    "version",
+    "purpose",
+    "grant_ceiling",
+    "required_runtime_behaviors",
+    "inputs",
+    "evidence_obligations",
+    "depends_on",
+    "separated_from",
+    "cardinality",
+    "indeterminate_disposition"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "psyche.experimental.orchestration_role.v1"
+    },
+    "key": {
+      "$ref": "#/$defs/role_key"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+    },
+    "grant_ceiling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capabilities",
+        "scope"
+      ],
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*(\\.[a-z][a-z0-9]*(_[a-z0-9]+)*)+$"
+          }
+        },
+        "scope": {
+          "enum": [
+            "none",
+            "signed_input_read"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "scope": {
+            "not": {
+              "const": "none"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "required_runtime_behaviors": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "preassigned_session_id",
+          "speed",
+          "stream",
+          "think"
+        ]
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "predecessor_result",
+          "signed_input"
+        ]
+      }
+    },
+    "evidence_obligations": {
+      "type": "array",
+      "uniqueItems": true,
+      "contains": {
+        "const": "terminal_result"
+      },
+      "items": {
+        "enum": [
+          "entry_acknowledgement",
+          "terminal_result"
+        ]
+      }
+    },
+    "depends_on": {
+      "$ref": "#/$defs/role_references"
+    },
+    "separated_from": {
+      "$ref": "#/$defs/role_references"
+    },
+    "cardinality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ],
+      "properties": {
+        "min": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        }
+      }
+    },
+    "indeterminate_disposition": {
+      "const": "hold_for_reconciliation"
+    }
+  },
+  "if": {
+    "required": [
+      "inputs"
+    ],
+    "properties": {
+      "inputs": {
+        "type": "array",
+        "contains": {
+          "const": "predecessor_result"
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "depends_on": {
+        "minItems": 1
+      }
+    }
+  },
+  "$defs": {
+    "role_key": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "role_references": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/role_key"
+      }
+    }
+  }
+}
