@@ -48,6 +48,8 @@ risk:
       generator: PSYCHE_REGENERATE_VECTORS=1 cargo test --locked -p psyche-core --test canonical_vectors -- --nocapture
     - path: crates/psyche-coven/tests/fixtures/automation/paired.json
       generator: node profiles/authenticated-automation/make-vector.cjs "$COVEN_SOURCE/spec/coven-automations/authority/v1/test-vectors.json" crates/psyche-coven/tests/fixtures/automation/paired.json
+    - path: profiles/orchestration-roles/vectors/synthetic-role.v1.json
+      generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role -- --nocapture
     - path: profiles/first-build-profile/denials.json
       generator: python3 -I profiles/first-build-profile/make_denials.py
   external_side_effects:
