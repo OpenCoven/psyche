@@ -17,6 +17,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
 const dist = join(here, 'dist');
 const check = process.argv.includes('--check');
+const progressSnapshot = process.env.PSYCHE_PROGRESS_SNAPSHOT;
+if (progressSnapshot && (process.env.VERCEL || process.env.VERCEL_ENV)) {
+  throw new Error('The delivery progress snapshot is available only in local builds.');
+}
 
 const REPO = 'OpenCoven/psyche';
 const SITE_NAME = 'Psyche Docs';
@@ -24,7 +28,7 @@ const BASE_URL = (process.env.SITE_URL ?? 'https://psyche-docs.vercel.app').repl
 
 // ── Navigation ────────────────────────────────────────────────────────────
 const groups = [
-  { label: 'Start here', pages: ['overview'] },
+  { label: 'Start here', pages: ['overview', ...(progressSnapshot ? ['progress'] : [])] },
   { label: 'Operate', pages: ['CLI', 'CONFIGURATION'] },
   { label: 'Develop', pages: ['ARCHITECTURE', 'SCHEMAS', 'TESTING'] },
 ];
@@ -33,10 +37,11 @@ const sourceLinks = [
   { name: 'Test fixtures', path: 'crates/psyche-core/tests/fixtures' },
 ];
 const navNames = {
-  overview: 'Overview', CLI: 'Command line', CONFIGURATION: 'Configuration',
+  overview: 'Overview', progress: 'Delivery progress', CLI: 'Command line', CONFIGURATION: 'Configuration',
   ARCHITECTURE: 'Architecture', SCHEMAS: 'Schemas', TESTING: 'Testing',
 };
 const leads = {
+  progress: 'Verified deliveries, candidate checks and the next owned actions.',
   overview: 'The Coven-native runtime and orchestration protocol for persistent AI identities.',
   CLI: 'Start the foreground daemon, check a local installation, and interpret its JSON output.',
   CONFIGURATION: 'Configure local storage, the Coven socket, and versioned extensions in psyche.toml.',
@@ -209,7 +214,9 @@ function readingMinutes(source) {
 const pages = new Map();
 for (const group of groups) {
   for (const id of group.pages) {
-    const source = readFileSync(id === 'overview' ? join(here, 'overview.md') : join(repoRoot, 'docs', `${id}.md`), 'utf8');
+    const sourcePath = id === 'overview' ? join(here, 'overview.md')
+      : id === 'progress' ? resolve(progressSnapshot) : join(repoRoot, 'docs', `${id}.md`);
+    const source = readFileSync(sourcePath, 'utf8');
     const h1 = /^# (.+)\n/.exec(source);
     if (!h1) throw new Error(`docs/${id}.md must open with an H1 title`);
     const env = {
@@ -349,9 +356,11 @@ ${card(next, 'Next', 'is-next', icons.arrowRight)}
 }
 
 function render(page) {
-  const sourcePath = page.id === 'overview' ? 'site/overview.md' : `docs/${page.id}.md`;
+  const sourcePath = page.id === 'overview' ? 'site/overview.md'
+    : page.id === 'progress' ? 'docs/PROGRESS-SITE.md' : `docs/${page.id}.md`;
   const sourceUrl = blobUrl(sourcePath);
-  const canonical = BASE_URL ? `${BASE_URL}${page.url}` : '';
+  const localPreview = page.id === 'progress';
+  const canonical = BASE_URL && !localPreview ? `${BASE_URL}${page.url}` : '';
   const title = page.id === 'overview' ? SITE_NAME : `${page.navName} | ${SITE_NAME}`;
   let description = md.renderInline(page.lead, { id: page.id, linkDepth: 1, links: [], assets: new Set() });
   let previousDescription;
@@ -372,7 +381,7 @@ function render(page) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
-${canonical ? `<link rel="canonical" href="${esc(canonical)}">\n` : ''}<meta property="og:type" content="article">
+${canonical ? `<link rel="canonical" href="${esc(canonical)}">\n` : ''}${localPreview ? '<meta name="robots" content="noindex">\n' : ''}<meta property="og:type" content="article">
 <meta property="og:site_name" content="${SITE_NAME}">
 <meta property="og:title" content="${esc(page.navName)}">
 <meta property="og:description" content="${esc(description)}">

@@ -1,5 +1,11 @@
 # Psyche project state
 
+## 7 December 2026 delivery checkpoint
+
+PR #132 shipped role ownership at `1db26cc2aa74a4d55add822fb438186b2c05dabb`. Its four main-push workflows passed. The terminal-failure consumer shipped at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. Coven #1923 still awaited delivery at the 03:02 UTC checkpoint. Cody owns the authenticated failure, restart, restore and interruption replay after the producer lands. [Main CI](https://github.com/OpenCoven/psyche/actions/runs/47735438181) · [Producer](https://github.com/OpenCoven/coven/pull/1923) · [Candidate commands](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7461552615)
+
+The owner approved closure of #121, #130, #133 and #134. All four had zero changed files at the recorded heads and their branches survived closure. The live ledger records each exact tip. Build the local progress page and run its changed-head and unavailable-input controls using the progress-site guide. [Live ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173) · [Local progress preview](docs/PROGRESS-SITE.md#reproduce-the-local-preview)
+
 ## 5 December 2026 delivery checkpoint
 
 PR #116 delivered the operator replay at `3accdd39908f33bb922a3d2aea8aa51ccc1ef143`. The squash tree matches its reviewed head, and all four main-push workflows passed. [Main CI](https://github.com/OpenCoven/psyche/actions/runs/47469748951) · [Operator demo](https://github.com/OpenCoven/psyche/actions/runs/47469748873)
