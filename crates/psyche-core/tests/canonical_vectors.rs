@@ -931,7 +931,14 @@ fn every_registered_kind_has_a_pinned_canonical_vector() {
         );
         let constructed = construct(kind);
         constructed.validate().unwrap();
-        assert_eq!(constructed, document, "{kind:?}");
+        // An untyped `Value` keeps the number text it was built or decoded
+        // from: `0.000001` written as an f64 is held as `1e-6`, while the
+        // vector decodes to `0.000001`. Compare in canonical form: the
+        // construction, re-decoded from its canonical bytes, must equal the
+        // decoded vector field for field.
+        let reencoded = decode_document(&canonical_bytes(&constructed).unwrap())
+            .unwrap_or_else(|error| panic!("{kind:?} construction does not decode: {error:?}"));
+        assert_eq!(reencoded, document, "{kind:?}");
         assert_same_bytes(
             &canonical_bytes(&constructed).unwrap(),
             &file,

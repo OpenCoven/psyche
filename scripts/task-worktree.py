@@ -14,7 +14,7 @@ import time
 import uuid
 from urllib.parse import quote
 
-LIMITS = {"linked worktrees": 12, "local branches": 32, "origin branches": 48, "stray remote refs": 0}
+LIMITS = {"linked worktrees": 15, "local branches": 32, "origin branches": 48, "stray remote refs": 0}
 MAIN = "refs/heads/main"
 TRACKING_MAIN = "refs/remotes/origin/main"
 ENV = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
