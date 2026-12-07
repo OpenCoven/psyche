@@ -2,7 +2,7 @@
 
 The accountable owner approved the assignments and compatibility policy below for the first Build profile. Broader domain entries remain planning guidance. [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)
 
-Last reconciled on 6 December 2026.
+Last reconciled on 7 December 2026.
 
 This document prevents implementation order from becoming accidental canonical ownership.
 
@@ -169,7 +169,7 @@ BunsDev archived the signed revision 3 packet and closed #29 as superseded. The 
 | Fence a process-bound attempt | The graph-owning host issues the #19 disposition after authenticated containment evidence from every resource owner that can still act. Coven supplies evidence for its sessions. A fence resolves only the old attempt. | [#19](https://github.com/OpenCoven/psyche/issues/19) and [Coven #804](https://github.com/OpenCoven/coven/issues/804) own the in-process enforcer and surviving-resource/restart proof. Indeterminate attempts stay blocked. Fresh dispatch requires its own admission and the G2 redispatch test needs a separately reviewed change. |
 | Bind a Build receipt to a Psyche request | Psyche issues a versioned binding from request ID and canonical request digest to the exact native receipt bytes’ digest. Build keeps the bytes and supplies opaque task/action or idempotency references. The pinned verifier checks issuer provenance and both digests. | [#11](https://github.com/OpenCoven/psyche/issues/11) owns wire format, distribution and verification. [#13](https://github.com/OpenCoven/psyche/issues/13) owns the native canary. Missing means unknown/recovery, ambiguity stays unknown until reconciliation, and conflicts preserve the original and quarantine the conflicting evidence. None permits dispatch. Effect counts require independent evidence. |
 
-Producers are approved for rows 1, 2, 4–9, 15 and 16. Row 4 excludes rebind. Row 9 gives Coven authority over sessions, execution admission, adoption, fencing and native terminal state. Rows 5–7 need released representations. Rows 11 and 13 return for owner approval with fence and receipt-binding evidence respectively. Rows 10, 12, 14 and 17–21 are deferred. The policy requires an exact immutable pin and rollback. Emergency and deprecation procedures remain proposed until exercised. [Decision and row dispositions](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)
+Producers are approved for rows 1, 2, 4–9, 15 and 16. Row 4 excludes rebind. Row 9 gives Coven authority over sessions, execution admission, adoption, fencing and native terminal state. Rows 5–7 need released representations. Rows 11 and 13 return for owner approval with fence and receipt-binding evidence respectively. Rows 10, 12, 14 and 17–21 are deferred. A later decision approved row 17's read-only observation half; see [read-only Cave observation](#read-only-cave-observation). The policy requires an exact immutable pin and rollback. Emergency and deprecation procedures remain proposed until exercised. [Decision and row dispositions](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7117320214)
 
 Psyche #12 and Coven #1230 track the producer evidence for deferred rows 12 (cancellation acknowledgement and unresolved outcomes) and 14 (result and artifact binding). Row 11 returns to the owner with an authenticated fence from the graph host under #19 and Coven #804. Row 13 returns with receipt-binding verifier and downstream evidence. [Producer handoff](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7277848353) · [Fencing gate](https://github.com/OpenCoven/psyche/issues/19)
 
@@ -188,3 +188,17 @@ Coven owns the authenticated decision to issue approval or close a never-approve
 BunsDev admitted the experimental first Build intent vector at Psyche `070f8c74357c1d78bfbcc59745034c1b48b028ec` for read-only SDK conformance. The admitted bytes have SHA-256 `8ef6700f6d72a7666b57cc051342bc04491c47782f73950cc60fb2666071f5ed`. Psyche’s verifier produces the result and denial code. The SDK observes them and preserves `redispatch: false`. A public SDK API or execution authority requires a separate decision. [Owner admission](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7284554730) · [Pinned producer instructions](https://github.com/OpenCoven/psyche/blob/070f8c74357c1d78bfbcc59745034c1b48b028ec/profiles/first-build-profile/CONSUMER.md)
 
 From SDK revision `58443cc8f19787118ce57683fbc2fc186fcad075`, the recorded consumer command is `corepack pnpm@10.34.0 run conformance:psyche-compass`. That consumer builds its kit from the admitted Psyche revision and checks the original bytes, changed bytes, an incompatible schema version and a missing familiar snapshot reference. The separately archived arm64 verifier from producer `8171409485b1affb5024d6a71964a627154e844b` verified the same vector bytes. [SDK qualification receipt](https://github.com/OpenCoven/sdk/pull/363#issuecomment-7284637590)
+
+## Read-only Cave observation
+
+BunsDev split row 17 on 7 December 2026 and approved its observation half for a read-only subset. Cave may decode and render `psyche.graph.v1` as the task projection, `psyche.graph_node.v1` as the lane projection, `psyche.execution_binding.v1`, `psyche.recovery.v1`, `psyche.approval.v1` and `psyche.approval_response.v1`. It reads them at one exact pin through Psyche's canonical schemas and verifier. The states are those of the [task and lane projection](../profiles/task-lane-projection/README.md). The decision adds no kind, prefix, field, state or daemon IPC, and `psyche.approval_consumption.v1` stays outside the subset. [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7475644843) · [Proposal and row 7 conditions](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7474725852)
+
+The profile is `psyche.experimental.cave-observation.v1`. It is experimental, and Cave pins its manifest, artifact digest, producer revision and vector digests. Signing is reserved for the first non-experimental release. Cave shows a refused record as unavailable and never guesses the nearest known state. Cave's own IDs follow the projection's native-ID rule. They may reference a Psyche ID and never replace one. [#138](https://github.com/OpenCoven/psyche/issues/138) owns the profile and its publication.
+
+The decision grants conformance scope only. Decoding, rendering or verifying a record grants no dispatch, retry, cancellation, approval or completion, and Cave writes no Psyche record. How Cave receives live records is a separate decision. Row 17's approval interaction stays deferred, together with reconnect, cursor resumption and duplicate-reply handling. Before Cave submits an approval response, it needs:
+
+- an authenticated response path that follows [proposal and protected-step ownership](#proposal-and-protected-step-ownership);
+- a disposition for each remaining row 7 gap;
+- consume-once, stale-authority, widened-scope, expiry and duplicate-reply canaries;
+- the reconnect and physical-device evidence row 17 requires;
+- a separate owner decision.
