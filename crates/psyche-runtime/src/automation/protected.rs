@@ -64,6 +64,9 @@ fn parent(dir: &Path, trust: &Trust, step: &Step, bytes: &[u8]) -> Result<(), Er
     require(
         packet.pin_bytes()? == step.original_pin
             && packet.workers().is_some()
+            // A protected step continues the original pair only. The outcome profile
+            // has no protected continuation.
+            && packet.expected_digest().is_none()
             && packet.identity()? == (&c.producer_instance, &c.invocation_id, &c.attempt_id),
     )?;
     let original = process(dir, trust, None, &packet, Action::ProtectedParent)?;
