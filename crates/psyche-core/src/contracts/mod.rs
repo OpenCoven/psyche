@@ -174,6 +174,7 @@ pub mod graph;
 pub mod identity;
 pub mod intent;
 pub mod lease;
+pub mod role;
 pub mod surface;
 pub mod transition_table;
 
