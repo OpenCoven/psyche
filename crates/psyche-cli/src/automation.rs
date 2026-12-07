@@ -35,7 +35,11 @@ pub(crate) enum Command {
     /// Count entries observed by the digest host.
     HostCount,
     /// Advertise the installed two-lane worker pins and their observed entry counts.
-    PairHostCount,
+    PairHostCount {
+        /// Pair profile to advertise. Omit for the original two-lane profile.
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Admit one protected request or owner approval for a verified pair.
     ProtectedStep {
         #[arg(long)]
@@ -73,7 +77,7 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
             (Operation::ProtectedReserveApproval(packet), false)
         }
         Command::ProtectedCount => (Operation::ProtectedCount, false),
-        Command::PairHostCount => (Operation::PairHostCount, false),
+        Command::PairHostCount { profile } => (Operation::PairHostCount(profile.as_deref()), false),
     };
     let result = automation::run(config, op, live.then_some(exchange));
     let (report, code) = match result {

@@ -196,6 +196,7 @@ pub struct Packet {
     decision: OffsetDateTime,
     fresh_until: OffsetDateTime,
     workers: Option<pair::Workers>,
+    expectation: Option<String>,
 }
 
 impl Packet {
@@ -212,8 +213,13 @@ impl Packet {
         let r = &value["request"];
         let profile = pair::request_profile(r)?;
         require(text(r, "text")?.len() <= 4096, Error::Grant)?;
-        let workers = if profile == pair::PROFILE {
+        let workers = if profile == pair::PROFILE || profile == pair::OUTCOME_PROFILE {
             Some(pair::workers(&i["workerEnrollment"])?)
+        } else {
+            None
+        };
+        let expectation = if profile == pair::OUTCOME_PROFILE {
+            Some(text(r, "expectedDigest")?.to_owned())
         } else {
             None
         };
@@ -248,7 +254,7 @@ impl Packet {
         }
         require(i == &expected, Error::Conflict)?;
         let operation = text(r, "operation")?;
-        let fresh_until = validate_grant(b, decision, operation, workers.as_ref())?;
+        let fresh_until = validate_grant(b, decision, operation, profile, workers.as_ref())?;
         if operation == "retention-report" {
             retention::report(text(r, "text")?)?;
         }
@@ -258,6 +264,7 @@ impl Packet {
             decision,
             fresh_until,
             workers,
+            expectation,
         })
     }
 
@@ -341,6 +348,7 @@ fn validate_grant(
     b: &Value,
     decision: OffsetDateTime,
     operation: &str,
+    profile: &str,
     workers: Option<&pair::Workers>,
 ) -> Result<OffsetDateTime> {
     let a = &b["authorization"];
@@ -348,6 +356,10 @@ fn validate_grant(
     let caps = json!(["analysis.read"]);
     let requested = json!({"requested":caps,"granted":caps,"denied":[],"degraded":[]});
     let (version, descriptor) = match (workers, operation) {
+        (Some(workers), "sha256-then-verify") if profile == pair::OUTCOME_PROFILE => (
+            pair::OUTCOME_DESCRIPTOR_VERSION,
+            workers.descriptor_for(pair::OUTCOME_PROFILE),
+        ),
         (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
         (None, "sha256" | "retention-report") => {
             let version = if operation == "sha256" {

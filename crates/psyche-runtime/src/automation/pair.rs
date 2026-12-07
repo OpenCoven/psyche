@@ -1,5 +1,5 @@
 //! Installed opt-in pair with worker process evidence separate from receipt storage.
-use super::pair_worker::{self as io_wire, Entry, Input, Output, Role};
+use super::pair_worker::{self as io_wire, Entry, Input, Outcome, Output, Role};
 use super::{Association, Error, Packet, Permit, canonical_bytes};
 use psyche_core::digest::digest;
 use psyche_coven::automation::{Challenge, pair::Workers};
@@ -19,6 +19,9 @@ use std::{
 use time::OffsetDateTime;
 
 pub(super) const CONFIG_KEY: &str = "psyche.automation.two-lane.v1";
+/// Separate owner enrollment for the outcome profile. Enrolling the original profile
+/// never admits this one.
+pub(super) const OUTCOME_CONFIG_KEY: &str = "psyche.automation.two-lane.v2";
 const SANDBOX: &str = r#"(version 1)
 (deny default)
 (import "dyld-support.sb")
@@ -91,7 +94,7 @@ impl Configuration {
 
 enum Frame {
     Entry(Entry),
-    Output(Output),
+    Terminal(Value),
     Eof,
 }
 
@@ -134,10 +137,10 @@ fn run_worker(
             if send.send(Frame::Entry(entry)).is_err() {
                 return;
             }
-            let Ok(output) = io_wire::read_frame(&mut stream) else {
+            let Ok(terminal) = io_wire::read_frame(&mut stream) else {
                 return;
             };
-            if send.send(Frame::Output(output)).is_err() {
+            if send.send(Frame::Terminal(terminal)).is_err() {
                 return;
             }
             if stream.fill_buf().is_ok_and(<[u8]>::is_empty) {
@@ -169,7 +172,7 @@ fn run_worker(
                 stdin.write_all(&bytes)
             };
         });
-        let Frame::Output(output) = read()? else {
+        let Frame::Terminal(terminal) = read()? else {
             return Err(Error::Host);
         };
         if !matches!(read()?, Frame::Eof) {
@@ -187,8 +190,18 @@ fn run_worker(
             }
             thread::sleep(Duration::from_millis(5));
         }
-        io_wire::validate(role, input, &output).map_err(|_| Error::Host)?;
-        let mut result = serde_json::to_value(output).map_err(|_| Error::Host)?;
+        // Either protocol retains only the frame the runtime recomputed from the signed
+        // input. A reported failure the input does not imply is an incomplete observation.
+        let mut result = if input.outcome_profile.is_some() {
+            let outcome: Outcome = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
+            io_wire::validate_outcome(role, input, &outcome).map_err(|_| Error::Host)?;
+            serde_json::to_value(outcome)
+        } else {
+            let output: Output = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
+            io_wire::validate(role, input, &output).map_err(|_| Error::Host)?;
+            serde_json::to_value(output)
+        }
+        .map_err(|_| Error::Host)?;
         result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
         let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
         entered.retain(&bytes)?;
@@ -230,10 +243,15 @@ pub(super) fn launch(
     let [digest_worker, verifier_worker] = enrollments(packet)?;
     let fresh = || permit.fresh(packet, OffsetDateTime::now_utc());
     let text = std::str::from_utf8(packet.input()?).map_err(|_| Error::Host)?;
+    let outcome_profile = packet
+        .expected_digest()
+        .map(|_| io_wire::OUTCOME_PROFILE.to_owned());
     let digest_input = Input {
         assignment_digest: packet.assignment_digest(execution, false, None)?,
         text: text.to_owned(),
         predecessor_digest: None,
+        outcome_profile: outcome_profile.clone(),
+        expected_digest: None,
     };
     let claim = db::reserve(
         dir,
@@ -261,6 +279,8 @@ pub(super) fn launch(
                 .ok_or(Error::Host)?
                 .to_owned(),
         ),
+        outcome_profile,
+        expected_digest: packet.expected_digest().map(str::to_owned),
     };
     let claim = db::reserve(
         dir,
