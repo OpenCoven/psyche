@@ -22,3 +22,21 @@ A contributor arriving from AGENTS.md should be able to answer three questions f
 ## Refresh and failure behavior
 
 Refresh inputs together for each generated snapshot. Display the evidence link beside each claim. If the head changes, show “awaiting qualification” until a receipt matches. If a source cannot be read, mark its section “unavailable” and date any retained observation. If main advances or the scheduled refresh is missed, label the previous snapshot “stale” and keep its original timestamp. An empty result is meaningful only after a successful read. Keep private cleanup paths and recovery archives outside the public inputs.
+
+## Reproduce the local preview
+
+From the repository root, fetch current main and capture the live queue with GitHub CLI read access. The build writes the preview to `site/dist/progress/index.html`. Keep its input outside the published site.
+
+```sh
+git fetch origin main
+npm ci --prefix site
+snapshot_dir=$(mktemp -d)
+python3 -B site/progress.py "$snapshot_dir/progress.md"
+PSYCHE_PROGRESS_SNAPSHOT="$snapshot_dir/progress.md" npm --prefix site run check
+```
+
+Run the renderer controls to verify that the reviewed head qualifies, a changed head loses that qualification, and unavailable inputs produce an explicit unknown state. Passing these checks leaves the existing preview available for inspection.
+
+```sh
+python3 -B -m unittest discover -s site -p test_progress.py -v
+```

@@ -647,3 +647,77 @@ fn assert_no_identity_conflicts(connection: &Connection) {
     assert_eq!(record_conflict, None);
     assert_eq!(binding_conflict, None);
 }
+
+fn run_role_binding_writer(mode: &str, dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg(mode)
+        .arg(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn killed_role_binding_before_commit_leaves_nothing_and_binds_once() {
+    use psyche_store::automation::role;
+    use psyche_store::migration_test_support::{ROLE_BINDING_EXECUTION, role_binding_fixture};
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap().join("data");
+    let output = run_role_binding_writer("exit-after-role-binding-before-commit", &dir);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-role-binding-before-commit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&dir.join("automation-role-host.sqlite3"));
+
+    // Restart: nothing committed, so nothing is bound.
+    assert_eq!(role::lookup(&dir, ROLE_BINDING_EXECUTION).unwrap(), None);
+    let (catalog, admitted) = role_binding_fixture(false);
+    let bound = role::bind(&dir, ROLE_BINDING_EXECUTION, &admitted, &catalog).unwrap();
+    assert!(bound.first);
+    let again = role::bind(&dir, ROLE_BINDING_EXECUTION, &admitted, &catalog).unwrap();
+    assert!(!again.first);
+    assert_eq!(again.binding, bound.binding);
+}
+
+#[test]
+fn killed_after_role_binding_commit_rebinds_the_original_after_restart() {
+    use psyche_store::automation::{Error, role};
+    use psyche_store::migration_test_support::{ROLE_BINDING_EXECUTION, role_binding_fixture};
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap().join("data");
+    let output = run_role_binding_writer("exit-after-role-binding-commit", &dir);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-role-binding-commit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&dir.join("automation-role-host.sqlite3"));
+
+    // Restart: the committed original survives and recovery rebinds it.
+    let (catalog, admitted) = role_binding_fixture(false);
+    let original = role::lookup(&dir, ROLE_BINDING_EXECUTION)
+        .unwrap()
+        .expect("committed binding survives the abort");
+    assert_eq!(original.admitted, admitted.canonical_bytes().unwrap());
+    let rebound = role::bind(&dir, ROLE_BINDING_EXECUTION, &admitted, &catalog).unwrap();
+    assert!(!rebound.first);
+    assert_eq!(rebound.binding, original);
+
+    // A changed role assignment is never written over the original.
+    let (_, changed) = role_binding_fixture(true);
+    assert!(matches!(
+        role::bind(&dir, ROLE_BINDING_EXECUTION, &changed, &catalog),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(
+        role::lookup(&dir, ROLE_BINDING_EXECUTION).unwrap(),
+        Some(original)
+    );
+}

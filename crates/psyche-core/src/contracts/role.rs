@@ -20,6 +20,8 @@ use crate::contracts::build_receipt::deserialize_object;
 use crate::contracts::strict_json;
 use crate::digest::Sha256Digest;
 
+pub mod assignment;
+
 /// The only schema version this build accepts.
 pub const SCHEMA_VERSION: &str = "psyche.experimental.orchestration_role.v1";
 /// Largest accepted document, in bytes.
@@ -72,7 +74,7 @@ macro_rules! closed_vocabulary {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "&'static str")]
         pub enum $name {
             $($(#[$variant_meta])* $variant),+
@@ -419,4 +421,317 @@ fn is_capability(value: &str) -> bool {
     value.len() <= MAX_CAPABILITY_BYTES
         && value.split('.').count() >= 2
         && value.split('.').all(is_word_run)
+}
+
+/// The only catalog schema version this build accepts.
+pub const CATALOG_SCHEMA_VERSION: &str = "psyche.experimental.orchestration_role_catalog.v1";
+
+/// Structured denial for a role catalog or its resolution.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CatalogError {
+    /// The document exceeds [`MAX_DOCUMENT_BYTES`].
+    #[error("role catalog too large")]
+    TooLarge,
+    /// The document names a catalog schema version this build does not accept.
+    #[error("unsupported role catalog version")]
+    UnsupportedVersion,
+    /// The bytes are not one strict JSON object of the closed catalog shape.
+    #[error("malformed role catalog")]
+    Shape,
+    /// A catalog field breaks a v1 rule.
+    #[error("invalid role catalog field {field}")]
+    Invalid {
+        /// The field.
+        field: &'static str,
+    },
+    /// The document decodes but is not its own canonical encoding.
+    #[error("role catalog is not canonical")]
+    NonCanonical,
+    /// Canonical encoding failed.
+    #[error("role catalog could not be canonicalized")]
+    Canonicalization,
+    /// A supplied definition is itself invalid.
+    #[error("invalid role definition: {0}")]
+    Definition(RoleError),
+    /// A supplied definition's key and version are not listed, or arrive twice.
+    #[error("role definition {key} is not listed in the catalog")]
+    UnlistedDefinition {
+        /// The definition's key.
+        key: String,
+    },
+    /// A supplied definition's digest differs from its catalog pin.
+    #[error("role definition {key} does not match its pinned digest")]
+    DigestMismatch {
+        /// The definition's key.
+        key: String,
+    },
+    /// A listed role has no supplied definition.
+    #[error("catalog role {key} has no definition")]
+    MissingDefinition {
+        /// The listed key.
+        key: String,
+    },
+    /// A role names a key the catalog does not list.
+    #[error("role reference {key} is not in the catalog")]
+    UnknownReference {
+        /// The unknown key.
+        key: String,
+    },
+    /// A role declares a separation that the other role does not declare back.
+    #[error("role {key} declares a one-sided separation")]
+    AsymmetricSeparation {
+        /// The declaring role.
+        key: String,
+    },
+    /// The dependency graph has a cycle through this role.
+    #[error("role dependency cycle through {key}")]
+    DependencyCycle {
+        /// A role on the cycle.
+        key: String,
+    },
+}
+
+/// One pinned role in a catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    /// The role key.
+    pub key: String,
+    /// The pinned definition version. A catalog lists one version per key.
+    pub version: u32,
+    /// SHA-256 of the definition's canonical bytes.
+    pub digest: Sha256Digest,
+}
+
+/// A versioned set of pinned role definitions that resolve against each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleCatalog {
+    /// Exactly [`CATALOG_SCHEMA_VERSION`].
+    pub schema_version: String,
+    /// Starts at 1. A changed catalog is a new version, never an edit.
+    pub catalog_version: u32,
+    /// Non-empty and strictly ascending by key, one entry per key.
+    pub roles: Vec<CatalogEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleCatalogWire {
+    schema_version: String,
+    catalog_version: u32,
+    #[serde(deserialize_with = "entries")]
+    roles: Vec<CatalogEntry>,
+}
+
+/// Decodes the entry list, refusing an entry spelled as a positional array.
+fn entries<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<CatalogEntry>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    values
+        .into_iter()
+        .map(|value| deserialize_object(value).map_err(serde::de::Error::custom))
+        .collect()
+}
+
+/// A catalog whose definitions were all supplied, matched their pins and
+/// passed the cross-role rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCatalog {
+    catalog_digest: Sha256Digest,
+    roles: std::collections::BTreeMap<String, RoleDefinition>,
+    pins: std::collections::BTreeMap<String, Sha256Digest>,
+}
+
+impl ResolvedCatalog {
+    /// The definition pinned under `key`, if the catalog lists it.
+    pub fn get(&self, key: &str) -> Option<&RoleDefinition> {
+        self.roles.get(key)
+    }
+
+    /// The pinned digest of the definition under `key`, if the catalog lists it.
+    pub fn pin(&self, key: &str) -> Option<&Sha256Digest> {
+        self.pins.get(key)
+    }
+
+    /// The listed keys, ascending.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.roles.keys().map(String::as_str)
+    }
+
+    /// The pin of the catalog these definitions resolved against.
+    pub fn catalog_digest(&self) -> &Sha256Digest {
+        &self.catalog_digest
+    }
+}
+
+impl RoleCatalog {
+    /// Decodes and validates one catalog from any strict JSON spelling.
+    pub fn decode(bytes: &[u8]) -> Result<Self, CatalogError> {
+        if bytes.len() > MAX_DOCUMENT_BYTES {
+            return Err(CatalogError::TooLarge);
+        }
+        let value = strict_json(bytes).map_err(|_| CatalogError::Shape)?;
+        if let Some(version) = value.get("schema_version").and_then(|v| v.as_str())
+            && version != CATALOG_SCHEMA_VERSION
+        {
+            return Err(CatalogError::UnsupportedVersion);
+        }
+        let wire: RoleCatalogWire = deserialize_object(value).map_err(|_| CatalogError::Shape)?;
+        let catalog = Self {
+            schema_version: wire.schema_version,
+            catalog_version: wire.catalog_version,
+            roles: wire.roles,
+        };
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
+    /// Decodes a pinned catalog, which must be exactly its canonical bytes.
+    pub fn decode_canonical(bytes: &[u8]) -> Result<Self, CatalogError> {
+        let catalog = Self::decode(bytes)?;
+        if catalog.canonical_bytes()? != bytes {
+            return Err(CatalogError::NonCanonical);
+        }
+        Ok(catalog)
+    }
+
+    /// The RFC 8785 bytes of a valid catalog.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, CatalogError> {
+        self.validate()?;
+        crate::digest::canonical_bytes(self).map_err(|_| CatalogError::Canonicalization)
+    }
+
+    /// The catalog pin: SHA-256 over [`Self::canonical_bytes`].
+    pub fn digest(&self) -> Result<Sha256Digest, CatalogError> {
+        self.validate()?;
+        crate::digest::digest(self).map_err(|_| CatalogError::Canonicalization)
+    }
+
+    /// Checks the catalog's own rules, without any definition.
+    pub fn validate(&self) -> Result<(), CatalogError> {
+        if self.schema_version != CATALOG_SCHEMA_VERSION {
+            return Err(CatalogError::UnsupportedVersion);
+        }
+        if self.catalog_version == 0 {
+            return Err(CatalogError::Invalid {
+                field: "catalog_version",
+            });
+        }
+        if self.roles.is_empty()
+            || !self
+                .roles
+                .iter()
+                .all(|entry| is_role_key(&entry.key) && entry.version >= 1)
+            || !strictly_ascending(self.roles.iter().map(|entry| entry.key.as_str()))
+        {
+            return Err(CatalogError::Invalid { field: "roles" });
+        }
+        Ok(())
+    }
+
+    /// Matches every supplied definition to its pin and checks the
+    /// cross-role rules: each listed role has exactly its pinned definition,
+    /// every reference names a listed role, separation of duty is declared
+    /// on both sides, and dependencies are acyclic.
+    pub fn resolve(&self, definitions: &[RoleDefinition]) -> Result<ResolvedCatalog, CatalogError> {
+        use std::collections::BTreeMap;
+
+        let catalog_digest = self.digest()?;
+        let mut roles = BTreeMap::new();
+        let mut pins = BTreeMap::new();
+        for definition in definitions {
+            definition.validate().map_err(CatalogError::Definition)?;
+            let unlisted = || CatalogError::UnlistedDefinition {
+                key: definition.key.clone(),
+            };
+            let entry = self
+                .roles
+                .iter()
+                .find(|entry| entry.key == definition.key && entry.version == definition.version)
+                .ok_or_else(unlisted)?;
+            if definition.digest().map_err(CatalogError::Definition)? != entry.digest {
+                return Err(CatalogError::DigestMismatch {
+                    key: definition.key.clone(),
+                });
+            }
+            if roles
+                .insert(definition.key.clone(), definition.clone())
+                .is_some()
+            {
+                return Err(unlisted());
+            }
+            pins.insert(definition.key.clone(), entry.digest.clone());
+        }
+        if let Some(entry) = self.roles.iter().find(|e| !roles.contains_key(&e.key)) {
+            return Err(CatalogError::MissingDefinition {
+                key: entry.key.clone(),
+            });
+        }
+        for role in roles.values() {
+            if let Some(key) = role
+                .depends_on
+                .iter()
+                .chain(&role.separated_from)
+                .find(|key| !roles.contains_key(*key))
+            {
+                return Err(CatalogError::UnknownReference { key: key.clone() });
+            }
+        }
+        for role in roles.values() {
+            let one_sided = role.separated_from.iter().any(|other| {
+                roles
+                    .get(other)
+                    .is_some_and(|other| !other.separated_from.contains(&role.key))
+            });
+            if one_sided {
+                return Err(CatalogError::AsymmetricSeparation {
+                    key: role.key.clone(),
+                });
+            }
+        }
+        if let Some(key) = first_cycle(&roles) {
+            return Err(CatalogError::DependencyCycle { key });
+        }
+        Ok(ResolvedCatalog {
+            catalog_digest,
+            roles,
+            pins,
+        })
+    }
+}
+
+/// Depth-first search from each key in ascending order. Returns the key that
+/// closes the first cycle found, so the report is deterministic.
+fn first_cycle(roles: &std::collections::BTreeMap<String, RoleDefinition>) -> Option<String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Active,
+        Done,
+    }
+    fn visit<'a>(
+        key: &'a str,
+        roles: &'a std::collections::BTreeMap<String, RoleDefinition>,
+        marks: &mut std::collections::BTreeMap<&'a str, Mark>,
+    ) -> Option<String> {
+        match marks.get(key) {
+            Some(Mark::Active) => return Some(key.to_owned()),
+            Some(Mark::Done) => return None,
+            None => {}
+        }
+        marks.insert(key, Mark::Active);
+        for next in roles
+            .get(key)
+            .map(|r| r.depends_on.as_slice())
+            .unwrap_or_default()
+        {
+            if let Some(found) = visit(next, roles, marks) {
+                return Some(found);
+            }
+        }
+        marks.insert(key, Mark::Done);
+        None
+    }
+    let mut marks = std::collections::BTreeMap::new();
+    roles.keys().find_map(|key| visit(key, roles, &mut marks))
 }

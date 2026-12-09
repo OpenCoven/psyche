@@ -28,7 +28,7 @@ The type is `psyche_core::contracts::role::RoleDefinition`. Every field is requi
 
 Every closed value comes from the approved two-lane flow, `coven.psyche.two-lane-digest.v1`. Its digest worker reads only the signed input under `analysis.read`. Its verifier has no external grant and consumes the signed input and the retained digest. Each worker owes an entry acknowledgement and a terminal result, and the attempt holds for reconciliation when interrupted. A new value needs a cited flow and a new schema version.
 
-Ordering is by the wire spelling, so any language can check the canonical form without knowing the Rust declaration order. Cross-role rules are not checked here. These include whether every referenced key exists, whether dependencies are acyclic and whether separation is symmetric. They belong to the catalog.
+Ordering is by the wire spelling, so any language can check the canonical form without knowing the Rust declaration order. Cross-role rules are checked when a catalog is resolved. See [Catalog v1](#catalog-v1).
 
 ## Refusals
 
@@ -70,10 +70,90 @@ PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orche
 
 A run that rewrites the file fails on purpose and prints the new size and digest. Review the diff, re-pin `PINNED_DIGEST`, and re-run without the variable. If the file is already current, the run is an ordinary check. Any value other than exactly `1` fails the run.
 
+## Catalog v1
+
+[`catalog.v1.json`](catalog.v1.json) (`psyche.experimental.orchestration_role_catalog.v1`) pins one version of each role by the SHA-256 of its canonical definition. Definitions are in [`roles/`](roles/):
+
+| Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
+|---|---|---|---|---|---|
+| `digest` | `sha256:6028e104728f4943b004dc188c2aedee94fceb7172549c15b9c752cfcb4bf14a` | `analysis.read` over `signed_input_read` | `signed_input` | none | `verifier` |
+| `verifier` | `sha256:0bfd6d8eb3745125129d2ef983a9eae9b025c3327802e5207cf6433017ebab32` | none | `predecessor_result`, `signed_input` | `digest` | `digest` |
+
+Each role takes exactly one assignee, owes an entry acknowledgement and a terminal result, and holds for reconciliation. The catalog itself is pinned as `sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e`.
+
+`RoleCatalog::resolve` admits a set of definitions only when each listed `(key, version)` is supplied exactly once and matches its pin. Every `depends_on` and `separated_from` key must be listed, every separation must be declared on both sides, and dependencies must be acyclic. Each failure is a `CatalogError` naming the key: `UnlistedDefinition`, `DigestMismatch`, `MissingDefinition`, `UnknownReference`, `AsymmetricSeparation` or `DependencyCycle`. A catalog lists exactly one version per key, so a changed role means a new catalog version.
+
+The two-lane descriptor and worker protocol remain the authority for the live pair, and the catalog does not change them. The same two roles serve `coven.psyche.two-lane-digest.v1` and its v2 outcome profile. v2 commits the same grants, its signed expectation is part of the verifier's signed input, and a failed verdict is still the verifier's terminal result. Two tests hold the catalog equal to the pair under both profiles, so neither side can change alone:
+
+- `crates/psyche-coven/tests/role_catalog_two_lane.rs` checks that each v1 and v2 descriptor worker's capabilities and scopes are exactly its role's ceiling, that there is one worker per role, and that the pair refuses one enrollment for both roles.
+- `crates/psyche-runtime/tests/role_catalog_workers.rs` checks that the catalog keys are the worker role spellings, and that each installed worker accepts exactly the predecessor input its role declares, in the original frame and in the versioned outcome frame.
+
+`crates/psyche-core/tests/orchestration_role_catalog.rs` generates the catalog and both role files with the same command as the vector and pins all three digests.
+
+## Assignment admission
+
+A planner, human or model, may propose who takes which role in one execution. A proposal is never authority. `psyche_core::contracts::role::assignment::admit` checks it against a resolved catalog and returns either the admitted assignments or every structured denial it found ([owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7470338174)). It is a pure function: it reads no clock, store or environment, and the result does not depend on the order of the proposal.
+
+Each assignment names a role key and an enrollment, the behaviors its runtime declares, and one bound from each authority. Each authority's own adapter authenticates its bound, and Psyche never parses a Coven descriptor, a Threads payload or a familiar `ROLE.md`:
+
+| Authority | Bound | Rule |
+|---|---|---|
+| Coven definition grant | `coven_grant` | Must lie within the role ceiling. A wider grant is refused, never clipped. |
+| Delegation | `delegation` | Narrows. A wider bound adds nothing. |
+| Threads decision | `threads_decision` | Narrows. A wider bound adds nothing. |
+| Familiar `ROLE.md` | `familiar` | `unrestricted`, a restriction bound that narrows, or uninterpretable, which is refused. |
+
+Every bound is required, so a missing bound is a denial, never "unrestricted". The effective grant is the role ceiling intersected with every bound. Its capabilities are the ceiling's tokens that every bound lists, and its scope is the narrowest. A grant left with no capability keeps no scope. Runtime behaviors are preconditions: the assignee's runtime must declare each behavior the role requires, and a behavior grants nothing.
+
+Across the proposal, each role present must have between `min` and `max` distinct enrollments, every role it depends on must be assigned, and no enrollment may hold two roles that are separated. A role the proposal does not use is not required. The proposal must name the catalog digest it was planned against.
+
+An admitted set (`psyche.experimental.role_assignment.v1`) lists each assignment with its role version, its role pin, its enrollment and its effective grant, in ascending order by role and then enrollment, together with the catalog pin. Its digest is the SHA-256 of its RFC 8785 bytes. The two-lane pair with the descriptor's grants admits as `sha256:f4fda8c831174cee4b33da0d31c760977f93eb3df513bf28e17d9e6c3da98b04`.
+
+Denials are returned in ascending order without repeats. Each has a stable code:
+
+| Code | Meaning |
+|---|---|
+| `assignment_empty_proposal` | No assignment. |
+| `assignment_too_many` | More than 64 assignments. Nothing else is checked. |
+| `assignment_catalog_mismatch` | Planned against a different catalog. |
+| `assignment_malformed` | A role key, enrollment or bound is malformed. The denial names the position and field and never echoes the value. |
+| `assignment_unknown_role` | The role key is not in the catalog. |
+| `assignment_duplicate` | One enrollment is proposed twice for one role. |
+| `assignment_cardinality_below`, `assignment_cardinality_above` | Too few or too many distinct enrollments for a role. |
+| `assignment_missing_dependency` | A role depends on a role the proposal does not assign. |
+| `assignment_separation_violated` | One enrollment holds two separated roles. |
+| `assignment_missing_behavior` | The runtime does not declare a required behavior. |
+| `assignment_missing_bound` | An authority's bound is absent. |
+| `assignment_uninterpretable_restriction` | Familiar Contract could not interpret the restriction. |
+| `assignment_grant_exceeds_ceiling` | Coven's grant asks for more than the role ceiling. |
+
+An enrollment is 1–128 printable, non-space ASCII bytes.
+
+## Assignment binding
+
+An admitted set is persisted per execution by `psyche_store::automation::role::bind`, in its own host database, `automation-role-host.sqlite3` (`user_version` 1) ([owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7470892871)). The two-lane pair host database is unchanged.
+
+| Table | Holds |
+|---|---|
+| `assignments` | One row per execution: the catalog pin, the admitted-set pin and the set's canonical bytes. |
+| `claims` | One row per `(execution, role, enrollment)`. `CHECK`s hold the role-key format, not a list of roles, and the enrollment's 1–128 byte length. |
+| `separations` | The catalog's separated pairs among the bound roles, lower key first. |
+
+The trigger `claims_separated` refuses a claim whose enrollment already holds a role separated from it in the same execution. The store enforces separation of duty itself, even for a set that never passed the resolver.
+
+`bind` runs in one immediate transaction:
+
+- If no set is bound yet, it writes every row and returns `first: true`.
+- If the identical set is already bound, it returns the original with `first: false`. Recovery rebinds this way after a restart.
+- If a different set is already bound, it returns `Conflict`. A mid-flight role change is a new attempt behind the canonical reconciliation rule, never a rewrite.
+
+`bind` also refuses a set for another catalog, an unlisted role, a role at another version or pin, an empty set, a duplicate claim and a malformed execution identity (1–128 printable, non-space ASCII bytes). `lookup` reads the original without creating a store. A stored set that no longer hashes to its pin or exceeds 64 KiB, or a changed schema, is `Storage`, never a binding.
+
 ## Not settled here
 
-- The catalog: digest and verifier entries that reproduce today's behavior, with the cross-role rules.
-- The deterministic assignment resolver and the grant intersection.
+- A JSON Schema for the catalog document.
+- Wiring the binding into dispatch and recovery of a live flow. The two-lane pair keeps its own store until M5 decides whether it moves.
+- Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
 - The role-profile pin that Coven templates reference. That needs a named Coven owner first.
 
-Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile.
+Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile or on admission. Rolling back the binding also leaves `automation-role-host.sqlite3` unread; no other store reads it.
