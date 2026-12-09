@@ -182,12 +182,24 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.methods(), [])
 
     def test_refuses_remote_api_override_and_actions_app(self):
+        port = self.server.server_port
         for extra in ({"PSYCHE_BROKER_API": "https://example.com"},
+                      # Loopback-looking values whose real host is elsewhere. The first
+                      # points the real host at this stub, so a guard that lets it through
+                      # shows up as a recorded request, not just a later network error.
+                      {"PSYCHE_BROKER_API": f"http://127.0.0.1:1@127.0.0.1:{port}"},
+                      {"PSYCHE_BROKER_API": "http://127.0.0.1:1@example.com"},
+                      {"PSYCHE_BROKER_API": "http://127.0.0.1:443.example.com"},
+                      {"PSYCHE_BROKER_API": f"http://127.0.0.1:{port}/x"},
+                      {"PSYCHE_BROKER_API": "https://api.github.com.example.com"},
                       {"PSYCHE_DELIVERY_APP_ID": "15368"},
                       {"PSYCHE_DELIVERY_INSTALLATION_ID": "x"}):
             with self.subTest(extra=extra):
-                self.refused(self.run_broker("recover", **extra))
+                result = self.run_broker("recover", **extra)
+                self.refused(result)
                 self.assertEqual(self.methods(), [])
+                if "PSYCHE_BROKER_API" in extra:
+                    self.assertIn("PSYCHE_BROKER_API must be", result.stderr)
 
     def test_termination_stops_controller_before_revoking(self):
         for sig, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):

@@ -34,10 +34,10 @@ API="${PSYCHE_BROKER_API:-https://api.github.com}"
 CONTROLLER="$SOURCE/scripts/delivery_controller.py"
 
 # The API override exists only for the local test stub; it never accepts a remote host.
-case "$API" in
-  https://api.github.com|http://127.0.0.1:[0-9]*) ;;
-  *) die "PSYCHE_BROKER_API must be https://api.github.com or a loopback test stub" ;;
-esac
+# Match the whole value: a glob like 127.0.0.1:[0-9]* would also accept
+# http://127.0.0.1:1@evil.example, which curl sends to evil.example.
+[ "$API" = https://api.github.com ] || [[ "$API" =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ]] \
+  || die "PSYCHE_BROKER_API must be https://api.github.com or a loopback test stub"
 [[ "$APP_ID" =~ ^[1-9][0-9]*$ ]] && [ "$APP_ID" != 15368 ] || die "configure the dedicated delivery App ID"
 [[ "$INSTALLATION_ID" =~ ^[1-9][0-9]*$ ]] || die "configure the delivery installation ID"
 [ "$#" -ge 1 ] || die "usage: $0 <init|transfer|release|merge|recover> [--number N --head SHA]"
