@@ -3,6 +3,7 @@ mod admission;
 pub mod pair;
 pub mod protected;
 mod retention;
+pub mod role_catalog;
 mod schema;
 mod terminal;
 
