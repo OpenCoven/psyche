@@ -289,3 +289,132 @@ fn record_id(kind: RecordKind, value: &str) -> Result<RecordId, StoreError> {
 fn at(value: &str) -> Result<time::OffsetDateTime, StoreError> {
     time::OffsetDateTime::parse(value, &Rfc3339).map_err(|_| StoreError::DatabaseOperation)
 }
+
+/// The role-binding boundary where the crash test aborts the process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoleBindingFaultPoint {
+    /// Every binding row was inserted, but the transaction did not commit.
+    BeforeCommit,
+    /// The binding committed, and the process aborted before returning.
+    AfterCommit,
+}
+
+/// Execution identity the role-binding crash fixture binds.
+pub const ROLE_BINDING_EXECUTION: &str = "exe-role-crash";
+
+/// A synthetic two-role catalog, `producer` then `checker`, separated from
+/// each other, and its admitted set with one distinct enrollment per role.
+/// `alternate` admits the same roles with different enrollments.
+pub fn role_binding_fixture(
+    alternate: bool,
+) -> (
+    psyche_core::contracts::role::ResolvedCatalog,
+    psyche_core::contracts::role::assignment::AdmittedAssignments,
+) {
+    use psyche_core::contracts::role::assignment::{
+        AssignmentProposal, FamiliarRestriction, GrantBound, ProposedAssignment, admit,
+    };
+    use psyche_core::contracts::role::{
+        CATALOG_SCHEMA_VERSION, Cardinality, CatalogEntry, EvidenceObligation, GrantCeiling,
+        IndeterminateDisposition, RoleCatalog, RoleDefinition, RoleInput, SCHEMA_VERSION,
+        ScopePolicy,
+    };
+
+    let role =
+        |key: &str, other: &str, inputs: Vec<RoleInput>, depends_on: Vec<String>| RoleDefinition {
+            schema_version: SCHEMA_VERSION.to_owned(),
+            key: key.to_owned(),
+            version: 1,
+            purpose: format!("Synthetic {key} role for the role-binding crash tests."),
+            grant_ceiling: GrantCeiling {
+                capabilities: Vec::new(),
+                scope: ScopePolicy::None,
+            },
+            required_runtime_behaviors: Vec::new(),
+            inputs,
+            evidence_obligations: vec![EvidenceObligation::TerminalResult],
+            depends_on,
+            separated_from: vec![other.to_owned()],
+            cardinality: Cardinality { min: 1, max: 1 },
+            indeterminate_disposition: IndeterminateDisposition::HoldForReconciliation,
+        };
+    let definitions = vec![
+        role(
+            "checker",
+            "producer",
+            vec![RoleInput::PredecessorResult, RoleInput::SignedInput],
+            vec!["producer".to_owned()],
+        ),
+        role(
+            "producer",
+            "checker",
+            vec![RoleInput::SignedInput],
+            Vec::new(),
+        ),
+    ];
+    let Ok(entries) = definitions
+        .iter()
+        .map(|d| {
+            d.digest().map(|digest| CatalogEntry {
+                key: d.key.clone(),
+                version: d.version,
+                digest,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        unreachable!("the fixture definitions are valid")
+    };
+    let catalog = RoleCatalog {
+        schema_version: CATALOG_SCHEMA_VERSION.to_owned(),
+        catalog_version: 1,
+        roles: entries,
+    };
+    let Ok(resolved) = catalog.resolve(&definitions) else {
+        unreachable!("the fixture catalog resolves")
+    };
+    let open = GrantBound {
+        capabilities: Vec::new(),
+        scope: ScopePolicy::None,
+    };
+    let assignment = |role: &str, enrollment: &str| ProposedAssignment {
+        role: role.to_owned(),
+        enrollment: enrollment.to_owned(),
+        runtime_behaviors: Vec::new(),
+        coven_grant: Some(open.clone()),
+        delegation: Some(open.clone()),
+        threads_decision: Some(open.clone()),
+        familiar: Some(FamiliarRestriction::Unrestricted),
+    };
+    let (producer, checker) = if alternate {
+        ("worker-b", "worker-a")
+    } else {
+        ("worker-a", "worker-b")
+    };
+    let proposal = AssignmentProposal {
+        catalog_digest: resolved.catalog_digest().clone(),
+        assignments: vec![
+            assignment("producer", producer),
+            assignment("checker", checker),
+        ],
+    };
+    let Ok(admitted) = admit(&resolved, &proposal) else {
+        unreachable!("the fixture proposal is admitted")
+    };
+    (resolved, admitted)
+}
+
+/// Binds the role fixture under `dir` and aborts at `fault_point`.
+pub fn run_role_binding_with_fault(
+    dir: &Path,
+    fault_point: RoleBindingFaultPoint,
+) -> Result<(), crate::automation::Error> {
+    let (catalog, admitted) = role_binding_fixture(false);
+    crate::automation::role::bind_with_fault(
+        dir,
+        ROLE_BINDING_EXECUTION,
+        &admitted,
+        &catalog,
+        fault_point == RoleBindingFaultPoint::AfterCommit,
+    )
+}
