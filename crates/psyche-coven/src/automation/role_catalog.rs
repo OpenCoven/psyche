@@ -18,7 +18,14 @@
 //!
 //! Nothing here verifies signatures, reserves an attempt or dispatches a
 //! worker. The signed packet path admits through [`admit`] after both
-//! signatures verify; the runtime does not run this profile yet.
+//! signatures verify. The runtime binds the admitted set in its role host
+//! store and runs catalog v1's digest and verifier lanes through the two-lane
+//! executor (M4b-2).
+//!
+//! A role-catalog result has its own profile, [`RESULT`], in the two-lane
+//! result's shape. It also carries `catalogDigest` and `admittedDigest`, and
+//! each worker's assignment digest commits both, so a receipt is tied to the
+//! original binding (owner decision on #127).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -36,6 +43,8 @@ use serde_json::{Map, Value, json};
 pub const PROFILE: &str = "coven.psyche.role-catalog.v1";
 /// Authority descriptor version of this profile.
 pub const DESCRIPTOR_VERSION: &str = "role-catalog.1";
+/// Result profile of a role-catalog execution.
+pub const RESULT: &str = "psyche.automation.role-catalog-result.v1";
 /// The only operation catalog v1 composes.
 const OPERATION: &str = "sha256-then-verify";
 /// Longest public input, as in every other profile.
@@ -70,6 +79,65 @@ pub struct Admitted {
     pub assignments: AdmittedAssignments,
     /// The descriptor Coven must sign for these workers.
     pub descriptor: Value,
+    /// The enrollment exactly as the producer signed it. The host compares it
+    /// with its owner's enrollment before any worker runs.
+    pub enrollment: Value,
+}
+
+impl Admitted {
+    /// Pin of the admitted set: SHA-256 over its canonical bytes. The role
+    /// host store commits exactly this pin when it binds the execution.
+    pub fn admitted_digest(&self) -> super::Result<Sha256Digest> {
+        self.assignments.digest().map_err(|_| super::Error::Invalid)
+    }
+
+    /// The signed descriptor entry of the worker assigned `role`. Catalog v1
+    /// assigns each of its roles exactly once.
+    pub fn lane(&self, role: &str) -> Option<&Value> {
+        let workers = self.descriptor["workers"].as_array()?;
+        let mut lanes = workers.iter().filter(|worker| worker["role"] == role);
+        let lane = lanes.next()?;
+        lanes.next().is_none().then_some(lane)
+    }
+}
+
+impl super::Packet {
+    /// The assignment digest of one lane: the two-lane correlation, with this
+    /// profile's descriptor entry, the catalog and the bound admitted set.
+    pub(super) fn role_assignment_digest(
+        &self,
+        admitted: &Admitted,
+        execution_id: &str,
+        verifier: bool,
+        dependency: Option<&str>,
+    ) -> super::Result<String> {
+        let role = if verifier { "verifier" } else { "digest" };
+        let worker = admitted.lane(role).ok_or(super::Error::Grant)?;
+        let invocation = &self.value["invocation"];
+        super::wire_digest(&json!({
+            "profile": PROFILE,
+            "executionId": execution_id,
+            "producerInstance": invocation["producerInstance"],
+            "attemptId": invocation["attemptId"],
+            "invocationKey": invocation["invocationKey"],
+            "requestDigest": invocation["requestDigest"],
+            "bindingDigest": invocation["bindingDigest"],
+            "invocationDigest": invocation["integrity"]["value"],
+            "worker": worker,
+            "dependency": dependency,
+            "catalogDigest": admitted.catalog.catalog_digest().as_str(),
+            "admittedDigest": admitted.admitted_digest()?.as_str()
+        }))
+    }
+
+    /// Marks a correlated result as this profile's, committing the catalog
+    /// and the bound admitted set.
+    pub(super) fn role_result(&self, admitted: &Admitted, result: &mut Value) -> super::Result<()> {
+        result["profile"] = json!(RESULT);
+        result["catalogDigest"] = json!(admitted.catalog.catalog_digest().as_str());
+        result["admittedDigest"] = json!(admitted.admitted_digest()?.as_str());
+        Ok(())
+    }
 }
 
 /// One worker the producer enrolled for a role.
@@ -124,6 +192,7 @@ fn supported(digest: &Sha256Digest) -> Option<&'static ResolvedCatalog> {
 /// Admits a role-catalog request, its signed enrollment and the capabilities
 /// the signed execution binding grants the attempt.
 pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<Admitted, Refusal> {
+    let signed = enrollment.clone();
     let pin = request_pin(request)?;
     let enrollment = enrollment_of(enrollment, &pin)?;
     let catalog = supported(&pin).ok_or(Refusal::UnsupportedCatalog)?;
@@ -168,6 +237,7 @@ pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<
         catalog: catalog.clone(),
         assignments,
         descriptor,
+        enrollment: signed,
     })
 }
 

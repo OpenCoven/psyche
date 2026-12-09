@@ -171,6 +171,47 @@ cargo test --locked -p psyche-cli --test automation
 cargo test --locked -p psyche-runtime pair_worker
 ```
 
+## Run the role-catalog pair
+
+The experimental opt-in `coven.psyche.role-catalog.v1` profile runs catalog v1's digest and verifier roles as the same two lanes, with the same workers and grants. The producer pins the role catalog by digest and signs an enrollment of one worker per role, each with an explicit familiar restriction. Admission, binding and result rules are in [the orchestration role profile](../orchestration-roles/README.md#coven-role-catalog-profile).
+
+Enroll the two workers under this profile's own key. The signed enrollment must equal this one exactly. Neither two-lane enrollment admits this profile, and this one admits neither of them.
+
+```toml
+[extensions."psyche.automation.role-catalog.v1"]
+digestExecutable = "/absolute/psyche-digest-worker"
+verifierExecutable = "/absolute/psyche-verifier-worker"
+
+[extensions."psyche.automation.role-catalog.v1".enrollment]
+catalogDigest = "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e"
+
+[[extensions."psyche.automation.role-catalog.v1".enrollment.workers]]
+role = "digest"
+id = "<owner-assigned digest worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+familiarRestriction = "unrestricted"
+
+[[extensions."psyche.automation.role-catalog.v1".enrollment.workers]]
+role = "verifier"
+id = "<owner-assigned verifier worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+familiarRestriction = "unrestricted"
+```
+
+An enrollment for another catalog, or without exactly one digest and one verifier worker, makes every automation command report `trust_unavailable`.
+
+`psyche automation pair-host-count --profile coven.psyche.role-catalog.v1` advertises the profile, the enrollment, `supportedCatalogs` and the two observed entry counts.
+
+The first admission binds the admitted assignments to the execution in `automation-role-host.sqlite3` before either lane enters. Later commands reopen the original execution under that binding and never recreate it. Lane evidence without its binding reads as `storage_unavailable`. A different bound set reads as `correlation_conflict`. The aggregate uses `psyche.automation.role-catalog-result.v1` and carries `catalogDigest` and `admittedDigest`. Receipts settle as for the original pair. Events and protected steps are not offered for this profile.
+
+To roll back, remove the enrollment: fresh role-catalog admissions then report `trust_unavailable`, and existing executions still reopen and verify. Back up `automation-role-host.sqlite3` with the other stores. A restore without it leaves role-catalog executions `storage_unavailable` until the matching copy returns.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker
+cargo test --locked -p psyche-cli --test automation role_catalog
+cargo test --locked -p psyche-coven --test role_catalog_packet
+```
+
 ## Qualify the installed pair
 
 Check out the two signed candidate commits named in the paired PRs or their immutable #18 qualification record. From each clean checkout, build the locked CLI binaries with the repository's pinned toolchain, then install them into a new owner-private directory.

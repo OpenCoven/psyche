@@ -5,10 +5,14 @@
 //! role-catalog descriptor. Every admission refusal is `grant_denied` at this
 //! boundary, as BunsDev decided; the exact denial codes are covered by
 //! `role_catalog_profile.rs`.
+//!
+//! A role-catalog result has its own profile (M4b-2). Each worker's assignment
+//! digest also commits the catalog and the bound admitted set, as BunsDev
+//! decided. Two-lane results are unchanged.
 #![allow(clippy::expect_used, clippy::unwrap_used, missing_docs)]
 
 use psyche_core::digest::canonical_bytes;
-use psyche_coven::automation::role_catalog::{DESCRIPTOR_VERSION, PROFILE};
+use psyche_coven::automation::role_catalog::{DESCRIPTOR_VERSION, PROFILE, RESULT};
 use psyche_coven::automation::{Error, Packet, Trust};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
@@ -275,4 +279,130 @@ fn a_single_digest_packet_carries_no_role_catalog_admission() {
     sign(&mut packet);
     let packet = verify(&serde_json::to_vec(&packet).unwrap()).unwrap();
     assert!(packet.role_catalog().is_none());
+}
+
+const EXECUTION: &str = "exec:role-catalog";
+
+fn wire_digest(v: &Value) -> String {
+    format!(
+        "sha256:{}",
+        hex(&Sha256::digest(canonical_bytes(v).unwrap()))
+    )
+}
+
+/// One worker's assignment preimage, written out independently of the code under test.
+fn assignment(signed: &Value, worker: usize, dependency: Option<&str>) -> Value {
+    let i = &signed["invocation"];
+    json!({
+        "profile": PROFILE,
+        "executionId": EXECUTION,
+        "producerInstance": i["producerInstance"],
+        "attemptId": i["attemptId"],
+        "invocationKey": i["invocationKey"],
+        "requestDigest": i["requestDigest"],
+        "bindingDigest": i["bindingDigest"],
+        "invocationDigest": i["integrity"]["value"],
+        "worker": descriptor(&i["workerEnrollment"])["workers"][worker],
+        "dependency": dependency,
+        "catalogDigest": CATALOG_V1,
+        "admittedDigest": PAIR_ADMITTED
+    })
+}
+
+/// The worker responses and aggregate the runtime must produce for `signed`.
+fn lanes(signed: &Value) -> (Value, Value, Value) {
+    let output = format!(
+        "sha256:{}",
+        hex(&Sha256::digest(
+            signed["request"]["text"].as_str().unwrap().as_bytes()
+        ))
+    );
+    let digest = json!({"role": "digest",
+        "assignmentDigest": wire_digest(&assignment(signed, 0, None)),
+        "outputDigest": output, "entryDigest": format!("sha256:{}", "1".repeat(64))});
+    let dependency = wire_digest(&digest);
+    let verifier = json!({"role": "verifier",
+        "assignmentDigest": wire_digest(&assignment(signed, 1, Some(&dependency))),
+        "outputDigest": output, "predecessorDigest": output,
+        "entryDigest": format!("sha256:{}", "2".repeat(64))});
+    let i = &signed["invocation"];
+    let result = json!({"profile": RESULT,
+        "producerInstance": i["producerInstance"], "invocationKey": i["invocationKey"],
+        "attemptId": i["attemptId"], "requestDigest": i["requestDigest"],
+        "executionId": EXECUTION, "outputDigest": output,
+        "catalogDigest": CATALOG_V1, "admittedDigest": PAIR_ADMITTED,
+        "workers": [digest, verifier]});
+    (digest, verifier, result)
+}
+
+#[test]
+fn a_role_catalog_result_commits_the_catalog_and_the_bound_admitted_set() {
+    let bytes = packet(|_| {});
+    let signed: Value = serde_json::from_slice(&bytes).unwrap();
+    let packet = verify(&bytes).unwrap();
+    let (digest, verifier, result) = lanes(&signed);
+    let admitted = packet.role_catalog().unwrap();
+    assert_eq!(admitted.admitted_digest().unwrap().as_str(), PAIR_ADMITTED);
+    assert_eq!(
+        packet.assignment_digest(EXECUTION, false, None).unwrap(),
+        digest["assignmentDigest"]
+    );
+    let dependency = wire_digest(&digest);
+    assert_eq!(
+        packet
+            .assignment_digest(EXECUTION, true, Some(&dependency))
+            .unwrap(),
+        verifier["assignmentDigest"]
+    );
+    assert_eq!(
+        packet.pair_result(EXECUTION, &digest, &verifier).unwrap(),
+        result
+    );
+    packet.check_result(EXECUTION, &result).unwrap();
+}
+
+#[test]
+fn a_role_catalog_result_that_differs_from_the_signed_packet_is_a_conflict() {
+    let bytes = packet(|_| {});
+    let signed: Value = serde_json::from_slice(&bytes).unwrap();
+    let packet = verify(&bytes).unwrap();
+    let (_, _, result) = lanes(&signed);
+    let two_lane_assignment = {
+        let mut preimage = assignment(&signed, 0, None);
+        let object = preimage.as_object_mut().unwrap();
+        object.remove("catalogDigest");
+        object.remove("admittedDigest");
+        preimage["profile"] = json!("coven.psyche.two-lane-digest.v1");
+        wire_digest(&preimage)
+    };
+    let other = json!(format!("sha256:{}", "c".repeat(64)));
+    let cases: Vec<Edit> = vec![
+        Box::new(|r| r["profile"] = json!("psyche.automation.two-lane-result.v1")),
+        Box::new({
+            let other = other.clone();
+            move |r| r["admittedDigest"] = other
+        }),
+        Box::new(move |r| r["catalogDigest"] = other),
+        Box::new(|r| {
+            r.as_object_mut().unwrap().remove("admittedDigest");
+        }),
+        Box::new(move |r| r["workers"][0]["assignmentDigest"] = json!(two_lane_assignment)),
+        Box::new(|r| r["workers"].as_array_mut().unwrap().reverse()),
+        Box::new(|r| {
+            r["workers"].as_array_mut().unwrap().pop();
+        }),
+        Box::new(|r| r["executionId"] = json!("exec:other")),
+    ];
+    for edit in cases {
+        let mut changed = result.clone();
+        edit(&mut changed);
+        let got = packet.check_result(EXECUTION, &changed);
+        assert!(matches!(got, Err(Error::Conflict)), "{changed} {got:?}");
+    }
+    // The single-digest result of the same input is not this profile's result.
+    let single = packet.observed_result(EXECUTION).unwrap();
+    assert!(matches!(
+        packet.check_result(EXECUTION, &single),
+        Err(Error::Conflict)
+    ));
 }
