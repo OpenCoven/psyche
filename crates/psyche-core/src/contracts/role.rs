@@ -20,6 +20,8 @@ use crate::contracts::build_receipt::deserialize_object;
 use crate::contracts::strict_json;
 use crate::digest::Sha256Digest;
 
+pub mod assignment;
+
 /// The only schema version this build accepts.
 pub const SCHEMA_VERSION: &str = "psyche.experimental.orchestration_role.v1";
 /// Largest accepted document, in bytes.
@@ -72,7 +74,7 @@ macro_rules! closed_vocabulary {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "&'static str")]
         pub enum $name {
             $($(#[$variant_meta])* $variant),+
@@ -538,12 +540,18 @@ fn entries<'de, D: serde::Deserializer<'de>>(
 pub struct ResolvedCatalog {
     catalog_digest: Sha256Digest,
     roles: std::collections::BTreeMap<String, RoleDefinition>,
+    pins: std::collections::BTreeMap<String, Sha256Digest>,
 }
 
 impl ResolvedCatalog {
     /// The definition pinned under `key`, if the catalog lists it.
     pub fn get(&self, key: &str) -> Option<&RoleDefinition> {
         self.roles.get(key)
+    }
+
+    /// The pinned digest of the definition under `key`, if the catalog lists it.
+    pub fn pin(&self, key: &str) -> Option<&Sha256Digest> {
+        self.pins.get(key)
     }
 
     /// The listed keys, ascending.
@@ -631,6 +639,7 @@ impl RoleCatalog {
 
         let catalog_digest = self.digest()?;
         let mut roles = BTreeMap::new();
+        let mut pins = BTreeMap::new();
         for definition in definitions {
             definition.validate().map_err(CatalogError::Definition)?;
             let unlisted = || CatalogError::UnlistedDefinition {
@@ -652,6 +661,7 @@ impl RoleCatalog {
             {
                 return Err(unlisted());
             }
+            pins.insert(definition.key.clone(), entry.digest.clone());
         }
         if let Some(entry) = self.roles.iter().find(|e| !roles.contains_key(&e.key)) {
             return Err(CatalogError::MissingDefinition {
@@ -686,6 +696,7 @@ impl RoleCatalog {
         Ok(ResolvedCatalog {
             catalog_digest,
             roles,
+            pins,
         })
     }
 }
