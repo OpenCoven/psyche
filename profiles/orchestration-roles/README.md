@@ -149,11 +149,31 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 
 `bind` also refuses a set for another catalog, an unlisted role, a role at another version or pin, an empty set, a duplicate claim and a malformed execution identity (1–128 printable, non-space ASCII bytes). `lookup` reads the original without creating a store. A stored set that no longer hashes to its pin or exceeds 64 KiB, or a changed schema, is `Storage`, never a binding.
 
+## Coven role-catalog profile
+
+`psyche_coven::automation::role_catalog::admit` admits the experimental opt-in profile `coven.psyche.role-catalog.v1` (M4a). It follows [the carrier decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811) and [the familiar bound decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551750612). The Coven side is tracked in OpenCoven/coven#1964.
+
+- **Request.** Exactly `profile`, `operation` (`sha256-then-verify`), `text` (at most 4,096 bytes) and `catalogDigest`.
+- **Enrollment.** The signed invocation enrollment is `{catalogDigest, workers}`. Each worker gives exactly `role`, `id`, `executableDigest` and `familiarRestriction`.
+  - Its catalog must equal the request's.
+  - It lists 1–64 workers.
+  - Each `id` follows the pair's identity rule. Each enrollment runs exactly one executable, and each executable stands behind exactly one enrollment.
+  - Anything else is `Invalid`.
+- **Catalog.** Psyche supports only catalog v1 (`supported_catalogs`). Any other pin is `UnsupportedCatalog`, refused before admission.
+- **Bounds.**
+  - The Coven grant is each role's ceiling, which the descriptor commits.
+  - The delegation and the Threads decision are both the capabilities the signed execution binding grants the attempt, over its signed input.
+  - The familiar restriction is only the signed `"unrestricted"`. A missing value is `assignment_missing_bound` (`familiar_restriction`). Any other value is `assignment_uninterpretable_restriction`.
+- **Result.** Admission denials come back unchanged as `Denied`. With catalog v1, the pair admits to the same pinned set as the pure resolver.
+- **Descriptor.** It carries the same worker grants as the two-lane descriptor, adds `catalogDigest`, and is ordered by role and then enrollment. Its version is `role-catalog.1`.
+
+The signed packet path does not accept this profile yet. Signature verification, reservation, binding and dispatch come in M4b. Until Coven sends `familiarRestriction`, every request is denied.
+
 ## Not settled here
 
 - A JSON Schema for the catalog document.
 - Wiring the binding into dispatch and recovery of a live flow. The two-lane pair keeps its own store until M5 decides whether it moves.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- The role-profile pin that Coven templates reference. That needs a named Coven owner first.
+- Accepting the role-catalog profile on the signed packet path, advertising it, and binding and dispatching its workers (M4b).
 
 Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile or on admission. Rolling back the binding also leaves `automation-role-host.sqlite3` unread; no other store reads it.
