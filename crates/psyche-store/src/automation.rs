@@ -389,3 +389,4 @@ pub fn host_count(dir: &Path) -> Result<u64> {
 pub mod commitments;
 pub mod pair;
 pub mod protected;
+pub mod role;
