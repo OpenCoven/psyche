@@ -1,5 +1,28 @@
 # Psyche project state
 
+## 9 December 2026 orchestration roles checkpoint
+
+Issue #127's milestones M2 and M3, and the first M4 slice, are on main. Each PR merged at its exact G2 evidence head, with all 10 required checks and Delivery readiness passing:
+- PR #137: catalog v1, at `93c262cce27b2012ce27d09600b5be4bc42608f0`;
+- PR #144: pure role-assignment admission, at `cddd8aa91ef5ccaca346c1ad1e3e6e5127a374e9`;
+- PR #145: the role host store, at `cac0acccf4e3e18bf3252e84d22f8b978e5aa601`;
+- PR #149: admission of the experimental `coven.psyche.role-catalog.v1` profile (M4a), at `@M4A@`.
+
+Admission intersects every authority bound with the role ceiling and returns sorted structured denials. `automation-role-host.sqlite3` binds one admitted set per execution and rebinds the original after a restart. Its trigger refuses separated roles sharing an enrollment, even without the resolver. The two-lane pair host database and records are unchanged. [M3b delivery](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544902277) · [Store CHECK decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544891811)
+
+PR #147, which took over #146, cleared the yanked serde 1.0.229 at `54a85a3721dfdebe7256d8b87299967ab0f0adf4`. [Delivery](https://github.com/OpenCoven/psyche/issues/146#issuecomment-7554840994)
+
+BunsDev owns M4 and its Coven side, OpenCoven/coven#1964. The owner decided:
+- the carrier is a new opt-in profile, `coven.psyche.role-catalog.v1`;
+- Coven signs each worker's `familiarRestriction`, and only `"unrestricted"` is accepted;
+- every admission refusal is `grant_denied` at the packet boundary;
+- packet acceptance (M4b-1) and runtime binding and dispatch (M4b-2) ship as separate PRs;
+- a role-catalog result has its own profile, `psyche.automation.role-catalog-result.v1`.
+
+[Carrier](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811) · [Familiar bound](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551750612) · [M4b shape](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7553204078) · [Result](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7559560506)
+
+M4b-1 and M4b-2 land next, in that order. Until Coven sends `familiarRestriction` and validates the new result, every live role-catalog request is denied. M5, the installed canary, follows.
+
 ## 7 December 2026 delivery checkpoint
 
 PR #132 shipped role ownership at `1db26cc2aa74a4d55add822fb438186b2c05dabb`. Its four main-push workflows passed. The terminal-failure consumer shipped at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. Coven #1923 still awaited delivery at the 03:02 UTC checkpoint. Cody owns the authenticated failure, restart, restore and interruption replay after the producer lands. [Main CI](https://github.com/OpenCoven/psyche/actions/runs/47735438181) · [Producer](https://github.com/OpenCoven/coven/pull/1923) · [Candidate commands](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7461552615)
