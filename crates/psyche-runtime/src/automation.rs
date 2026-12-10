@@ -25,8 +25,8 @@ pub enum Operation<'a> {
     Events(&'a Path, &'a Path),
     /// Count entries at the host independently of results.
     HostCount,
-    /// Advertise one separately enrolled pair profile and count observed worker entries.
-    /// No profile names the original pair.
+    /// Advertise one separately enrolled pair or role-catalog profile and count observed
+    /// worker entries. No profile names the original pair.
     PairHostCount(Option<&'a str>),
     /// Apply a signed opt-in protected-step request or decision.
     ProtectedStep(&'a Path),
@@ -110,9 +110,16 @@ pub fn run(
             .get::<pair::Configuration>(key)
             .map_err(|_| Error::Trust)
     };
+    let role_catalog = config
+        .extensions
+        .get::<pair::RoleCatalogConfiguration>(pair::ROLE_CATALOG_CONFIG_KEY)
+        .map_err(|_| Error::Trust)?
+        .map(pair::RoleCatalogConfiguration::lanes)
+        .transpose()?;
     let pairs = Pairs {
         original: enrolled(pair::CONFIG_KEY)?,
         outcome: enrolled(pair::OUTCOME_CONFIG_KEY)?,
+        role_catalog,
     };
     dispatch(config, &trust, &pairs, op, exchange)
 }
@@ -121,6 +128,7 @@ pub fn run(
 struct Pairs {
     original: Option<pair::Configuration>,
     outcome: Option<pair::Configuration>,
+    role_catalog: Option<pair::RoleCatalog>,
 }
 
 impl Pairs {
@@ -133,6 +141,14 @@ impl Pairs {
     }
 
     fn of(&self, packet: &Packet) -> Option<&pair::Configuration> {
+        // A role-catalog packet runs only the exact enrollment its owner configured.
+        if let Some(admitted) = packet.role_catalog() {
+            return self
+                .role_catalog
+                .as_ref()
+                .filter(|enrolled| enrolled.enrollment == admitted.enrollment)
+                .map(|enrolled| &enrolled.lanes);
+        }
         packet
             .pair_profile()
             .and_then(|profile| self.named(profile))
@@ -172,7 +188,7 @@ fn dispatch(
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
             let action = match op {
                 Operation::Events(_, query) => {
-                    if packet.workers().is_some() || packet.is_retention_report() {
+                    if lanes(&packet) || packet.is_retention_report() {
                         return Err(Error::EventProfile);
                     }
                     let bytes = crate::snapshot::read(query, events::MAX_QUERY_BYTES)
@@ -209,6 +225,19 @@ fn dispatch(
             )
         }
         Operation::ProtectedCount => protected::count(config, trust),
+        Operation::PairHostCount(Some(wire::role_catalog::PROFILE)) => {
+            let enrolled = pairs.role_catalog.as_ref().ok_or(Error::Trust)?;
+            let _prepared = enrolled.lanes.prepare()?;
+            let counts = store::pair::counts(dir)?;
+            let catalogs = wire::role_catalog::supported_catalogs();
+            Ok(json!({
+                "status": "observed", "profile": wire::role_catalog::PROFILE,
+                "audience": wire::AUDIENCE, "freshAdmission": wire::LIVE_PROFILE,
+                "workerEnrollment": enrolled.enrollment,
+                "supportedCatalogs": catalogs,
+                "counts": counts
+            }))
+        }
         Operation::PairHostCount(profile) => {
             let profile = match profile.unwrap_or(wire::pair::PROFILE) {
                 wire::pair::PROFILE => wire::pair::PROFILE,
@@ -244,11 +273,6 @@ fn process(
     packet: &Packet,
     action: Action<'_>,
 ) -> Result<Value, Error> {
-    // Role-catalog workers do not run here yet (#127, M4b-2). Refuse before any
-    // store read, reservation or host execution, exactly as an unenrolled pair.
-    if packet.role_catalog().is_some() {
-        return Err(Error::Trust);
-    }
     let terminal = match &action {
         Action::Verify(t) => Some(*t),
         _ => None,
@@ -289,6 +313,9 @@ fn process(
                     return Err(Error::Trust);
                 }
                 installation = Some(configuration.prepare()?);
+            } else if packet.role_catalog().is_some() {
+                // `Pairs::of` already matched the owner's enrollment to the signed one.
+                installation = Some(configuration.ok_or(Error::Trust)?.prepare()?);
             }
             let Action::Adopt(Some(exchange)) = action else {
                 return Err(Error::Live);
@@ -307,10 +334,31 @@ fn process(
         &reservation.permit,
         at_millis(reservation.admitted_ms)?,
     )?;
-    if packet.workers().is_some() && reservation.first {
+    // A role-catalog execution runs only under its original binding. The first admission
+    // commits it before either lane enters; every later read requires that same binding and
+    // never recreates a lost one.
+    let bound = match packet.role_catalog() {
+        Some(admitted) if reservation.first => Some(
+            store::role::bind(
+                dir,
+                &reservation.execution,
+                &admitted.assignments,
+                &admitted.catalog,
+            )?
+            .binding,
+        ),
+        Some(_) => store::role::lookup(dir, &reservation.execution)?,
+        None => None,
+    };
+    if let (Some(admitted), Some(binding)) = (packet.role_catalog(), &bound)
+        && binding.digest != admitted.admitted_digest()?
+    {
+        return Err(store::Error::Conflict.into());
+    }
+    if lanes(packet) && reservation.first {
         // Refuse a damaged adjunct before either worker enters. Worker execution itself
         // must not hold the shared view or block unrelated protected admissions.
-        {
+        if packet.workers().is_some() {
             let _view = protected::view_lock(dir, false)?;
             store::protected::bound_lookup(
                 dir,
@@ -352,8 +400,13 @@ fn process(
         }
         None
     };
-    let observed = if packet.workers().is_some() {
-        pair::result(dir, id, &assoc, packet)?
+    let observed = if lanes(packet) {
+        let observed = pair::result(dir, id, &assoc, packet)?;
+        // Lane evidence without the binding it ran under is not a result.
+        if packet.role_catalog().is_some() && observed.is_some() && bound.is_none() {
+            return Err(store::Error::Storage.into());
+        }
+        observed
     } else {
         if reservation.first && run_host(dir, id, packet, &assoc, &permit).is_err() {
             return Ok(uncertain(&reservation));
@@ -432,6 +485,11 @@ fn process(
         }
     }
     Ok(report)
+}
+
+/// Whether the packet runs two enrolled lanes: a two-lane pair or a role-catalog pair.
+fn lanes(packet: &Packet) -> bool {
+    packet.workers().is_some() || packet.role_catalog().is_some()
 }
 
 fn uncertain(res: &Reservation) -> Value {
