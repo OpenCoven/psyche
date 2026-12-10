@@ -198,6 +198,9 @@ impl Packet {
         verifier: bool,
         dependency: Option<&str>,
     ) -> Result<String> {
+        if let Some(admitted) = self.role_catalog() {
+            return self.role_assignment_digest(admitted, execution_id, verifier, dependency);
+        }
         let workers = self.workers().ok_or(Error::Grant)?;
         let profile = self.pair_profile().ok_or(Error::Grant)?;
         let descriptor = workers.descriptor_for(profile);
@@ -220,7 +223,9 @@ impl Packet {
     pub fn pair_result(&self, id: &str, digest: &Value, verifier: &Value) -> Result<Value> {
         let request_digest = format!("sha256:{}", hex_digest(self.input()?));
         let mut result = self.result(id, &request_digest);
-        if self.expected_digest().is_some() {
+        if let Some(admitted) = self.role_catalog() {
+            self.role_result(admitted, &mut result)?;
+        } else if self.expected_digest().is_some() {
             let failed = self.pair_failed()?;
             result["profile"] = json!(OUTCOME_RESULT);
             result["outcome"] = json!(if failed { "failed" } else { "succeeded" });
@@ -302,7 +307,10 @@ impl Packet {
             .ok_or(Error::Conflict)?;
         let digest = format!("sha256:{}", hex_digest(self.input()?));
         let mut expected = self.result(id, &digest);
-        expected["profile"] = json!(RESULT);
+        match self.role_catalog() {
+            Some(admitted) => self.role_result(admitted, &mut expected)?,
+            None => expected["profile"] = json!(RESULT),
+        }
         let first = &workers[0];
         let second = &workers[1];
         let first_digest = wire_digest(first)?;

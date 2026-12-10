@@ -2,7 +2,7 @@
 use super::pair_worker::{self as io_wire, Entry, Input, Outcome, Output, Role};
 use super::{Association, Error, Packet, Permit, canonical_bytes};
 use psyche_core::digest::digest;
-use psyche_coven::automation::{Challenge, pair::Workers};
+use psyche_coven::automation::{Challenge, pair::Workers, role_catalog};
 use psyche_store::automation::pair::{self as db, Worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +22,9 @@ pub(super) const CONFIG_KEY: &str = "psyche.automation.two-lane.v1";
 /// Separate owner enrollment for the outcome profile. Enrolling the original profile
 /// never admits this one.
 pub(super) const OUTCOME_CONFIG_KEY: &str = "psyche.automation.two-lane.v2";
+/// Separate owner enrollment for `coven.psyche.role-catalog.v1` (#127, M4b-2). Enrolling
+/// either pair profile never admits this one, and this key admits neither of them.
+pub(super) const ROLE_CATALOG_CONFIG_KEY: &str = "psyche.automation.role-catalog.v1";
 const SANDBOX: &str = r#"(version 1)
 (deny default)
 (import "dyld-support.sb")
@@ -39,6 +42,62 @@ pub(super) struct Configuration {
     pub(super) enrollment: Workers,
     digest_executable: PathBuf,
     verifier_executable: PathBuf,
+}
+
+/// The owner's role-catalog enrollment: the exact enrollment the producer must sign, and
+/// the executables of catalog v1's digest and verifier lanes.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RoleCatalogConfiguration {
+    enrollment: Value,
+    digest_executable: PathBuf,
+    verifier_executable: PathBuf,
+}
+
+/// An owner role-catalog enrollment, ready for the two-lane executor.
+pub(super) struct RoleCatalog {
+    /// The enrollment a packet must carry, compared exactly.
+    pub(super) enrollment: Value,
+    /// Catalog v1's two lanes as the pair executor runs them.
+    pub(super) lanes: Configuration,
+}
+
+impl RoleCatalogConfiguration {
+    /// Maps the enrollment onto catalog v1's two lanes. An enrollment for another
+    /// catalog, or without exactly one digest and one verifier worker, enrolls nothing.
+    pub(super) fn lanes(self) -> Result<RoleCatalog, Error> {
+        let catalog = self.enrollment["catalogDigest"].as_str();
+        let supported = role_catalog::supported_catalogs();
+        if !supported.iter().any(|pin| Some(pin.as_str()) == catalog) {
+            return Err(Error::Trust);
+        }
+        // Exactly two workers, one per lane, so each role names exactly one worker.
+        let workers = self.enrollment["workers"].as_array().ok_or(Error::Trust)?;
+        if workers.len() != 2 {
+            return Err(Error::Trust);
+        }
+        let lane = |role: &str| {
+            workers
+                .iter()
+                .find(|worker| worker["role"] == role)
+                .map(|w| json!({"id": w["id"], "executableDigest": w["executableDigest"]}))
+                .ok_or(Error::Trust)
+        };
+        let enrollment: Workers = serde_json::from_value(json!({
+            "digest": lane("digest")?,
+            "verifier": lane("verifier")?
+        }))
+        .map_err(|_| Error::Trust)?;
+        enrollment.validate()?;
+        Ok(RoleCatalog {
+            enrollment: self.enrollment,
+            lanes: Configuration {
+                enrollment,
+                digest_executable: self.digest_executable,
+                verifier_executable: self.verifier_executable,
+            },
+        })
+    }
 }
 
 pub(super) struct Installation {
@@ -225,6 +284,13 @@ fn worker(role: Role, enrollment: &[u8]) -> Worker<'_> {
 }
 
 fn enrollments(packet: &Packet) -> Result<[Vec<u8>; 2], Error> {
+    // A role-catalog lane is keyed by its signed role-catalog descriptor entry.
+    if let Some(admitted) = packet.role_catalog() {
+        let lane = |role| {
+            canonical_bytes(admitted.lane(role).ok_or(Error::Trust)?).map_err(|_| Error::Host)
+        };
+        return Ok([lane("digest")?, lane("verifier")?]);
+    }
     let descriptor = packet.workers().ok_or(Error::Trust)?.descriptor();
     Ok([
         canonical_bytes(&descriptor["workers"][0]).map_err(|_| Error::Host)?,

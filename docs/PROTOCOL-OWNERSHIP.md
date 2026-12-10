@@ -76,7 +76,7 @@ In this document, *role* means the orchestration role unless it is qualified.
 
 Threads keyring roles, such as `principal` and `protected_owner`, remain Threads authority inputs and are not orchestration roles.
 
-Coven does not yet define harness templates. A named Coven owner and issue for template binding is a precondition for the role-profile pin, not for the role record itself.
+Coven does not yet define harness templates. BunsDev owns Coven's template binding, tracked in [OpenCoven/coven#1964](https://github.com/OpenCoven/coven/issues/1964). Until templates exist, Coven pins a role catalog through the opt-in invocation profile `coven.psyche.role-catalog.v1`, which [the owner chose as the carrier](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811).
 
 Affected owners: Familiar Contract, coven-runtimes, Coven, Threads, Psyche Build and the SDK.
 

@@ -172,16 +172,21 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 - **Descriptor:** the binding must commit descriptor version `role-catalog.1` and the exact role-catalog descriptor.
 - **Refusals:** an enrollment outside the profile is `invalid_packet`. Every admission refusal is `grant_denied`, following [the owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7553204078). The exact codes are covered by the pure tests.
 - **Result:** a verified packet exposes the admitted set through `Packet::role_catalog`.
-- **Runtime:** it doesn't run these workers yet. Adopt, lookup and receipt verification refuse such a packet with `trust_unavailable` before any store read or reservation, exactly as for an unenrolled pair.
-- **Still to come (M4b-2):** an opt-in enrollment, binding through the role host store, and dispatch.
+- **Runtime:** until M4b-2, the runtime refused such a packet with `trust_unavailable` before any store read or reservation.
+
+**Runtime (M4b-2).** The runtime runs catalog v1's digest and verifier lanes through the two-lane executor. Configuration, operator commands and rollback are in [the automation profile](../authenticated-automation/README.md#run-the-role-catalog-pair).
+- **Enrollment:** a separate owner key, `psyche.automation.role-catalog.v1`. A packet runs only if its signed enrollment equals the owner's exactly. Neither two-lane key admits this profile, and this key admits neither two-lane profile.
+- **Binding:** the first admission binds the admitted set to the execution in the role host store before either lane enters. Every later adopt, lookup and receipt verification reads that original binding and requires the packet's admitted set to equal it. It never recreates a lost binding. Lane evidence without its binding is `storage_unavailable`, and a different bound set is `correlation_conflict`.
+- **Result:** `psyche.automation.role-catalog-result.v1`, following [the owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7559560506). It has the two-lane result's shape and adds `catalogDigest` and `admittedDigest`. Each assignment digest commits both, with this profile and its descriptor entry. Two-lane results, assignment digests and worker evidence keys are unchanged.
 
 Until Coven sends `familiarRestriction`, every request is denied.
 
 ## Not settled here
 
 - A JSON Schema for the catalog document.
-- Wiring the binding into dispatch and recovery of a live flow. The two-lane pair keeps its own store until M5 decides whether it moves.
+- Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- Enrolling, advertising, binding and dispatching role-catalog workers in the runtime (M4b-2).
+- Roles beyond catalog v1's two lanes. The runtime runs exactly one digest lane and one verifier lane.
+- The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 
-Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile or on admission. Rolling back the binding also leaves `automation-role-host.sqlite3` unread; no other store reads it.
+Rollback is removing the `psyche.automation.role-catalog.v1` enrollment, which refuses fresh role-catalog admissions with `trust_unavailable`. Existing role-catalog executions still reopen and verify without the enrollment. Reverting the code also refuses those packets, and leaves `automation-role-host.sqlite3` and their pair-host evidence unread. No migration exists, and no other profile reads the role host store.
