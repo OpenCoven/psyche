@@ -1,14 +1,16 @@
 # Psyche project state
 
-## 9 December 2026 orchestration roles checkpoint
+## 10 December 2026 orchestration roles checkpoint
 
-Issue #127's milestones M2 and M3, and the first M4 slice, are on main. Each PR merged at its exact G2 evidence head, with all 10 required checks and Delivery readiness passing:
+Psyche's side of issue #127 through M4 is on main. Each PR merged at its exact G2 evidence head, with all 10 required checks and Delivery readiness passing:
 - PR #137: catalog v1, at `93c262cce27b2012ce27d09600b5be4bc42608f0`;
 - PR #144: pure role-assignment admission, at `cddd8aa91ef5ccaca346c1ad1e3e6e5127a374e9`;
 - PR #145: the role host store, at `cac0acccf4e3e18bf3252e84d22f8b978e5aa601`;
-- PR #149: admission of the experimental `coven.psyche.role-catalog.v1` profile (M4a), at `@M4A@`.
+- PR #149: admission of the experimental `coven.psyche.role-catalog.v1` profile (M4a), at `5ae8901e8444f6e364b267ddced108057fcce79f`;
+- PR #150: verification of signed role-catalog packets (M4b-1), at `9ef5a9f627d64c84f11b69b14a2b980b55e117d9`;
+- PR #151: runtime enrollment, binding and dispatch of role-catalog workers (M4b-2), at `c58d2f70acffc3a4848c177a1620f19c1066d4de`.
 
-Admission intersects every authority bound with the role ceiling and returns sorted structured denials. `automation-role-host.sqlite3` binds one admitted set per execution and rebinds the original after a restart. Its trigger refuses separated roles sharing an enrollment, even without the resolver. The two-lane pair host database and records are unchanged. [M3b delivery](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544902277) · [Store CHECK decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544891811)
+Admission intersects every authority bound with the role ceiling and returns sorted structured denials. `automation-role-host.sqlite3` binds one admitted set per execution and rebinds the original after a restart. Its trigger refuses separated roles sharing an enrollment, even without the resolver. A role-catalog packet runs only when the owner's `psyche.automation.role-catalog.v1` enrollment equals the signed one. Its first admission binds the admitted set before either lane enters, and recovery reads only that original binding. Its result has its own profile, `psyche.automation.role-catalog-result.v1`, which commits the catalog and admitted-set digests. The two-lane pair host database, records and results are unchanged. [M3b delivery](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544902277) · [Store CHECK decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7544891811) · [M4b-1 delivery](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7572737868) · [M4b-2 delivery](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7575440628)
 
 PR #147, which took over #146, cleared the yanked serde 1.0.229 at `54a85a3721dfdebe7256d8b87299967ab0f0adf4`. [Delivery](https://github.com/OpenCoven/psyche/issues/146#issuecomment-7554840994)
 
@@ -21,7 +23,7 @@ BunsDev owns M4 and its Coven side, OpenCoven/coven#1964. The owner decided:
 
 [Carrier](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811) · [Familiar bound](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551750612) · [M4b shape](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7553204078) · [Result](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7559560506)
 
-M4b-1 and M4b-2 land next, in that order. Until Coven sends `familiarRestriction` and validates the new result, every live role-catalog request is denied. M5, the installed canary, follows.
+Until Coven sends `familiarRestriction` and validates the new result, every live role-catalog request is denied. M5, the installed canary with restart recovery, follows the Coven side.
 
 ## 10 December 2026 terminal failure checkpoint
 
