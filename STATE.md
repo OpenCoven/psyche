@@ -1,10 +1,30 @@
 # Psyche project state
 
+## 10 December 2026 terminal failure checkpoint
+
+The delivered pair is Coven `7c49d9e947ea84bbe359628b04fc30929d3e9fc2` and Psyche `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The earlier pair, Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`, remains the rollback target and still reads its own receipts.
+
+Scenario 5 passed on the delivered pair. One authenticated verifier failure with a retained digest success settles the original attempt as `failed` with a signed receipt that names no failure class. Both outcomes, the failed dependency, the entry counts and the receipt verify after restart and complete restore with fresh admission disabled. Missing, crossed and uncommitted evidence stays `indeterminate`. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair)
+
+Scenario 12 and the protected profile were qualified on the earlier pair, and the three interruption cases passed again on this one. [Interruption record](docs/ROADMAP.md#2026-12-06-active-lane-interruption-on-the-delivered-pair)
+
+Next: #120 is closed. #98 has no open scenario row. Cancellation and containment of a worker that survives its host is [#99](https://github.com/OpenCoven/psyche/issues/99).
+
 ## 7 December 2026 delivery checkpoint
 
 PR #132 shipped role ownership at `1db26cc2aa74a4d55add822fb438186b2c05dabb`. Its four main-push workflows passed. The terminal-failure consumer shipped at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. Coven #1923 still awaited delivery at the 03:02 UTC checkpoint. Cody owns the authenticated failure, restart, restore and interruption replay after the producer lands. [Main CI](https://github.com/OpenCoven/psyche/actions/runs/47735438181) · [Producer](https://github.com/OpenCoven/coven/pull/1923) · [Candidate commands](https://github.com/OpenCoven/psyche/issues/120#issuecomment-7461552615)
 
 The owner approved closure of #121, #130, #133 and #134. All four had zero changed files at the recorded heads and their branches survived closure. The live ledger records each exact tip. Build the local progress page and run its changed-head and unavailable-input controls using the progress-site guide. [Live ledger](https://github.com/OpenCoven/psyche/issues/9#issuecomment-7277857173) · [Local progress preview](docs/PROGRESS-SITE.md#reproduce-the-local-preview)
+
+## 6 December 2026 qualification checkpoint
+
+The terminal failure consumer #129 is on main at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The delivered pair that both installed profiles have run on is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`. Its protected two-worker profile is qualified on disposable state. [Delivery record](docs/ROADMAP.md#2026-12-06-protected-two-worker-delivery)
+
+Scenario 12 passed on that delivered pair. Psyche killed before the verifier lane's terminal commit reopens the same execution, claims, entries and worker attempt and stays `indeterminate` with no second entry. Killed after the commit, it recovers both results and the aggregate, and the signed receipt verifies after restart and complete restore. [Interruption record](docs/ROADMAP.md#2026-12-06-active-lane-interruption-on-the-delivered-pair)
+
+Scenario 5, authenticated terminal worker failure, is half delivered. BunsDev approved the contract on #120 and amended the failed receipt outcome so it names no failure class. The Psyche consumer #129 landed at `1bbf021f5d51fa1504944323d80b22f336e8a1be`. The Coven producer is Coven #1923 at signed candidate `84f935cdad238be036cdb5d670104923c5db454b` and has not landed. That candidate passed the installed outcome runner against the delivered Psyche, including the previous pair on the opted-in home and on a matched pre-opt-in backup. [Contract and candidate record](https://github.com/OpenCoven/psyche/issues/120) · [Psyche consumer](https://github.com/OpenCoven/psyche/pull/129) · [Coven producer](https://github.com/OpenCoven/coven/pull/1923)
+
+Next for #98: BunsDev merges Coven #1923. Rebuild both delivered commits, repeat `qualify_outcome.py` and the three `--expectation mismatch` interruptions, and record sources, executable digests and transcripts on #98 and #18. Then close #120. Coven #1923 reached the head of the merge queue on 7 December and was removed when the dependency audit began failing for every Coven change on two new `serde_json` advisories (Coven #1950). It is not requeued behind that failure.
 
 ## 5 December 2026 delivery checkpoint
 
@@ -93,7 +113,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | [#12 · Protocol ownership](https://github.com/OpenCoven/psyche/issues/12) | BunsDev archived the signed #29 proposal and closed it. The 21-row matrix and its alternatives remain available under #12. Held rows still require their own evidence. [Archive](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7369723706) |
 | [#13 · Build conformance](https://github.com/OpenCoven/psyche/issues/13) | BunsDev deferred inbound surface events for the first Build profile. The installed receipt-binding canary remains reproducible. When Build selects a real inbound adapter, pin its revision and invocation and test the valid 1 MiB event, malformed actor and locator, and oversize event. [Profile decision and canary results](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7369720066) |
 | [#14 · Release readiness](https://github.com/OpenCoven/psyche/issues/14) | The release owner can reproduce the five-host installation and rollback checks from the published #31 archive. It contains two unpublished npm package sets. Support windows, signed release artifacts and provenance are separate decisions. #24 supplied the contributor-file evidence. |
-| [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | Signed Coven candidate passed registration and exact replay. The Psyche runtime and Coven automation owners now qualify the separately enrolled workers and signed aggregate across restart. [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
+| [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | The protected profile, scenario 12 and scenario 5 are qualified on delivered pairs. No scenario row is open. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair) · [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
 | [#18 · Automation adapter](https://github.com/OpenCoven/psyche/issues/18) | Psyche and Coven owners must qualify daemon-side adoption, correlation and restart behavior with pinned Familiar and Threads inputs. #27 delivered the local adoption fixtures. #83 delivered the direct daemon controls. The signed candidate pair retained one dispatch and an authenticated receipt across restart. The producer owner is qualifying missing host evidence, interrupted admission and key rotation. [Paired results](https://github.com/OpenCoven/psyche/issues/18#issuecomment-7370036537) · [Producer recovery](https://github.com/OpenCoven/coven/issues/1879#issuecomment-7370037845) |
 | [#19 · Process fencing](https://github.com/OpenCoven/psyche/issues/19) | Each resource owner must attest that its dispatched tool or child stopped. Unknown resources remain blocked across restart until the graph-owning host has those attestations. #20 carries the model. The in-process enforcer is tracked with [Coven #804](https://github.com/OpenCoven/coven/issues/804). |
 
