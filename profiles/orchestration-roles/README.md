@@ -167,13 +167,21 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 - **Result.** Admission denials come back unchanged as `Denied`. With catalog v1, the pair admits to the same pinned set as the pure resolver.
 - **Descriptor.** It carries the same worker grants as the two-lane descriptor, adds `catalogDigest`, and is ordered by role and then enrollment. Its version is `role-catalog.1`.
 
-The signed packet path does not accept this profile yet. Signature verification, reservation, binding and dispatch come in M4b. Until Coven sends `familiarRestriction`, every request is denied.
+**Signed packets (M4b-1).** `psyche_coven::automation::Packet::verify` accepts the profile.
+- **Order:** it admits only after both producer signatures verify, using the capabilities the signed binding grants.
+- **Descriptor:** the binding must commit descriptor version `role-catalog.1` and the exact role-catalog descriptor.
+- **Refusals:** an enrollment outside the profile is `invalid_packet`. Every admission refusal is `grant_denied`, following [the owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7553204078). The exact codes are covered by the pure tests.
+- **Result:** a verified packet exposes the admitted set through `Packet::role_catalog`.
+- **Runtime:** it doesn't run these workers yet. Adopt, lookup and receipt verification refuse such a packet with `trust_unavailable` before any store read or reservation, exactly as for an unenrolled pair.
+- **Still to come (M4b-2):** an opt-in enrollment, binding through the role host store, and dispatch.
+
+Until Coven sends `familiarRestriction`, every request is denied.
 
 ## Not settled here
 
 - A JSON Schema for the catalog document.
 - Wiring the binding into dispatch and recovery of a live flow. The two-lane pair keeps its own store until M5 decides whether it moves.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- Accepting the role-catalog profile on the signed packet path, advertising it, and binding and dispatching its workers (M4b).
+- Enrolling, advertising, binding and dispatching role-catalog workers in the runtime (M4b-2).
 
 Rollback is reverting the change. No record, store table, migration, wire format or consumer depends on this profile or on admission. Rolling back the binding also leaves `automation-role-host.sqlite3` unread; no other store reads it.
