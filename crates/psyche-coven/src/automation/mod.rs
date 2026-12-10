@@ -373,7 +373,7 @@ impl Packet {
     }
     /// Checks a stored result against full correlation and the deterministic public-byte operation.
     pub fn check_result(&self, id: &str, result: &Value) -> Result<()> {
-        if self.workers().is_some() {
+        if self.workers().is_some() || self.role_catalog().is_some() {
             return self.check_pair_result(id, result);
         }
         require(result == &self.observed_result(id)?, Error::Conflict)
