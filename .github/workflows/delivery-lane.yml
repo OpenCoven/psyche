@@ -22,3 +22,4 @@ jobs:
           persist-credentials: false
       - run: python scripts/test-delivery-lane.py
       - run: python scripts/test-delivery-controller.py
+      - run: python scripts/test-delivery-broker.py
