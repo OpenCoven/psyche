@@ -184,9 +184,12 @@ class BrokerTests(unittest.TestCase):
     def test_refuses_remote_api_override_and_actions_app(self):
         port = self.server.server_port
         for extra in ({"PSYCHE_BROKER_API": "https://example.com"},
-                      # Loopback-looking values whose real host is elsewhere. The first
-                      # points the real host at this stub, so a guard that lets it through
-                      # shows up as a recorded request, not just a later network error.
+                      # Values that start like the loopback stub but are not exactly
+                      # http://127.0.0.1:<port>. The first uses userinfo to send the request
+                      # to this stub, so a guard that lets it through shows up as a recorded
+                      # request rather than a later network error. Two have a real host
+                      # elsewhere; one adds a path to the stub's own address. The last
+                      # imitates api.github.com instead.
                       {"PSYCHE_BROKER_API": f"http://127.0.0.1:1@127.0.0.1:{port}"},
                       {"PSYCHE_BROKER_API": "http://127.0.0.1:1@example.com"},
                       {"PSYCHE_BROKER_API": "http://127.0.0.1:443.example.com"},

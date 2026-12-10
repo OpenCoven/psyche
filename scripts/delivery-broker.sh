@@ -3,7 +3,8 @@
 #
 # Mints a fresh installation token for the delivery App, limited to OpenCoven/psyche,
 # runs exactly one controller command with that token in GH_TOKEN, and revokes the
-# token afterwards however the command ends.
+# token afterwards however the command ends. Only a SIGKILL of the broker itself skips
+# the revoke; the token then expires within one hour.
 #
 #   scripts/delivery-broker.sh recover
 #   scripts/delivery-broker.sh transfer --number 123 --head <40-hex sha>
@@ -15,9 +16,11 @@
 #   PSYCHE_DELIVERY_APP_ID           delivery App ID (also read by the controller)
 #   PSYCHE_DELIVERY_INSTALLATION_ID  installation ID of that App on OpenCoven/psyche
 #
-# Stopping the broker (CONTRIBUTING rollback): remove this script's access to the key,
-# then revoke any live installation tokens. Tokens minted here last at most one hour
-# and are revoked on exit, so normally none remain.
+# Rollback follows CONTRIBUTING: while the controller is still provisioned, settle any
+# pending merge with `recover` and `release`; then stop the service and this broker,
+# revoke live installation tokens, and remove this script's access to the key so no new
+# token can be minted. Tokens minted here last at most one hour and are revoked on exit,
+# so normally none remain.
 #
 # Secrets never go on a command line: the JWT and token reach curl through owner-only
 # header files, so they do not appear in process listings.
@@ -87,7 +90,8 @@ TOKEN=$(jq -r '.token // empty' "$WORK/resp.json" 2>/dev/null || true)
 [ "$code" = 201 ] || die "token request returned HTTP $code"
 case "$TOKEN" in ghs_*) ;; *) TOKEN=""; die "response did not contain an installation token" ;; esac
 
-# 3. Refuse a token that covers more than psyche or carries other permissions than the App's.
+# 3. Refuse a token that covers more than psyche, or whose permissions differ from exactly
+#    the set CONTRIBUTING gives the App plus the implicit metadata read.
 repos=$(jq -c '[.repositories[]?.full_name] | sort' "$WORK/resp.json")
 [ "$repos" = '["OpenCoven/psyche"]' ] || die "token repository scope is $repos, expected only OpenCoven/psyche"
 perms=$(jq -c '.permissions // {} | to_entries | sort_by(.key) | from_entries' "$WORK/resp.json")
@@ -98,8 +102,10 @@ rm -f "$WORK/resp.json"
 echo "broker: installation token for psyche minted (expires $expires)" >&2
 
 # 4. Run one controller command with only this token in scope.
-#    On INT/TERM, stop the controller and wait for it to exit before revoking, so it never
-#    keeps running with a revoked token. Then run `recover` for any interrupted merge.
+#    On INT/TERM, send TERM to the controller and wait for it to exit before revoking.
+#    The signal reaches the python process only: a `gh api` call it already started can
+#    still finish, or fail against the revoked token, after that. This script does not
+#    recover an interrupted merge; the operator runs `recover` afterwards.
 unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 cd "$SOURCE"
 GH_TOKEN="$TOKEN" python3 "$CONTROLLER" "$@" &
