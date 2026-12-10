@@ -11,7 +11,8 @@ pub(crate) enum Command {
     Adopt {
         #[arg(long)]
         packet: PathBuf,
-        /// Request a one-use producer permit over standard input and output for a new execution.
+        /// Request a one-use producer permit over standard input and output for a new execution,
+        /// and one more for each worker assignment of a pair.
         #[arg(long)]
         live: bool,
     },
@@ -92,17 +93,13 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn exchange(nonce: &str) -> Result<Vec<u8>, automation::Error> {
+fn exchange(challenge: &serde_json::Value) -> Result<Vec<u8>, automation::Error> {
     use std::io::{self, BufRead, Read, Write};
     use std::{sync::mpsc, thread, time::Duration};
     let mut stdout = io::stdout().lock();
-    writeln!(
-        stdout,
-        "{}",
-        json!({"status":"admission_challenge","nonce":nonce})
-    )
-    .and_then(|()| stdout.flush())
-    .map_err(|_| automation::Error::Exchange)?;
+    writeln!(stdout, "{challenge}")
+        .and_then(|()| stdout.flush())
+        .map_err(|_| automation::Error::Exchange)?;
     drop(stdout);
     // Pipe reads can remain blocked if the peer stalls. The one-shot process has one bounded
     // reader and exits on timeout. No stored authority survives the unfinished exchange.

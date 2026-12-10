@@ -137,6 +137,67 @@ mod unix {
             Some(permit)
         }
     }
+    /// How the fixture producer answers one worker assignment's admission challenge.
+    // Lanes run only on macOS, so only its tests construct the refusals.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Lane {
+        Admit,
+        /// The producer decided against this assignment, as it does after an owner stop.
+        Withhold,
+        Expired,
+        WrongNonce,
+        OtherRole,
+        OtherAssignment,
+        OtherDependency,
+        OtherExecution,
+        /// A correctly signed reservation permit for the same nonce.
+        ReservationPermit,
+        /// The right fields under the reservation permit's signing domain.
+        ReservationDomain,
+        /// The admission the producer already issued to the digest lane.
+        ReplayFirst,
+    }
+    fn admit_worker(i: &Value, frame: &Value, lane: Lane, first: &Option<Value>) -> Option<Value> {
+        let digest = |fill: &str| json!(format!("sha256:{}", fill.repeat(32)));
+        let mut permit = json!({"profile":"coven.psyche.worker-admission.v1","audience":"psyche.automation.v1","producerInstance":i["producerInstance"],"invocationKey":i["invocationKey"],"attemptId":i["attemptId"],"requestDigest":i["requestDigest"],"bindingDigest":i["bindingDigest"],"invocationDigest":format!("sha256:{}",i["integrity"]["value"].as_str().unwrap()),"executionId":frame["executionId"],"role":frame["role"],"assignmentDigest":frame["assignmentDigest"],"dependency":frame["dependency"],"nonce":frame["nonce"],"issuedAt":timestamp(OffsetDateTime::now_utc()),"integrity":i["integrity"],"authentication":i["authentication"]});
+        let mut domain = "opencoven:coven-psyche-worker-admission:v1";
+        match lane {
+            Lane::Admit => {}
+            Lane::Withhold => return None,
+            Lane::ReplayFirst => return first.clone(),
+            Lane::ReservationPermit => {
+                return authorize(i, &frame["nonce"], Reply::Live);
+            }
+            Lane::ReservationDomain => domain = "opencoven:coven-psyche-host-admission:v1",
+            Lane::Expired => {
+                permit["issuedAt"] = json!(timestamp(
+                    OffsetDateTime::now_utc() - time::Duration::seconds(11)
+                ))
+            }
+            Lane::WrongNonce => permit["nonce"] = json!("00".repeat(32)),
+            Lane::OtherRole => {
+                permit["role"] = json!(if frame["role"] == "digest" {
+                    "verifier"
+                } else {
+                    "digest"
+                })
+            }
+            Lane::OtherAssignment => permit["assignmentDigest"] = digest("11"),
+            Lane::OtherDependency => {
+                permit["dependency"] = if frame["dependency"].is_null() {
+                    digest("22")
+                } else {
+                    Value::Null
+                }
+            }
+            Lane::OtherExecution => {
+                permit["executionId"] = json!("psyche-execution:01M8XMMA0VWCYW365SMG2NCYE5")
+            }
+        }
+        seal(&mut permit, domain);
+        Some(permit)
+    }
     struct ExchangeChild {
         child: Child,
         stdout: thread::JoinHandle<Vec<u8>>,
@@ -153,6 +214,10 @@ mod unix {
         config: PathBuf,
         pin: Value,
         receipt: Value,
+        /// The producer's answers to the digest and verifier admission challenges.
+        lanes: std::cell::Cell<[Lane; 2]>,
+        /// Every worker admission challenge the last `adopt` sent, in order.
+        asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     }
     impl Case {
         fn new() -> Self {
@@ -187,6 +252,8 @@ mod unix {
                 config,
                 pin,
                 receipt,
+                lanes: std::cell::Cell::new([Lane::Admit; 2]),
+                asked: Default::default(),
             };
             case.write_config(&case.pin);
             case
@@ -236,22 +303,45 @@ mod unix {
             let stream = child.stdout.take().unwrap();
             let mut input = child.stdin.take().unwrap();
             let file = file.map(Path::to_owned);
+            let lanes = self.lanes.get();
+            let asked = self.asked.clone();
+            asked.lock().unwrap().clear();
             let stdout = thread::spawn(move || {
                 let mut reader = BufReader::new(stream);
                 let mut frame = Vec::new();
-                reader.read_until(b'\n', &mut frame).unwrap();
-                if let Ok(v) = serde_json::from_slice::<Value>(&frame)
-                    && v["status"] == "admission_challenge"
-                {
-                    let packet: Value =
-                        serde_json::from_slice(&fs::read(file.unwrap()).unwrap()).unwrap();
-                    if let Some(permit) =
-                        authorize(&packet["invocation"], &v["nonce"], reply.unwrap())
-                    {
-                        writeln!(input, "{permit}").unwrap();
-                        input.flush().unwrap();
-                    }
+                let mut reply = reply;
+                let mut issued: Vec<Value> = Vec::new();
+                // The producer answers the reservation challenge, then one challenge per
+                // worker assignment. Any other frame is the report.
+                loop {
                     frame.clear();
+                    reader.read_until(b'\n', &mut frame).unwrap();
+                    let Ok(v) = serde_json::from_slice::<Value>(&frame) else {
+                        break;
+                    };
+                    let answer = if v["status"] == "admission_challenge" {
+                        let Some(reply) = reply.take() else { break };
+                        let packet: Value =
+                            serde_json::from_slice(&fs::read(file.as_ref().unwrap()).unwrap())
+                                .unwrap();
+                        authorize(&packet["invocation"], &v["nonce"], reply)
+                    } else if v["status"] == "worker_admission_challenge" {
+                        let packet: Value =
+                            serde_json::from_slice(&fs::read(file.as_ref().unwrap()).unwrap())
+                                .unwrap();
+                        let lane = lanes[asked.lock().unwrap().len().min(1)];
+                        asked.lock().unwrap().push(v.clone());
+                        let permit =
+                            admit_worker(&packet["invocation"], &v, lane, &issued.first().cloned());
+                        issued.extend(permit.clone());
+                        permit
+                    } else {
+                        break;
+                    };
+                    frame.clear();
+                    let Some(permit) = answer else { break };
+                    // A child that already refused has closed its input.
+                    let _ = writeln!(input, "{permit}").and_then(|()| input.flush());
                 }
                 drop(input);
                 reader.read_to_end(&mut frame).unwrap();
@@ -1675,6 +1765,150 @@ mod unix {
             json!([1, 0])
         );
         assert!(retained_roles(&c.dir.path().join("data")).is_empty());
+    }
+
+    /// #99. The reservation permit enters no lane. Each worker assignment is admitted on its
+    /// own, and only by the producer's fresh answer to that exact assignment.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_worker_assignment_needs_its_own_exact_admission() {
+        const ADMISSION: &str = "coven.psyche.worker-admission.v1";
+        let (digest_path, verifier_path) = installed_workers();
+        let setup = |lanes: [Lane; 2]| {
+            let mut c = Case::new();
+            let enrollment = enroll(&c, ORIGINAL_KEY, digest_path, verifier_path);
+            let packet = pair_packet(&c, enrollment);
+            c.receipt["packet"] = packet.clone();
+            let file = c.file("packet.json", &packet);
+            c.lanes.set(lanes);
+            (c, file)
+        };
+
+        // Admitted: one challenge per lane, each naming exactly the assignment it enters.
+        let (c, file) = setup([Lane::Admit; 2]);
+        assert_eq!(pair_count(&c, None)["workerAdmission"], ADMISSION);
+        let first = c.call("adopt", Some(&file));
+        assert_eq!(first["status"], "result_available", "{first}");
+        let asked = c.asked.lock().unwrap().clone();
+        let lanes = &first["result"]["workers"];
+        let dependencies = [
+            Value::Null,
+            json!(format!("sha256:{}", digest_of(&lanes[0]))),
+        ];
+        assert_eq!(asked.len(), 2);
+        for (index, role) in ["digest", "verifier"].into_iter().enumerate() {
+            let nonce = asked[index]["nonce"].as_str().unwrap();
+            assert!(nonce.len() == 64 && nonce.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+            assert_eq!(
+                asked[index],
+                json!({
+                    "status": "worker_admission_challenge",
+                    "nonce": nonce,
+                    "executionId": first["executionId"],
+                    "role": role,
+                    "assignmentDigest": lanes[index]["assignmentDigest"],
+                    "dependency": dependencies[index]
+                })
+            );
+        }
+        assert_ne!(asked[0]["nonce"], asked[1]["nonce"]);
+        // Reopening the result asks the producer for nothing.
+        assert_eq!(c.call("adopt", Some(&file)), first);
+        assert!(c.asked.lock().unwrap().is_empty());
+        assert_eq!(pair_count(&c, None)["counts"], json!([1, 1]));
+
+        // Refused: a withheld answer, or any answer that is not this assignment's own.
+        let mut cases = vec![([Lane::Admit, Lane::ReplayFirst], [1, 0])];
+        for refusal in [
+            Lane::Withhold,
+            Lane::Expired,
+            Lane::WrongNonce,
+            Lane::OtherRole,
+            Lane::OtherAssignment,
+            Lane::OtherDependency,
+            Lane::OtherExecution,
+            Lane::ReservationPermit,
+            Lane::ReservationDomain,
+        ] {
+            cases.push(([refusal, Lane::Admit], [0, 0]));
+            cases.push(([Lane::Admit, refusal], [1, 0]));
+        }
+        for (answers, counts) in cases {
+            let (c, file) = setup(answers);
+            let name = format!("{answers:?}");
+            let first = c.call("adopt", Some(&file));
+            assert_eq!(first["status"], "indeterminate", "{name}: {first}");
+            assert_eq!(first.as_object().unwrap().len(), 2, "{name}");
+            // The refused lane was asked for once. No later lane was asked for at all.
+            let asked = c.asked.lock().unwrap().len();
+            assert_eq!(asked, if counts == [0, 0] { 1 } else { 2 }, "{name}");
+            assert_eq!(pair_count(&c, None)["counts"], json!(counts), "{name}");
+            let data = c.dir.path().join("data");
+            if counts == [0, 0] {
+                // The refused first lane left no claim behind.
+                assert!(
+                    !data.join("automation-pair-host.sqlite3").exists(),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(retained_roles(&data), ["digest"], "{name}");
+            }
+            // A producer that would now admit is never asked again, with fresh admission
+            // on or off. The refused lane stays unentered.
+            c.lanes.set([Lane::Admit; 2]);
+            for allow_fresh in [true, false] {
+                let mut config: toml::Value =
+                    toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+                config["extensions"]["psyche.automation.v1"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("allowFresh".to_owned(), toml::Value::Boolean(allow_fresh));
+                fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+                assert_eq!(c.call("adopt", Some(&file)), first, "{name}");
+                assert!(c.asked.lock().unwrap().is_empty(), "{name}");
+                assert_eq!(c.call("lookup", Some(&file)), first, "{name}");
+                assert_eq!(pair_count(&c, None)["counts"], json!(counts), "{name}");
+            }
+        }
+    }
+
+    /// #99. A role-catalog lane runs through the same executor and needs the same admission.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_role_catalog_lane_needs_its_own_admission_under_the_original_binding() {
+        for (answers, counts) in [
+            ([Lane::Withhold, Lane::Admit], [0, 0]),
+            ([Lane::Admit, Lane::Withhold], [1, 0]),
+        ] {
+            let mut c = Case::new();
+            let (conf, _, packet) = configured_role_catalog(&c);
+            fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+            c.receipt["packet"] = packet.clone();
+            let p = c.file("role.json", &packet);
+            let advertised = pair_count(&c, Some(ROLE_PROFILE));
+            assert_eq!(
+                advertised["workerAdmission"],
+                "coven.psyche.worker-admission.v1"
+            );
+            c.lanes.set(answers);
+            let first = c.call("adopt", Some(&p));
+            assert_eq!(first["status"], "indeterminate", "{answers:?}: {first}");
+            let asked = c.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), if counts == [0, 0] { 1 } else { 2 });
+            assert_eq!(asked[0]["role"], "digest");
+            assert_eq!(asked[0]["executionId"], first["executionId"]);
+            let data = c.dir.path().join("data");
+            let bound = role_bindings(&data);
+            assert_eq!(bound.len(), 1);
+            assert_eq!(pair_count(&c, Some(ROLE_PROFILE))["counts"], json!(counts));
+            // The binding stays, and the withheld lane is never asked for or entered again.
+            c.lanes.set([Lane::Admit; 2]);
+            assert_eq!(c.call("adopt", Some(&p)), first);
+            assert!(c.asked.lock().unwrap().is_empty());
+            assert_eq!(c.call("lookup", Some(&p)), first);
+            assert_eq!(pair_count(&c, Some(ROLE_PROFILE))["counts"], json!(counts));
+            assert_eq!(role_bindings(&data), bound);
+        }
     }
 
     #[test]
