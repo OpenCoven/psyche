@@ -1,0 +1,395 @@
+{
+ "cases": [
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v2\",\"state\":\"waiting_evidence\",\"version\":4}",
+   "name": "graph/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v0\",\"state\":\"waiting_evidence\",\"version\":4}",
+   "name": "graph/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "graph"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"waiting_evidence\",\"version\":4,\"zz_unknown_field\":true}",
+   "name": "graph/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "graph"
+   },
+   "input": "{\"version\":4,\"state\":\"waiting_evidence\",\"schema_version\":\"psyche.graph.v1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"policy_revision\":\"policy:synthetic-rev-1\",\"owner_principal_id\":\"principal:synthetic-1\",\"graph_id\":\"grf_01J00000000000000000000001\"}",
+   "name": "graph/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "graph"
+   },
+   "input": "{\n  \"graph_id\": \"grf_01J00000000000000000000001\",\n  \"owner_principal_id\": \"principal:synthetic-1\",\n  \"policy_revision\": \"policy:synthetic-rev-1\",\n  \"root_intent_id\": \"int_01J00000000000000000000002\",\n  \"schema_version\": \"psyche.graph.v1\",\n  \"state\": \"waiting_evidence\",\n  \"version\": 4\n}\n",
+   "name": "graph/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unknown_enum_value",
+    "field": "state",
+    "result": "rejected",
+    "schema": "graph"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"widened_state\",\"version\":4}",
+   "name": "graph/unknown_state"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"budget_id\":\"bud_01J00000000000000000000007\",\"delegation_id\":\"dlg_01J00000000000000000000006\",\"dependencies\":[\"nod_01J00000000000000000000004\",\"nod_01J00000000000000000000005\"],\"familiar_snapshot_id\":\"ids_01J00000000000000000000003\",\"graph_id\":\"grf_01J00000000000000000000002\",\"node_id\":\"nod_01J00000000000000000000001\",\"required_evidence\":[\"tests\",\"diff_review\"],\"schema_version\":\"psyche.graph_node.v2\",\"state\":\"awaiting_verification\",\"version\":2}",
+   "name": "graph_node/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"budget_id\":\"bud_01J00000000000000000000007\",\"delegation_id\":\"dlg_01J00000000000000000000006\",\"dependencies\":[\"nod_01J00000000000000000000004\",\"nod_01J00000000000000000000005\"],\"familiar_snapshot_id\":\"ids_01J00000000000000000000003\",\"graph_id\":\"grf_01J00000000000000000000002\",\"node_id\":\"nod_01J00000000000000000000001\",\"required_evidence\":[\"tests\",\"diff_review\"],\"schema_version\":\"psyche.graph_node.v0\",\"state\":\"awaiting_verification\",\"version\":2}",
+   "name": "graph_node/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "graph_node"
+   },
+   "input": "{\"budget_id\":\"bud_01J00000000000000000000007\",\"delegation_id\":\"dlg_01J00000000000000000000006\",\"dependencies\":[\"nod_01J00000000000000000000004\",\"nod_01J00000000000000000000005\"],\"familiar_snapshot_id\":\"ids_01J00000000000000000000003\",\"graph_id\":\"grf_01J00000000000000000000002\",\"node_id\":\"nod_01J00000000000000000000001\",\"required_evidence\":[\"tests\",\"diff_review\"],\"schema_version\":\"psyche.graph_node.v1\",\"state\":\"awaiting_verification\",\"version\":2,\"zz_unknown_field\":true}",
+   "name": "graph_node/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "graph_node"
+   },
+   "input": "{\"version\":2,\"state\":\"awaiting_verification\",\"schema_version\":\"psyche.graph_node.v1\",\"required_evidence\":[\"tests\",\"diff_review\"],\"node_id\":\"nod_01J00000000000000000000001\",\"graph_id\":\"grf_01J00000000000000000000002\",\"familiar_snapshot_id\":\"ids_01J00000000000000000000003\",\"dependencies\":[\"nod_01J00000000000000000000004\",\"nod_01J00000000000000000000005\"],\"delegation_id\":\"dlg_01J00000000000000000000006\",\"budget_id\":\"bud_01J00000000000000000000007\"}",
+   "name": "graph_node/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "graph_node"
+   },
+   "input": "{\n  \"budget_id\": \"bud_01J00000000000000000000007\",\n  \"delegation_id\": \"dlg_01J00000000000000000000006\",\n  \"dependencies\": [\n    \"nod_01J00000000000000000000004\",\n    \"nod_01J00000000000000000000005\"\n  ],\n  \"familiar_snapshot_id\": \"ids_01J00000000000000000000003\",\n  \"graph_id\": \"grf_01J00000000000000000000002\",\n  \"node_id\": \"nod_01J00000000000000000000001\",\n  \"required_evidence\": [\n    \"tests\",\n    \"diff_review\"\n  ],\n  \"schema_version\": \"psyche.graph_node.v1\",\n  \"state\": \"awaiting_verification\",\n  \"version\": 2\n}\n",
+   "name": "graph_node/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unknown_enum_value",
+    "field": "state",
+    "result": "rejected",
+    "schema": "graph_node"
+   },
+   "input": "{\"budget_id\":\"bud_01J00000000000000000000007\",\"delegation_id\":\"dlg_01J00000000000000000000006\",\"dependencies\":[\"nod_01J00000000000000000000004\",\"nod_01J00000000000000000000005\"],\"familiar_snapshot_id\":\"ids_01J00000000000000000000003\",\"graph_id\":\"grf_01J00000000000000000000002\",\"node_id\":\"nod_01J00000000000000000000001\",\"required_evidence\":[\"tests\",\"diff_review\"],\"schema_version\":\"psyche.graph_node.v1\",\"state\":\"widened_state\",\"version\":2}",
+   "name": "graph_node/unknown_state"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"adoption_state\":\"adopted\",\"attempt_id\":\"att_01J00000000000000000000001\",\"cancellation_acknowledgement\":{\"acknowledged_at\":\"2026-08-01T00:02:00Z\",\"acknowledgement_id\":\"ack-synthetic-1\",\"authority_evidence_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"execution_request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"execution_request_id\":\"req_01J00000000000000000000001\",\"kind\":\"terminated\",\"session_id\":\"session-synthetic-1\",\"termination_request_id\":\"req_01J00000000000000000000002\"},\"cancellation_state\":\"acknowledged_terminated\",\"cancellation_unresolved\":null,\"coven_contract_version\":\"coven.execution.v1\",\"coven_session_id\":\"session-synthetic-1\",\"event_cursor\":\"cursor-0007\",\"familiar_snapshot_id\":\"ids_01J00000000000000000000002\",\"previous_revision_digest\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\"project_id\":\"project:synthetic-1\",\"request_created_at\":\"2026-08-01T00:00:00Z\",\"request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"request_id\":\"req_01J00000000000000000000001\",\"request_valid_until\":\"2026-08-01T00:10:00Z\",\"revision\":2,\"revision_created_at\":\"2026-08-01T00:02:30Z\",\"schema_version\":\"psyche.execution_binding.v2\",\"terminal_state\":\"terminated\",\"termination_reason_code\":\"operator_requested\",\"termination_request\":{\"created_at\":\"2026-08-01T00:01:00Z\",\"termination_request_id\":\"req_01J00000000000000000000002\",\"valid_until\":\"2026-08-01T00:05:00Z\"}}",
+   "name": "execution_binding/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"adoption_state\":\"adopted\",\"attempt_id\":\"att_01J00000000000000000000001\",\"cancellation_acknowledgement\":{\"acknowledged_at\":\"2026-08-01T00:02:00Z\",\"acknowledgement_id\":\"ack-synthetic-1\",\"authority_evidence_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"execution_request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"execution_request_id\":\"req_01J00000000000000000000001\",\"kind\":\"terminated\",\"session_id\":\"session-synthetic-1\",\"termination_request_id\":\"req_01J00000000000000000000002\"},\"cancellation_state\":\"acknowledged_terminated\",\"cancellation_unresolved\":null,\"coven_contract_version\":\"coven.execution.v1\",\"coven_session_id\":\"session-synthetic-1\",\"event_cursor\":\"cursor-0007\",\"familiar_snapshot_id\":\"ids_01J00000000000000000000002\",\"previous_revision_digest\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\"project_id\":\"project:synthetic-1\",\"request_created_at\":\"2026-08-01T00:00:00Z\",\"request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"request_id\":\"req_01J00000000000000000000001\",\"request_valid_until\":\"2026-08-01T00:10:00Z\",\"revision\":2,\"revision_created_at\":\"2026-08-01T00:02:30Z\",\"schema_version\":\"psyche.execution_binding.v0\",\"terminal_state\":\"terminated\",\"termination_reason_code\":\"operator_requested\",\"termination_request\":{\"created_at\":\"2026-08-01T00:01:00Z\",\"termination_request_id\":\"req_01J00000000000000000000002\",\"valid_until\":\"2026-08-01T00:05:00Z\"}}",
+   "name": "execution_binding/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "execution_binding"
+   },
+   "input": "{\"adoption_state\":\"adopted\",\"attempt_id\":\"att_01J00000000000000000000001\",\"cancellation_acknowledgement\":{\"acknowledged_at\":\"2026-08-01T00:02:00Z\",\"acknowledgement_id\":\"ack-synthetic-1\",\"authority_evidence_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"execution_request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"execution_request_id\":\"req_01J00000000000000000000001\",\"kind\":\"terminated\",\"session_id\":\"session-synthetic-1\",\"termination_request_id\":\"req_01J00000000000000000000002\"},\"cancellation_state\":\"acknowledged_terminated\",\"cancellation_unresolved\":null,\"coven_contract_version\":\"coven.execution.v1\",\"coven_session_id\":\"session-synthetic-1\",\"event_cursor\":\"cursor-0007\",\"familiar_snapshot_id\":\"ids_01J00000000000000000000002\",\"previous_revision_digest\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\"project_id\":\"project:synthetic-1\",\"request_created_at\":\"2026-08-01T00:00:00Z\",\"request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"request_id\":\"req_01J00000000000000000000001\",\"request_valid_until\":\"2026-08-01T00:10:00Z\",\"revision\":2,\"revision_created_at\":\"2026-08-01T00:02:30Z\",\"schema_version\":\"psyche.execution_binding.v1\",\"terminal_state\":\"terminated\",\"termination_reason_code\":\"operator_requested\",\"termination_request\":{\"created_at\":\"2026-08-01T00:01:00Z\",\"termination_request_id\":\"req_01J00000000000000000000002\",\"valid_until\":\"2026-08-01T00:05:00Z\"},\"zz_unknown_field\":true}",
+   "name": "execution_binding/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "execution_binding"
+   },
+   "input": "{\"termination_request\":{\"valid_until\":\"2026-08-01T00:05:00Z\",\"termination_request_id\":\"req_01J00000000000000000000002\",\"created_at\":\"2026-08-01T00:01:00Z\"},\"termination_reason_code\":\"operator_requested\",\"terminal_state\":\"terminated\",\"schema_version\":\"psyche.execution_binding.v1\",\"revision_created_at\":\"2026-08-01T00:02:30Z\",\"revision\":2,\"request_valid_until\":\"2026-08-01T00:10:00Z\",\"request_id\":\"req_01J00000000000000000000001\",\"request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"request_created_at\":\"2026-08-01T00:00:00Z\",\"project_id\":\"project:synthetic-1\",\"previous_revision_digest\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\"familiar_snapshot_id\":\"ids_01J00000000000000000000002\",\"event_cursor\":\"cursor-0007\",\"coven_session_id\":\"session-synthetic-1\",\"coven_contract_version\":\"coven.execution.v1\",\"cancellation_unresolved\":null,\"cancellation_state\":\"acknowledged_terminated\",\"cancellation_acknowledgement\":{\"termination_request_id\":\"req_01J00000000000000000000002\",\"session_id\":\"session-synthetic-1\",\"kind\":\"terminated\",\"execution_request_id\":\"req_01J00000000000000000000001\",\"execution_request_digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"authority_evidence_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"acknowledgement_id\":\"ack-synthetic-1\",\"acknowledged_at\":\"2026-08-01T00:02:00Z\"},\"attempt_id\":\"att_01J00000000000000000000001\",\"adoption_state\":\"adopted\"}",
+   "name": "execution_binding/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "execution_binding"
+   },
+   "input": "{\n  \"adoption_state\": \"adopted\",\n  \"attempt_id\": \"att_01J00000000000000000000001\",\n  \"cancellation_acknowledgement\": {\n    \"acknowledged_at\": \"2026-08-01T00:02:00Z\",\n    \"acknowledgement_id\": \"ack-synthetic-1\",\n    \"authority_evidence_digest\": \"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\n    \"execution_request_digest\": \"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\n    \"execution_request_id\": \"req_01J00000000000000000000001\",\n    \"kind\": \"terminated\",\n    \"session_id\": \"session-synthetic-1\",\n    \"termination_request_id\": \"req_01J00000000000000000000002\"\n  },\n  \"cancellation_state\": \"acknowledged_terminated\",\n  \"cancellation_unresolved\": null,\n  \"coven_contract_version\": \"coven.execution.v1\",\n  \"coven_session_id\": \"session-synthetic-1\",\n  \"event_cursor\": \"cursor-0007\",\n  \"familiar_snapshot_id\": \"ids_01J00000000000000000000002\",\n  \"previous_revision_digest\": \"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\n  \"project_id\": \"project:synthetic-1\",\n  \"request_created_at\": \"2026-08-01T00:00:00Z\",\n  \"request_digest\": \"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\n  \"request_id\": \"req_01J00000000000000000000001\",\n  \"request_valid_until\": \"2026-08-01T00:10:00Z\",\n  \"revision\": 2,\n  \"revision_created_at\": \"2026-08-01T00:02:30Z\",\n  \"schema_version\": \"psyche.execution_binding.v1\",\n  \"terminal_state\": \"terminated\",\n  \"termination_reason_code\": \"operator_requested\",\n  \"termination_request\": {\n    \"created_at\": \"2026-08-01T00:01:00Z\",\n    \"termination_request_id\": \"req_01J00000000000000000000002\",\n    \"valid_until\": \"2026-08-01T00:05:00Z\"\n  }\n}\n",
+   "name": "execution_binding/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"ambiguity\":\"adoption_unknown\",\"attempt_id\":\"att_01J00000000000000000000002\",\"fence_token\":\"fence-0001\",\"lease_id\":\"lease:synthetic-1\",\"operator_disposition\":\"reconcile\",\"reconciliation_count\":2,\"recovery_id\":\"rcv_01J00000000000000000000001\",\"schema_version\":\"psyche.recovery.v2\"}",
+   "name": "recovery/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"ambiguity\":\"adoption_unknown\",\"attempt_id\":\"att_01J00000000000000000000002\",\"fence_token\":\"fence-0001\",\"lease_id\":\"lease:synthetic-1\",\"operator_disposition\":\"reconcile\",\"reconciliation_count\":2,\"recovery_id\":\"rcv_01J00000000000000000000001\",\"schema_version\":\"psyche.recovery.v0\"}",
+   "name": "recovery/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "recovery"
+   },
+   "input": "{\"ambiguity\":\"adoption_unknown\",\"attempt_id\":\"att_01J00000000000000000000002\",\"fence_token\":\"fence-0001\",\"lease_id\":\"lease:synthetic-1\",\"operator_disposition\":\"reconcile\",\"reconciliation_count\":2,\"recovery_id\":\"rcv_01J00000000000000000000001\",\"schema_version\":\"psyche.recovery.v1\",\"zz_unknown_field\":true}",
+   "name": "recovery/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "recovery"
+   },
+   "input": "{\"schema_version\":\"psyche.recovery.v1\",\"recovery_id\":\"rcv_01J00000000000000000000001\",\"reconciliation_count\":2,\"operator_disposition\":\"reconcile\",\"lease_id\":\"lease:synthetic-1\",\"fence_token\":\"fence-0001\",\"attempt_id\":\"att_01J00000000000000000000002\",\"ambiguity\":\"adoption_unknown\"}",
+   "name": "recovery/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "recovery"
+   },
+   "input": "{\n  \"ambiguity\": \"adoption_unknown\",\n  \"attempt_id\": \"att_01J00000000000000000000002\",\n  \"fence_token\": \"fence-0001\",\n  \"lease_id\": \"lease:synthetic-1\",\n  \"operator_disposition\": \"reconcile\",\n  \"reconciliation_count\": 2,\n  \"recovery_id\": \"rcv_01J00000000000000000000001\",\n  \"schema_version\": \"psyche.recovery.v1\"\n}\n",
+   "name": "recovery/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"decision\":\"approved\",\"expires_at\":\"2026-08-01T00:30:00Z\",\"node_id\":\"nod_01J00000000000000000000002\",\"requester_principal_id\":\"principal:synthetic-1\",\"schema_version\":\"psyche.approval.v2\"}",
+   "name": "approval/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"decision\":\"approved\",\"expires_at\":\"2026-08-01T00:30:00Z\",\"node_id\":\"nod_01J00000000000000000000002\",\"requester_principal_id\":\"principal:synthetic-1\",\"schema_version\":\"psyche.approval.v0\"}",
+   "name": "approval/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "approval"
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"decision\":\"approved\",\"expires_at\":\"2026-08-01T00:30:00Z\",\"node_id\":\"nod_01J00000000000000000000002\",\"requester_principal_id\":\"principal:synthetic-1\",\"schema_version\":\"psyche.approval.v1\",\"zz_unknown_field\":true}",
+   "name": "approval/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "approval"
+   },
+   "input": "{\"schema_version\":\"psyche.approval.v1\",\"requester_principal_id\":\"principal:synthetic-1\",\"node_id\":\"nod_01J00000000000000000000002\",\"expires_at\":\"2026-08-01T00:30:00Z\",\"decision\":\"approved\",\"approval_id\":\"apr_01J00000000000000000000001\"}",
+   "name": "approval/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "approval"
+   },
+   "input": "{\n  \"approval_id\": \"apr_01J00000000000000000000001\",\n  \"decision\": \"approved\",\n  \"expires_at\": \"2026-08-01T00:30:00Z\",\n  \"node_id\": \"nod_01J00000000000000000000002\",\n  \"requester_principal_id\": \"principal:synthetic-1\",\n  \"schema_version\": \"psyche.approval.v1\"\n}\n",
+   "name": "approval/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 2,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"approved_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"authority_evidence_digest\":\"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\"decision\":\"approved\",\"node_id\":\"nod_01J00000000000000000000002\",\"responded_at\":\"2026-08-01T00:10:00Z\",\"responder_principal_id\":\"principal:synthetic-2\",\"schema_version\":\"psyche.approval_response.v2\",\"scope_digest\":\"sha256:5555555555555555555555555555555555555555555555555555555555555555\"}",
+   "name": "approval_response/unknown_major_v2"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"approved_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"authority_evidence_digest\":\"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\"decision\":\"approved\",\"node_id\":\"nod_01J00000000000000000000002\",\"responded_at\":\"2026-08-01T00:10:00Z\",\"responder_principal_id\":\"principal:synthetic-2\",\"schema_version\":\"psyche.approval_response.v0\",\"scope_digest\":\"sha256:5555555555555555555555555555555555555555555555555555555555555555\"}",
+   "name": "approval_response/downgrade_major_v0"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "document",
+    "result": "rejected",
+    "schema": "approval_response"
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"approved_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"authority_evidence_digest\":\"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\"decision\":\"approved\",\"node_id\":\"nod_01J00000000000000000000002\",\"responded_at\":\"2026-08-01T00:10:00Z\",\"responder_principal_id\":\"principal:synthetic-2\",\"schema_version\":\"psyche.approval_response.v1\",\"scope_digest\":\"sha256:5555555555555555555555555555555555555555555555555555555555555555\",\"zz_unknown_field\":true}",
+   "name": "approval_response/unknown_field"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "approval_response"
+   },
+   "input": "{\"scope_digest\":\"sha256:5555555555555555555555555555555555555555555555555555555555555555\",\"schema_version\":\"psyche.approval_response.v1\",\"responder_principal_id\":\"principal:synthetic-2\",\"responded_at\":\"2026-08-01T00:10:00Z\",\"node_id\":\"nod_01J00000000000000000000002\",\"decision\":\"approved\",\"authority_evidence_digest\":\"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\"approved_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"approval_id\":\"apr_01J00000000000000000000001\"}",
+   "name": "approval_response/reordered_keys"
+  },
+  {
+   "expect": {
+    "result": "canonicalizes",
+    "vector": "approval_response"
+   },
+   "input": "{\n  \"approval_id\": \"apr_01J00000000000000000000001\",\n  \"approval_response_id\": \"aps_01J00000000000000000000001\",\n  \"approved_action_digest\": \"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\n  \"authority_evidence_digest\": \"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\n  \"decision\": \"approved\",\n  \"node_id\": \"nod_01J00000000000000000000002\",\n  \"responded_at\": \"2026-08-01T00:10:00Z\",\n  \"responder_principal_id\": \"principal:synthetic-2\",\n  \"schema_version\": \"psyche.approval_response.v1\",\n  \"scope_digest\": \"sha256:5555555555555555555555555555555555555555555555555555555555555555\"\n}\n",
+   "name": "approval_response/whitespace"
+  },
+  {
+   "expect": {
+    "code": "unknown_enum_value",
+    "field": "decision",
+    "result": "rejected",
+    "schema": "approval_response"
+   },
+   "input": "{\"approval_id\":\"apr_01J00000000000000000000001\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"approved_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"authority_evidence_digest\":\"sha256:6666666666666666666666666666666666666666666666666666666666666666\",\"decision\":\"widened_state\",\"node_id\":\"nod_01J00000000000000000000002\",\"responded_at\":\"2026-08-01T00:10:00Z\",\"responder_principal_id\":\"principal:synthetic-2\",\"schema_version\":\"psyche.approval_response.v1\",\"scope_digest\":\"sha256:5555555555555555555555555555555555555555555555555555555555555555\"}",
+   "name": "approval_response/unknown_state"
+  },
+  {
+   "expect": {
+    "code": "unknown_schema",
+    "result": "rejected"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.unregistered_kind.v1\",\"state\":\"waiting_evidence\",\"version\":4}",
+   "name": "global/unknown_schema_kind"
+  },
+  {
+   "expect": {
+    "code": "unsupported_major",
+    "found": 0,
+    "result": "rejected",
+    "supported": 1
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.vx\",\"state\":\"waiting_evidence\",\"version\":4}",
+   "name": "global/malformed_major"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "schema_version",
+    "result": "rejected",
+    "schema": "error"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"state\":\"waiting_evidence\",\"version\":4}",
+   "name": "global/missing_schema_version"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "json",
+    "result": "rejected",
+    "schema": "error"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"waiting_evidence\",\"version\":4,\"schema_version\":\"psyche.graph.v1\"}",
+   "name": "global/duplicate_key"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "json",
+    "result": "rejected",
+    "schema": "error"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"waiting_evidence\",\"version\":4}{}",
+   "name": "global/trailing_data"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "json",
+    "result": "rejected",
+    "schema": "error"
+   },
+   "input": "{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"waiting_evidence\",\"version\":4",
+   "name": "global/truncated"
+  },
+  {
+   "expect": {
+    "code": "invalid_shape",
+    "field": "schema_version",
+    "result": "rejected",
+    "schema": "error"
+   },
+   "input": "[{\"graph_id\":\"grf_01J00000000000000000000001\",\"owner_principal_id\":\"principal:synthetic-1\",\"policy_revision\":\"policy:synthetic-rev-1\",\"root_intent_id\":\"int_01J00000000000000000000002\",\"schema_version\":\"psyche.graph.v1\",\"state\":\"waiting_evidence\",\"version\":4}]",
+   "name": "global/not_an_object"
+  },
+  {
+   "expect": {
+    "result": "outside_profile",
+    "schema": "approval_consumption"
+   },
+   "input": "{\"approval_consumption_id\":\"apc_01J00000000000000000000001\",\"approval_id\":\"apr_01J00000000000000000000001\",\"approval_response_id\":\"aps_01J00000000000000000000001\",\"attempt_id\":\"att_01J00000000000000000000001\",\"consumed_action_digest\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"consumed_at\":\"2026-08-01T00:20:00Z\",\"schema_version\":\"psyche.approval_consumption.v1\"}",
+   "name": "global/outside_profile_approval_consumption"
+  },
+  {
+   "expect": {
+    "result": "outside_profile",
+    "schema": "delegation"
+   },
+   "input": "{\"budget_id\":\"bud_01J00000000000000000000004\",\"cancellation_policy\":\"cascade\",\"child_node_id\":\"nod_01J00000000000000000000003\",\"delegation_id\":\"dlg_01J00000000000000000000001\",\"evidence_scope_digest\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"parent_node_id\":\"nod_01J00000000000000000000002\",\"schema_version\":\"psyche.delegation.v1\",\"scope_digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "name": "global/outside_profile_delegation"
+  }
+ ],
+ "format": "psyche.experimental.cave-observation.denials.v1"
+}
