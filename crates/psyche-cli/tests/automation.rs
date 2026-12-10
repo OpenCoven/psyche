@@ -436,6 +436,7 @@ mod unix {
     }
 
     const ROLE_PROFILE: &str = "coven.psyche.role-catalog.v1";
+    #[cfg(target_os = "macos")]
     const ROLE_KEY: &str = "psyche.automation.role-catalog.v1";
     const CATALOG_V1: &str =
         "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e";
