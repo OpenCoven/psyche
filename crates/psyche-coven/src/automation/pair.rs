@@ -123,6 +123,9 @@ pub(super) fn request_profile(request: &Value) -> Result<&'static str> {
             Error::Grant,
         )?;
         Ok(OUTCOME_PROFILE)
+    } else if request.get("profile") == Some(&json!(role_catalog::PROFILE)) {
+        require(role_catalog::is_request(request), Error::Invalid)?;
+        Ok(role_catalog::PROFILE)
     } else if request.get("profile").is_some() {
         exact_keys(request, &["profile", "operation", "text"])?;
         require(

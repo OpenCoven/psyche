@@ -17,7 +17,8 @@
 //!   Both are denials.
 //!
 //! Nothing here verifies signatures, reserves an attempt or dispatches a
-//! worker. The signed packet path does not accept this profile yet.
+//! worker. The signed packet path admits through [`admit`] after both
+//! signatures verify; the runtime does not run this profile yet.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -170,6 +171,11 @@ pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<
     })
 }
 
+/// Whether a request is exactly this profile's shape, for the signed packet path.
+pub(super) fn is_request(request: &Value) -> bool {
+    request_pin(request).is_ok()
+}
+
 fn request_pin(request: &Value) -> Result<Sha256Digest, Refusal> {
     let object = request.as_object().ok_or(Refusal::Invalid)?;
     let keys = ["catalogDigest", "operation", "profile", "text"];
@@ -277,9 +283,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_signed_packet_path_does_not_accept_this_profile_yet() {
-        let request = json!({"profile": PROFILE, "operation": OPERATION, "text": "x",
+    fn the_signed_packet_path_recognizes_exactly_this_request_shape() {
+        let mut request = json!({"profile": PROFILE, "operation": OPERATION, "text": "x",
             "catalogDigest": supported_catalogs()[0].as_str()});
+        assert_eq!(super::super::pair::request_profile(&request), Ok(PROFILE));
+        request["expectedDigest"] = json!(supported_catalogs()[0].as_str());
         assert!(super::super::pair::request_profile(&request).is_err());
     }
 

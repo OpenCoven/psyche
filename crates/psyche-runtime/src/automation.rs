@@ -244,6 +244,11 @@ fn process(
     packet: &Packet,
     action: Action<'_>,
 ) -> Result<Value, Error> {
+    // Role-catalog workers do not run here yet (#127, M4b-2). Refuse before any
+    // store read, reservation or host execution, exactly as an unenrolled pair.
+    if packet.role_catalog().is_some() {
+        return Err(Error::Trust);
+    }
     let terminal = match &action {
         Action::Verify(t) => Some(*t),
         _ => None,
