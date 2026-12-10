@@ -143,7 +143,8 @@ The inventory asks a released profile to include or exclude the execution reques
 | 10 | Deferred | Runtime descriptors, capability and conformance declarations. |
 | 12 | Deferred | Termination acknowledgement and unresolved result as published facts. Their evidence structures stay inside the experimental `execution_binding`. |
 | 14 | Deferred | Result and blob evidence, artifact byte identity and runtime lifetime. |
-| 17–21 | Deferred | Cave interaction, the SDK query profile, the Memory projection, the Docs ledger and Coven automation records. |
+| 17, approval interaction | Deferred | Cave's approval responses, reconnect, cursor resumption and duplicate-reply handling. The read-only observation half was approved on 7 December 2026 for its own experimental profile, `psyche.experimental.cave-observation.v1`, outside this surface. [Owner decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7475644843) · [#138](https://github.com/OpenCoven/psyche/issues/138) |
+| 18–21 | Deferred | The SDK query profile, the Memory projection, the Docs ledger and Coven automation records. |
 
 ## POLICY
 
@@ -158,7 +159,7 @@ The range is a single point: one exact profile, and no span of versions.
 - **Stable set.** The three targets become frozen bytes only at release. After that, changing a vector needs an explicit compatibility decision. [Contribution contract](../../CONTRIBUTING.md)
 - **Experimental kinds.** They sit outside the range. The #50 README has them change by regenerating the vector and re-pinning its literal in one change under R4 review.
 - **Widening.** The support window starts with one qualified exact profile and widens only after each producer and consumer pair is tested. Compatibility is never inferred from a version number alone.
-- **Consumers.** Build is the only downstream client in range. Cave, SDK and Memory are deferred rows, so the profile makes no claim for them.
+- **Consumers.** Build is the only downstream client in range. SDK and Memory are deferred rows, so the profile makes no claim for them. Cave reads a separate experimental observation profile under the same exact-pin policy, and this profile makes no claim for Cave. [Read-only Cave observation](../PROTOCOL-OWNERSHIP.md#read-only-cave-observation)
 
 ### Rollback
 

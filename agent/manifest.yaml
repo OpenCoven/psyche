@@ -56,6 +56,8 @@ risk:
       generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role_catalog -- --nocapture
     - path: profiles/first-build-profile/denials.json
       generator: python3 -I profiles/first-build-profile/make_denials.py
+    - path: profiles/cave-observation/denials.json
+      generator: python3 -I profiles/cave-observation/make_denials.py
   external_side_effects:
     - package-publication
     - release-publication

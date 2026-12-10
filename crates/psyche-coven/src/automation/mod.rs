@@ -3,6 +3,7 @@ mod admission;
 pub mod pair;
 pub mod protected;
 mod retention;
+pub mod role_catalog;
 mod schema;
 mod terminal;
 
@@ -197,6 +198,7 @@ pub struct Packet {
     fresh_until: OffsetDateTime,
     workers: Option<pair::Workers>,
     expectation: Option<String>,
+    role_catalog: Option<role_catalog::Admitted>,
 }
 
 impl Packet {
@@ -242,6 +244,23 @@ impl Packet {
                 && b["producer"]["instanceId"] == pin.producer_instance,
             Error::Trust,
         )?;
+        // Admission runs only after both signatures verify. Every admission
+        // refusal is a grant refusal at this boundary.
+        let role_catalog = if profile == role_catalog::PROFILE {
+            let granted: Vec<String> = serde_json::from_value(b["capabilities"]["granted"].clone())
+                .map_err(|_| Error::Grant)?;
+            Some(
+                role_catalog::admit(r, &i["workerEnrollment"], &granted).map_err(|refusal| {
+                    match refusal {
+                        role_catalog::Refusal::Invalid => Error::Invalid,
+                        role_catalog::Refusal::UnsupportedCatalog
+                        | role_catalog::Refusal::Denied(_) => Error::Grant,
+                    }
+                })?,
+            )
+        } else {
+            None
+        };
         let mut expected = json!({"profile":profile,"audience":AUDIENCE,"producerInstance":pin.producer_instance,
             "invocationKey":b["base"]["adoptionKey"],"requestDigest":wire_digest(r)?,
             "bindingDigest":format!("sha256:{}",text(&b["integrity"],"value")?),
@@ -249,12 +268,23 @@ impl Packet {
         if let Some(workers) = &workers {
             expected["workerEnrollment"] = json!(workers);
         }
+        if role_catalog.is_some() {
+            // Admission decoded every field of the enrollment; nothing unknown remains.
+            expected["workerEnrollment"] = i["workerEnrollment"].clone();
+        }
         for k in CORRELATION {
             expected[k] = b["base"][k].clone();
         }
         require(i == &expected, Error::Conflict)?;
         let operation = text(r, "operation")?;
-        let fresh_until = validate_grant(b, decision, operation, profile, workers.as_ref())?;
+        let fresh_until = validate_grant(
+            b,
+            decision,
+            operation,
+            profile,
+            workers.as_ref(),
+            role_catalog.as_ref(),
+        )?;
         if operation == "retention-report" {
             retention::report(text(r, "text")?)?;
         }
@@ -265,7 +295,13 @@ impl Packet {
             fresh_until,
             workers,
             expectation,
+            role_catalog,
         })
+    }
+
+    /// The admitted role-catalog workers. Absent for every other profile.
+    pub fn role_catalog(&self) -> Option<&role_catalog::Admitted> {
+        self.role_catalog.as_ref()
     }
 
     /// Whether this authority may reserve a previously unseen attempt now.
@@ -350,6 +386,7 @@ fn validate_grant(
     operation: &str,
     profile: &str,
     workers: Option<&pair::Workers>,
+    role_catalog: Option<&role_catalog::Admitted>,
 ) -> Result<OffsetDateTime> {
     let a = &b["authorization"];
     let f = &b["familiar"];
@@ -361,6 +398,10 @@ fn validate_grant(
             workers.descriptor_for(pair::OUTCOME_PROFILE),
         ),
         (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
+        (None, "sha256-then-verify") if profile == role_catalog::PROFILE => (
+            role_catalog::DESCRIPTOR_VERSION,
+            role_catalog.ok_or(Error::Grant)?.descriptor.clone(),
+        ),
         (None, "sha256" | "retention-report") => {
             let version = if operation == "sha256" {
                 "sha256-text.1"

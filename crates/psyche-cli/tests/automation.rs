@@ -435,6 +435,54 @@ mod unix {
         packet
     }
 
+    /// A signed `coven.psyche.role-catalog.v1` packet for catalog v1 (#127, M4b-1).
+    fn role_catalog_packet(case: &Case) -> Value {
+        let profile = "coven.psyche.role-catalog.v1";
+        let catalog = "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e";
+        let executable = |n: char| format!("sha256:{}", n.to_string().repeat(64));
+        let enrollment = json!({"catalogDigest": catalog, "workers": [
+            {"role": "digest", "id": "test:digest", "executableDigest": executable('a'), "familiarRestriction": "unrestricted"},
+            {"role": "verifier", "id": "test:verifier", "executableDigest": executable('b'), "familiarRestriction": "unrestricted"}
+        ]});
+        let descriptor = json!({
+            "profile": profile, "runtime": "psyche", "operation": "sha256-then-verify",
+            "maxTextBytes": 4096, "catalogDigest": catalog,
+            "workers": [
+                {"role": "digest", "enrollment": {"id": "test:digest", "executableDigest": executable('a')},
+                 "capabilities": ["analysis.read"],
+                 "scopes": [{"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
+                             "access": "read", "recursive": false}]},
+                {"role": "verifier", "enrollment": {"id": "test:verifier", "executableDigest": executable('b')},
+                 "capabilities": [], "scopes": []}
+            ]
+        });
+        let mut packet = case.receipt["packet"].clone();
+        let text = packet["request"]["text"].clone();
+        packet["request"] = json!({"profile": profile, "operation": "sha256-then-verify",
+            "text": text, "catalogDigest": catalog});
+        packet["invocation"]["profile"] = json!(profile);
+        packet["invocation"]["workerEnrollment"] = enrollment;
+        let runtime = &mut packet["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("role-catalog.1");
+        runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(&mut packet);
+        packet
+    }
+
+    #[test]
+    fn a_fresh_role_catalog_packet_is_refused_before_any_storage() {
+        let c = Case::new();
+        let p = c.file("packet.json", &role_catalog_packet(&c));
+        for cmd in ["adopt", "lookup"] {
+            assert_eq!(
+                c.call(cmd, Some(&p))["status"],
+                "trust_unavailable",
+                "{cmd}"
+            );
+        }
+        assert!(!c.dir.path().join("data").exists());
+    }
+
     #[cfg(target_os = "macos")]
     fn database_snapshot(source: &Path, dest: &Path) {
         use std::os::unix::fs::PermissionsExt;

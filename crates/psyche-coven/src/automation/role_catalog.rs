@@ -1,0 +1,301 @@
+//! Admission of the experimental `coven.psyche.role-catalog.v1` profile
+//! (#127, M4a; OpenCoven/coven#1964).
+//!
+//! A Coven request pins the orchestration role catalog it was planned against.
+//! The signed invocation enrollment names each worker's role, enrollment,
+//! executable and explicit familiar restriction. Psyche refuses a catalog it
+//! does not support, then derives every authority bound and admits the
+//! workers through [`psyche_core::contracts::role::assignment::admit`]:
+//!
+//! - **Coven grant:** the descriptor Psyche requires Coven to sign commits each
+//!   worker's role ceiling, exactly as the two-lane descriptor does.
+//! - **Delegation and Threads decision:** the capabilities the signed execution
+//!   binding grants the attempt, over the attempt's signed input. Both come
+//!   from that one binding, so neither can widen what the other allows.
+//! - **Familiar restriction:** only the explicit, signed `"unrestricted"`. A
+//!   missing value is a missing bound, and any other value is uninterpretable.
+//!   Both are denials.
+//!
+//! Nothing here verifies signatures, reserves an attempt or dispatches a
+//! worker. The signed packet path admits through [`admit`] after both
+//! signatures verify; the runtime does not run this profile yet.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use psyche_core::contracts::role::assignment::{
+    AdmittedAssignments, AssignmentDenial, AssignmentProposal, FamiliarRestriction, GrantBound,
+    MAX_ASSIGNMENTS, ProposedAssignment, admit as admit_proposal,
+};
+use psyche_core::contracts::role::{ResolvedCatalog, RoleCatalog, RoleDefinition, ScopePolicy};
+use psyche_core::digest::Sha256Digest;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+/// Opt-in invocation profile, shared with the producer's definition.
+pub const PROFILE: &str = "coven.psyche.role-catalog.v1";
+/// Authority descriptor version of this profile.
+pub const DESCRIPTOR_VERSION: &str = "role-catalog.1";
+/// The only operation catalog v1 composes.
+const OPERATION: &str = "sha256-then-verify";
+/// Longest public input, as in every other profile.
+const MAX_TEXT_BYTES: usize = 4096;
+/// The only familiar restriction Psyche interprets today.
+const UNRESTRICTED: &str = "unrestricted";
+
+const CATALOG_V1: &[u8] =
+    include_bytes!("../../../../profiles/orchestration-roles/catalog.v1.json");
+const DIGEST_V1: &[u8] =
+    include_bytes!("../../../../profiles/orchestration-roles/roles/digest.v1.json");
+const VERIFIER_V1: &[u8] =
+    include_bytes!("../../../../profiles/orchestration-roles/roles/verifier.v1.json");
+
+/// Why a role-catalog request was not admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request or enrollment is outside the profile.
+    Invalid,
+    /// Psyche does not support the pinned catalog.
+    UnsupportedCatalog,
+    /// Admission refused the workers. Every denial, ascending.
+    Denied(Vec<AssignmentDenial>),
+}
+
+/// A request admitted under a supported catalog.
+#[derive(Debug, Clone)]
+pub struct Admitted {
+    /// The catalog the request pinned.
+    pub catalog: ResolvedCatalog,
+    /// The admitted set, ready for the role host store.
+    pub assignments: AdmittedAssignments,
+    /// The descriptor Coven must sign for these workers.
+    pub descriptor: Value,
+}
+
+/// One worker the producer enrolled for a role.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Worker {
+    role: String,
+    id: String,
+    executable_digest: String,
+    #[serde(default)]
+    familiar_restriction: Option<String>,
+}
+
+/// The signed enrollment of one role-catalog invocation.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Enrollment {
+    catalog_digest: String,
+    workers: Vec<Worker>,
+}
+
+/// The catalogs Psyche admits under this profile, for the host to advertise.
+pub fn supported_catalogs() -> Vec<Sha256Digest> {
+    catalog_v1()
+        .map(|catalog| catalog.catalog_digest().clone())
+        .into_iter()
+        .collect()
+}
+
+/// The embedded catalog v1. If it ever failed to resolve, no catalog would be
+/// supported and every request would be refused: admission fails closed.
+fn catalog_v1() -> Option<&'static ResolvedCatalog> {
+    static CATALOG: OnceLock<Option<ResolvedCatalog>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            let mut definitions = Vec::new();
+            for bytes in [DIGEST_V1, VERIFIER_V1] {
+                definitions.push(RoleDefinition::decode_canonical(bytes).ok()?);
+            }
+            RoleCatalog::decode_canonical(CATALOG_V1)
+                .ok()?
+                .resolve(&definitions)
+                .ok()
+        })
+        .as_ref()
+}
+
+fn supported(digest: &Sha256Digest) -> Option<&'static ResolvedCatalog> {
+    catalog_v1().filter(|catalog| catalog.catalog_digest() == digest)
+}
+
+/// Admits a role-catalog request, its signed enrollment and the capabilities
+/// the signed execution binding grants the attempt.
+pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<Admitted, Refusal> {
+    let pin = request_pin(request)?;
+    let enrollment = enrollment_of(enrollment, &pin)?;
+    let catalog = supported(&pin).ok_or(Refusal::UnsupportedCatalog)?;
+    let attempt = GrantBound {
+        capabilities: granted.to_vec(),
+        scope: if granted.is_empty() {
+            ScopePolicy::None
+        } else {
+            ScopePolicy::SignedInputRead
+        },
+    };
+    let assignments = enrollment
+        .workers
+        .iter()
+        .map(|worker| ProposedAssignment {
+            role: worker.role.clone(),
+            enrollment: worker.id.clone(),
+            // The Psyche runtime declares no optional behavior.
+            runtime_behaviors: Vec::new(),
+            coven_grant: catalog.get(&worker.role).map(|role| GrantBound {
+                capabilities: role.grant_ceiling.capabilities.clone(),
+                scope: role.grant_ceiling.scope,
+            }),
+            delegation: Some(attempt.clone()),
+            threads_decision: Some(attempt.clone()),
+            familiar: worker
+                .familiar_restriction
+                .as_deref()
+                .map(|value| match value {
+                    UNRESTRICTED => FamiliarRestriction::Unrestricted,
+                    _ => FamiliarRestriction::Uninterpretable,
+                }),
+        })
+        .collect();
+    let proposal = AssignmentProposal {
+        catalog_digest: pin.clone(),
+        assignments,
+    };
+    let assignments = admit_proposal(catalog, &proposal).map_err(Refusal::Denied)?;
+    let descriptor = descriptor(catalog, &enrollment)?;
+    Ok(Admitted {
+        catalog: catalog.clone(),
+        assignments,
+        descriptor,
+    })
+}
+
+/// Whether a request is exactly this profile's shape, for the signed packet path.
+pub(super) fn is_request(request: &Value) -> bool {
+    request_pin(request).is_ok()
+}
+
+fn request_pin(request: &Value) -> Result<Sha256Digest, Refusal> {
+    let object = request.as_object().ok_or(Refusal::Invalid)?;
+    let keys = ["catalogDigest", "operation", "profile", "text"];
+    let valid = object.len() == keys.len()
+        && keys.iter().all(|key| object.contains_key(*key))
+        && request["profile"] == PROFILE
+        && request["operation"] == OPERATION
+        && request["text"]
+            .as_str()
+            .is_some_and(|text| text.len() <= MAX_TEXT_BYTES);
+    if !valid {
+        return Err(Refusal::Invalid);
+    }
+    digest(&request["catalogDigest"]).ok_or(Refusal::Invalid)
+}
+
+fn enrollment_of(value: &Value, pin: &Sha256Digest) -> Result<Enrollment, Refusal> {
+    let enrollment: Enrollment =
+        serde_json::from_value(value.clone()).map_err(|_| Refusal::Invalid)?;
+    let same_catalog = Sha256Digest::parse(&enrollment.catalog_digest).is_ok_and(|d| &d == pin);
+    let workers = &enrollment.workers;
+    if !same_catalog || workers.is_empty() || workers.len() > MAX_ASSIGNMENTS {
+        return Err(Refusal::Invalid);
+    }
+    // Each enrollment runs exactly one executable, and each executable stands
+    // behind exactly one enrollment, as in the two-lane pair.
+    let mut executable_of = BTreeMap::new();
+    let mut enrollment_of = BTreeMap::new();
+    for worker in workers {
+        if !known_id(&worker.id) || digest(&json!(worker.executable_digest)).is_none() {
+            return Err(Refusal::Invalid);
+        }
+        let executable = executable_of
+            .entry(worker.id.as_str())
+            .or_insert(worker.executable_digest.as_str());
+        let id = enrollment_of
+            .entry(worker.executable_digest.as_str())
+            .or_insert(worker.id.as_str());
+        if *executable != worker.executable_digest || *id != worker.id {
+            return Err(Refusal::Invalid);
+        }
+    }
+    Ok(enrollment)
+}
+
+/// The descriptor Coven signs: each admitted worker with exactly its role
+/// ceiling, ordered by role and then enrollment.
+fn descriptor(catalog: &ResolvedCatalog, enrollment: &Enrollment) -> Result<Value, Refusal> {
+    let mut workers: Vec<&Worker> = enrollment.workers.iter().collect();
+    workers.sort_by(|a, b| (&a.role, &a.id).cmp(&(&b.role, &b.id)));
+    let workers = workers
+        .into_iter()
+        .map(|worker| {
+            let role = catalog.get(&worker.role).ok_or(Refusal::Invalid)?;
+            let scopes = match role.grant_ceiling.scope {
+                ScopePolicy::None => json!([]),
+                ScopePolicy::SignedInputRead => json!([
+                    {"kind":"filesystem","root":"project","path":"psyche-input.txt","access":"read","recursive":false}
+                ]),
+            };
+            let mut entry = Map::new();
+            entry.insert("role".into(), json!(worker.role));
+            entry.insert(
+                "enrollment".into(),
+                json!({"id": worker.id, "executableDigest": worker.executable_digest}),
+            );
+            entry.insert(
+                "capabilities".into(),
+                json!(role.grant_ceiling.capabilities),
+            );
+            entry.insert("scopes".into(), scopes);
+            Ok(Value::Object(entry))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    Ok(json!({
+        "profile": PROFILE,
+        "runtime": "psyche",
+        "operation": OPERATION,
+        "maxTextBytes": MAX_TEXT_BYTES,
+        "catalogDigest": catalog.catalog_digest().as_str(),
+        "workers": workers,
+    }))
+}
+
+fn digest(value: &Value) -> Option<Sha256Digest> {
+    let text = value.as_str()?;
+    let hex = text.strip_prefix("sha256:")?;
+    let lower = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    lower.then(|| Sha256Digest::parse(text).ok()).flatten()
+}
+
+/// The pair's enrollment identity rule: 1–128 bytes of `[A-Za-z0-9-._:]`.
+fn known_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:".contains(&byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_signed_packet_path_recognizes_exactly_this_request_shape() {
+        let mut request = json!({"profile": PROFILE, "operation": OPERATION, "text": "x",
+            "catalogDigest": supported_catalogs()[0].as_str()});
+        assert_eq!(super::super::pair::request_profile(&request), Ok(PROFILE));
+        request["expectedDigest"] = json!(supported_catalogs()[0].as_str());
+        assert!(super::super::pair::request_profile(&request).is_err());
+    }
+
+    #[test]
+    fn the_embedded_catalog_is_catalog_v1() {
+        assert_eq!(
+            supported_catalogs()[0].as_str(),
+            "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e"
+        );
+    }
+}
