@@ -102,19 +102,24 @@ rm -f "$WORK/resp.json"
 echo "broker: installation token for psyche minted (expires $expires)" >&2
 
 # 4. Run one controller command with only this token in scope.
-#    On INT/TERM, send TERM to the controller and wait for it to exit before revoking.
-#    The signal reaches the python process only: a `gh api` call it already started can
-#    still finish, or fail against the revoked token, after that. This script does not
-#    recover an interrupted merge; the operator runs `recover` afterwards.
+#    The controller runs in its own process group, so the `gh api` calls it starts can be
+#    found after it exits. On INT/TERM, send TERM to the controller only, then wait until
+#    every process in the group has exited before revoking: a request already in flight
+#    (a merge, say) finishes with a valid token instead of being cut off mid-write. This
+#    script does not recover an interrupted merge; the operator runs `recover` afterwards.
 unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 cd "$SOURCE"
+set -m   # job control: the background job gets its own process group, led by $child
 GH_TOKEN="$TOKEN" python3 "$CONTROLLER" "$@" &
 child=$!
-forward() { kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit "$1"; }
-trap 'forward 130' INT   # background jobs ignore SIGINT in non-interactive bash, so send TERM
+set +m
+drain() { while kill -0 -- "-$child" 2>/dev/null; do sleep 0.1; done; }
+forward() { kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; drain; exit "$1"; }
+trap 'forward 130' INT   # the controller's own group gets no terminal SIGINT, so send TERM
 trap 'forward 143' TERM
 set +e
 wait "$child"
 rc=$?
 set -e
+drain
 exit "$rc"   # the EXIT trap revokes the token

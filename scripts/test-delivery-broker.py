@@ -32,6 +32,14 @@ with open(out + ".tmp", "w") as f:
     json.dump({"argv": sys.argv[1:], "GH_TOKEN": os.environ.get("GH_TOKEN"),
                "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN"), "pid": os.getpid()}, f)
 os.replace(out + ".tmp", out)
+if os.environ.get("BROKER_TEST_GH_CALL"):
+    # Like the real controller blocked in subprocess.run(["gh", ...]): a child that is
+    # still mid-request when the controller is stopped, and records when it finished.
+    import subprocess
+    done = os.environ["BROKER_TEST_GH_CALL"]
+    subprocess.run([sys.executable, "-c",
+                    "import os, sys, time; open(sys.argv[1] + '.started', 'w').close(); "
+                    "time.sleep(1.5); open(sys.argv[1], 'w').write(str(os.getpid()))", done])
 if os.environ.get("BROKER_TEST_SLEEP"):
     time.sleep(60)
 sys.exit(int(os.environ.get("BROKER_TEST_EXIT", "0")))
@@ -57,6 +65,7 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.server.calls.append(("DELETE", self.path, self.headers.get("Authorization"), b""))
+        self.server.on_delete()
         self.send_response(204)
         self.end_headers()
 
@@ -91,6 +100,7 @@ class BrokerTests(unittest.TestCase):
                          "permissions": dict(PERMISSIONS),
                          "repositories": [{"full_name": "OpenCoven/psyche"}]}
         self.server.token_response = lambda: self.response
+        self.server.on_delete = lambda: None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -224,6 +234,33 @@ class BrokerTests(unittest.TestCase):
                     os.kill(child, 0)
                 self.assertEqual(self.methods(), ["POST", "DELETE"])
                 self.assert_clean()
+
+    def test_termination_waits_for_in_flight_gh_call_before_revoking(self):
+        done = self.dir / "gh-call-done"
+        started = Path(str(done) + ".started")
+        for sig, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            with self.subTest(sig=sig):
+                self.server.calls.clear()
+                done.unlink(missing_ok=True)
+                started.unlink(missing_ok=True)
+                seen = []
+                self.server.on_delete = lambda: seen.append(done.exists())
+                broker = subprocess.Popen(["bash", str(BROKER), "merge"],
+                                          env=self.env(BROKER_TEST_GH_CALL=str(done)),
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                deadline = time.time() + 30
+                while not started.exists() and time.time() < deadline:
+                    time.sleep(0.02)
+                broker.send_signal(sig)
+                self.assertEqual(broker.wait(timeout=30), code)
+                broker.stdout.close()
+                broker.stderr.close()
+                self.assertEqual(self.methods(), ["POST", "DELETE"])
+                # The in-flight call had finished when the token was revoked.
+                self.assertEqual(seen, [True])
+                self.assert_clean()
+        done.unlink(missing_ok=True)
+        started.unlink(missing_ok=True)
 
     def test_broker_mode_is_executable(self):
         self.assertTrue(BROKER.stat().st_mode & stat.S_IXUSR)
