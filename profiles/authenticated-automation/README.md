@@ -86,6 +86,27 @@ python3 -B profiles/authenticated-automation/qualify_protected.py --coven "$COVE
 python3 -B profiles/authenticated-automation/qualify_protected.py --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" --expiry-only
 ```
 
+## Admit each worker assignment
+
+For a pair execution the host permit admits the reservation and enters no worker. Before each worker, Psyche writes one request on the private child channel and waits for one answer.
+
+```json
+{"status":"worker_admission_challenge","nonce":"<64 lowercase hex>","executionId":"psyche-execution:<ULID>","role":"digest","assignmentDigest":"sha256:<hex>","dependency":null}
+```
+
+`role` is `digest` or `verifier`. `assignmentDigest` is the worker's existing assignment digest, which already commits the profile, execution, attempt, signed request, binding, enrolled grant and predecessor. `dependency` is `null` for the digest worker and the retained digest outcome for the verifier. Coven answers with a `coven.psyche.worker-admission.v1` permit signed by the dispatch-authority key in its own signature domain, `opencoven:coven-psyche-worker-admission:v1`. The permit repeats the host permit's issuer, audience, attempt, invocation key and digest, binding digest and request digest, and names the nonce, execution, role, assignment, dependency and issuance time.
+
+Psyche accepts only the exact permit for the assignment it asked about. It refuses the host permit, a host-domain signature, a permit for the other role, assignment, dependency or execution, a replayed first-lane permit and a wrong nonce. The permit expires after ten seconds or earlier at the grant, familiar or key boundary, and Psyche rechecks it inside the worker's reservation and again at entry. A worker whose admission is withheld, unanswered, malformed or expired never enters. The execution then reports `indeterminate` with its execution ID. Later deliveries reopen the original mapping and never ask again, so a withheld verifier stays at zero entries after restart, including with `allowFresh = false`.
+
+The original pair, `coven.psyche.two-lane-digest.v2` and `coven.psyche.role-catalog.v1` all use this exchange. A role-catalog lane is admitted under the binding its first admission recorded. The single-digest profile is unchanged. `pair-host-count` advertises `workerAdmission: coven.psyche.worker-admission.v1`. No store schema, record, digest or denial code changes.
+
+Install a producer that implements the exchange before this host. An earlier producer closes the channel after the host permit, so a fresh pair execution against it reports `indeterminate` with both entry counts at zero. Existing mappings, results and receipts read as before. To roll back, reinstall the previous Psyche. A producer that implements the exchange uses the earlier single-permit pair exchange with a host that does not advertise `workerAdmission`.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker
+cargo test --locked -p psyche-cli --test automation admission
+```
+
 ## Compatibility and rollback
 
 Existing operator commands and the main Psyche database continue to use their original schemas. The exchange creates two version-1 adjuncts under the private `data_dir`, `automation.sqlite3` and `automation-host.sqlite3`. Initialization is transactional. Unknown schema versions, foreign tables, incomplete schemas and mismatched commitments fail closed. Set `allowFresh = false` to stop new reservations while retaining the read paths. Stop both programs before taking a consistent backup of both adjuncts, their SQLite sidecars, the producer store and the owner trust configuration. Restore a matched checkpoint into a new private data directory. Preserve indeterminate attempts for reconciliation.
@@ -273,3 +294,22 @@ done
 - `control` holds the same commit and releases it without a kill. The dispatch completes normally.
 
 Add `--expectation mismatch` on a pair that implements the outcome profile to hold the terminal failure write instead. A failure whose write was interrupted stays `indeterminate`. It becomes a terminal failure only once the authenticated outcome is committed. Containment of a worker that survives its host remains with the execution host. [Scenario table](../../conformance/automation-adoption/SCENARIOS.md) · [Outcome runner](qualify_outcome.py) · [Interruption runner](qualify_interrupt.py)
+
+## Qualify an owner stop on the installed pair
+
+`qualify_stop.py` sends the owner's `coven.automations.attempt.cancel.v1` for the exact attempt at three points of a live pair execution. It needs a pair that implements worker admission, and it is macOS only like the runners above. It holds each point from its own process with a signal or a SQLite write lock on the worker ledger. The binaries run unmodified and the runner grants nothing.
+
+```sh
+for scenario in before between race; do
+  python3 -B profiles/authenticated-automation/qualify_stop.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+done
+```
+
+- `before` stops the Psyche process before it prints its host challenge. The stop commits as `CANCEL_PENDING`, the producer withholds the host permit and both entry counts stay zero. The same stop then answers `cancelled`, and reconciliation reports `confirmed_no_entry`. After restart with fresh admission disabled the answers are the same, there is no mapping and no receipt.
+- `between` stops the digest worker after its entry commits. The stop commits while that worker is still running, with counts `[1, 0]`. The producer withholds the verifier's admission and the dispatch answers `CANCEL_PENDING`. The digest claim, entry and result are retained, and no verifier claim exists. The execution stays `indeterminate` and the stop stays pending through reopen, restart with fresh admission disabled and complete restore. Dispatch replay is refused and the verifier count stays zero.
+- `race` holds the verifier's terminal write after both workers were admitted, commits the stop and releases the write. Exactly one outcome is retained. The producer settles it on the original attempt, the receipt verifies after restart and complete restore, and a later stop is refused with `ILLEGAL_TRANSITION`.
+
+`--case rollback` takes `--previous-coven` and `--previous-psyche` and sends no stop. The candidate pair settles one single-digest and one pair receipt through worker admission. The previous pair is then started on a copy of that home. It must reopen and verify both receipts with unchanged entry and attempt counts, and the candidate pair must read them again afterwards. A producer store that holds an owner stop is not covered: an earlier producer refuses that store, as the producer's contract states.
+
+A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)

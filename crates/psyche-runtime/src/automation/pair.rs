@@ -1,8 +1,8 @@
 //! Installed opt-in pair with worker process evidence separate from receipt storage.
 use super::pair_worker::{self as io_wire, Entry, Input, Outcome, Output, Role};
-use super::{Association, Error, Packet, Permit, canonical_bytes};
+use super::{Association, Error, LiveExchange, Packet, canonical_bytes};
 use psyche_core::digest::digest;
-use psyche_coven::automation::{Challenge, pair::Workers, role_catalog};
+use psyche_coven::automation::{Assignment, Challenge, WorkerPermit, pair::Workers, role_catalog};
 use psyche_store::automation::pair::{self as db, Worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -298,16 +298,28 @@ fn enrollments(packet: &Packet) -> Result<[Vec<u8>; 2], Error> {
     ])
 }
 
+/// Asks the live producer to admit one worker assignment and verifies its signed reply.
+/// The producer serializes this decision with an owner stop, so a stop that commits first
+/// withholds the reply and the worker is never reserved or entered.
+fn admit(
+    exchange: LiveExchange,
+    packet: &Packet,
+    assignment: &Assignment<'_>,
+) -> Result<WorkerPermit, Error> {
+    let challenge = Challenge::new()?;
+    let raw = exchange(&challenge.worker_frame(assignment))?;
+    Ok(challenge.answer_worker(packet, &raw, assignment, OffsetDateTime::now_utc())?)
+}
+
 pub(super) fn launch(
     dir: &Path,
     execution: &str,
     association: &Association<'_>,
     packet: &Packet,
-    permit: &Permit,
     installation: &Installation,
+    exchange: LiveExchange,
 ) -> Result<(), Error> {
     let [digest_worker, verifier_worker] = enrollments(packet)?;
-    let fresh = || permit.fresh(packet, OffsetDateTime::now_utc());
     let text = std::str::from_utf8(packet.input()?).map_err(|_| Error::Host)?;
     let outcome_profile = packet
         .expected_digest()
@@ -319,6 +331,17 @@ pub(super) fn launch(
         outcome_profile: outcome_profile.clone(),
         expected_digest: None,
     };
+    let admission = admit(
+        exchange,
+        packet,
+        &Assignment {
+            execution,
+            role: "digest",
+            digest: &digest_input.assignment_digest,
+            dependency: None,
+        },
+    )?;
+    let fresh = || admission.fresh(packet, OffsetDateTime::now_utc());
     let claim = db::reserve(
         dir,
         execution,
@@ -348,6 +371,19 @@ pub(super) fn launch(
         outcome_profile,
         expected_digest: packet.expected_digest().map(str::to_owned),
     };
+    // The digest lane's admission ended with its retained result. The verifier needs its
+    // own, bound to that exact result.
+    let admission = admit(
+        exchange,
+        packet,
+        &Assignment {
+            execution,
+            role: "verifier",
+            digest: &verifier_input.assignment_digest,
+            dependency: Some(&first_digest),
+        },
+    )?;
+    let fresh = || admission.fresh(packet, OffsetDateTime::now_utc());
     let claim = db::reserve(
         dir,
         execution,

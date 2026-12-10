@@ -155,8 +155,10 @@ impl Pairs {
     }
 }
 
-/// Bounded challenge/response transport. The signed reply is verified before any reservation.
-pub type LiveExchange = fn(&str) -> Result<Vec<u8>, Error>;
+/// Bounded challenge/response transport. It carries one challenge frame to the live
+/// producer and returns its one signed reply, which is verified before any reservation or
+/// worker assignment.
+pub type LiveExchange = fn(&Value) -> Result<Vec<u8>, Error>;
 
 fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).map_err(|_| Error::Host)
@@ -234,6 +236,7 @@ fn dispatch(
                 "status": "observed", "profile": wire::role_catalog::PROFILE,
                 "audience": wire::AUDIENCE, "freshAdmission": wire::LIVE_PROFILE,
                 "workerEnrollment": enrolled.enrollment,
+                "workerAdmission": wire::WORKER_PROFILE,
                 "supportedCatalogs": catalogs,
                 "counts": counts
             }))
@@ -251,6 +254,7 @@ fn dispatch(
                 "status": "observed", "profile": profile, "audience": wire::AUDIENCE,
                 "freshAdmission": wire::LIVE_PROFILE,
                 "workerEnrollment": config.enrollment,
+                "workerAdmission": wire::WORKER_PROFILE,
                 "counts": counts
             }))
         }
@@ -297,6 +301,8 @@ fn process(
         pin: &pin,
     };
     let mut installation = None;
+    // Only the process that negotiated the fresh reservation can ask for worker admissions.
+    let mut live = None;
     let reservation = match store::lookup(dir, &assoc)? {
         Some(existing) => existing,
         None if !matches!(action, Action::Adopt(_)) => return Err(Error::Missing),
@@ -321,14 +327,17 @@ fn process(
                 return Err(Error::Live);
             };
             let challenge = Challenge::new()?;
-            let raw = exchange(challenge.nonce())?;
+            let raw = exchange(&challenge.frame())?;
             let permit = challenge.answer(packet, &raw, OffsetDateTime::now_utc())?;
+            live = Some(exchange);
             store::reserve(dir, &assoc, permit.bytes(), |ms| {
                 at_millis(ms).is_ok_and(|at| permit.fresh(packet, at))
             })?
         }
     };
     packet.check_original_pin(&reservation.original_pin)?;
+    // The reservation permit admits the execution. For a pair it admits no lane: each
+    // worker assignment below needs its own admission from the live producer.
     let permit = Permit::verify(
         packet,
         &reservation.permit,
@@ -366,16 +375,20 @@ fn process(
                 reservation.continuation.as_ref(),
             )?;
         }
-        if pair::launch(
-            dir,
-            &reservation.execution,
-            &assoc,
-            packet,
-            &permit,
-            installation.as_ref().ok_or(Error::Trust)?,
-        )
-        .is_err()
-        {
+        // A withheld, unanswered or unverifiable admission leaves that lane unentered and
+        // the execution indeterminate. Nothing here retries it.
+        let installation = installation.as_ref().ok_or(Error::Trust)?;
+        let launched = live.ok_or(Error::Live).and_then(|exchange| {
+            pair::launch(
+                dir,
+                &reservation.execution,
+                &assoc,
+                packet,
+                installation,
+                exchange,
+            )
+        });
+        if launched.is_err() {
             return Ok(uncertain(&reservation));
         }
     }
