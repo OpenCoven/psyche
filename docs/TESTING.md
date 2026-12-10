@@ -110,6 +110,32 @@ Linux and macOS. The kit is an experimental prerelease, not a G2 matrix row.
 
 The external intent regression `runner_checks_external_intent_at_the_correct_layer` runs the same binary for an exact vector, invalid JSON, unknown fields, wrong ID prefixes, unsupported majors, duplicate keys and two valid changed byte sequences. It also exercises a repinned schema and a previous kit that predates this command. The archive smoke uses network isolation and requires exit 0 for the exact vector and exit 1 with distinct codes for structural and digest refusals. [Archived consumer instructions](../profiles/first-build-profile/CONSUMER.md#check-a-pinned-intent-record)
 
+## Cave observation profile kit
+
+`crates/psyche-test-support/tests/cave_observation_profile.rs` checks the 42 generated cases in `profiles/cave-observation/denials.json` against `decode_document`. The cases cover:
+
+- unknown and older majors, an unknown field, and two re-spellings that must re-encode, for each of the six selected kinds;
+- a state or decision outside its closed set for `graph`, `graph_node` and `approval_response`;
+- seven global shape and schema rejections;
+- `approval_consumption` and `delegation`, which decode but are outside the profile.
+
+The suite also checks that every state in the task and lane projection decodes in its kind. It then runs the `verify-cave-observation` runner on assembled kits. The intact kit passes. Each of these is refused with its own code:
+
+- tampered, missing, extra or linked members;
+- a widened or narrowed selection;
+- a class other than experimental;
+- a changed or repinned schema or projection;
+- non-canonical, repinned and foreign vectors;
+- older and newer profile majors;
+- widened manifest fields;
+- mismatched provenance;
+- an unapproved target;
+- a laundered denial;
+- a selected kind presented as outside the profile;
+- an identity canonicalization case.
+
+The workflow `.github/workflows/cave-observation-profile.yml` builds the kit on `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. It runs the consumer smoke with networking denied. The kit is an experimental prerelease, not a G2 matrix row.
+
 ## First Build profile producer checks
 
 For #11, replay the signed Familiar Contract fixtures against the experimental Psyche identity snapshot. The same snapshot passes the Draft 2020-12 schema and typed Rust decoder. A separately verified direct-session binding names the same familiar, principal and revision but a different execution target. The correlation check must refuse that substitution. The guide identifies the snapshot fields that still need resolver evidence. [Offline prerequisites and command](../profiles/identity-snapshot-proof/README.md)
@@ -139,6 +165,7 @@ These cover the #11 owner decision of 30 November 2026. None of them is a G2 mat
   - Negative: each denial code is reached. Properties hold that the effective grant is exactly the intersection, separated roles never share an admitted enrollment, an unknown role or missing bound is always denied, and the result does not depend on proposal order. The store refuses a forged set that gives separated roles one enrollment, a changed set for a bound execution, and a set that does not match its catalog. A tampered or oversized stored set, or a dropped trigger, reads as corruption.
   - Crash: `cargo test --locked -p psyche-store --features test-fault-injection --test crash role_binding` aborts before and after the binding commits. After reopening, an uncommitted binding is absent and binds once, and a committed one rebinds unchanged and refuses a changed set.
   - Coven profile: `cargo test --locked -p psyche-coven --test role_catalog_profile` admits the pair through `coven.psyche.role-catalog.v1` to the same pinned set. It refuses an unsupported catalog, a request or enrollment outside the profile, and a missing or uninterpretable familiar restriction, and it never widens a worker past its ceiling.
+  - Signed packets: `cargo test --locked -p psyche-coven --test role_catalog_packet` verifies a re-signed fixture packet and admits the pair. Every admission refusal is `grant_denied`, an out-of-profile enrollment is `invalid_packet`, and the binding must commit the role-catalog descriptor. `cargo test --locked -p psyche-cli --test automation a_fresh_role_catalog_packet` shows the runtime refuses such a packet before any storage.
 - Lease admission (#87): `cargo test --locked -p psyche-store --test lease_admission`.
   - Positive: a renewal chain is admitted, presented and survives restart and prune. A revoked lease frees its node.
   - Negative: the generic paths refuse both kinds. Each of the following is refused with its own code: an epoch conflict, a skipped epoch, a grant while a lease is live, a renewal of a superseded lease, a wider or late renewal, a missing predecessor, a stale, wider or expired presentation, a revocation that does not match its lease, and a second revocation. Of two concurrent grants for one node, exactly one is admitted. The audit reports forked epochs and inconsistent revocations in insertion order.
