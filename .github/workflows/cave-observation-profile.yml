@@ -1,0 +1,72 @@
+name: Experimental Cave observation profile kit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cave-observation-profile.yml'
+      - 'profiles/cave-observation/**'
+      - 'profiles/task-lane-projection/projection.v1.json'
+      - 'schemas/psyche.graph.v1.schema.json'
+      - 'schemas/psyche.graph_node.v1.schema.json'
+      - 'schemas/psyche.execution_binding.v1.schema.json'
+      - 'schemas/psyche.recovery.v1.schema.json'
+      - 'schemas/psyche.approval.v1.schema.json'
+      - 'schemas/psyche.approval_response.v1.schema.json'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'LICENSE'
+      - 'rust-toolchain.toml'
+      - 'docs/G2-SCOPE-EVIDENCE.md'
+permissions:
+  contents: read
+jobs:
+  kit:
+    name: Cave observation kit (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {runner: macos-15, target: aarch64-apple-darwin}
+    env:
+      SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.89.0 --profile minimal --no-self-update
+      - name: Check the generated cases
+        run: python3 -I profiles/cave-observation/make_denials.py --check
+      - name: Build and smoke the locked native kit
+        # The producer must ignore ambient compiler overrides and use the probed Rust toolchain.
+        env:
+          CARGO_BUILD_RUSTC: unintended-compiler-for-kit-test
+          RUSTC_WRAPPER: unintended-wrapper-for-kit-test
+          CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER: unintended-workspace-wrapper-for-kit-test
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: unintended-opt-level-for-kit-test
+        shell: bash
+        run: |
+          # A target linker leaked into the build would fail it.
+          export "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER=unintended-linker-for-kit-test"
+          archive="$RUNNER_TEMP/cave-observation-$TARGET.tar.gz"
+          python3 profiles/cave-observation/kit.py build --source "$SOURCE_COMMIT" --target "$TARGET" --archive "$archive"
+          python3 -c 'import hashlib, pathlib, sys; print("Inner SHA-256:", hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$archive" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the verified experimental kit
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cave-observation-${{ matrix.target }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/cave-observation-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - name: Record download coordinates
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          OUTER_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          echo "Artifact ID: $ARTIFACT_ID, ZIP SHA-256: $OUTER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
