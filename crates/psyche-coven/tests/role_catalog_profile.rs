@@ -120,6 +120,52 @@ fn an_unsupported_catalog_is_refused_before_admission() {
     ));
 }
 
+/// Catalog v2 (#157), as pinned in `profiles/orchestration-roles/README.md`.
+const CATALOG_V2: &str = "sha256:d4a8dc99c987a9fddbc267b1682d3b20c1b0cc0d65b15e877329d89b12acedf1";
+
+#[test]
+fn this_profile_refuses_catalog_v2() {
+    // Catalog v2 lists the working roles. This profile runs only catalog v1's
+    // lanes, so it refuses the real v2 pin like any other unsupported catalog.
+    let on_disk = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../profiles/orchestration-roles/catalog.v2.json"),
+    )
+    .unwrap();
+    let pinned = psyche_core::contracts::role::RoleCatalog::decode_canonical(&on_disk)
+        .unwrap()
+        .digest()
+        .unwrap();
+    assert_eq!(pinned.as_str(), CATALOG_V2);
+
+    let mut request = request();
+    request["catalogDigest"] = json!(CATALOG_V2);
+    let mut enrollment = enrollment();
+    enrollment["catalogDigest"] = json!(CATALOG_V2);
+    assert!(matches!(
+        role_catalog::admit(&request, &enrollment, &granted()),
+        Err(Refusal::UnsupportedCatalog)
+    ));
+    // Naming the working roles under it changes nothing: the pin is refused first.
+    for (worker, role) in enrollment["workers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(["implementer", "reviewer"])
+    {
+        worker["role"] = json!(role);
+    }
+    assert!(matches!(
+        role_catalog::admit(&request, &enrollment, &granted()),
+        Err(Refusal::UnsupportedCatalog)
+    ));
+    assert!(
+        supported_catalogs()
+            .iter()
+            .all(|c| c.as_str() != CATALOG_V2)
+    );
+}
+
 #[test]
 fn a_request_outside_the_profile_is_invalid() {
     let mut cases = Vec::new();
