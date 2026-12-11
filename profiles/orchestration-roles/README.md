@@ -90,6 +90,21 @@ The two-lane descriptor and worker protocol remain the authority for the live pa
 
 `crates/psyche-core/tests/orchestration_role_catalog.rs` generates the catalog and both role files with the same command as the vector and pins all three digests.
 
+## Working roles
+
+`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/). **No catalog lists them yet, so nothing admits, binds or runs them.** Catalog v1 refuses each as `UnlistedDefinition`.
+
+| Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
+|---|---|---|---|---|---|
+| `implementer` | `sha256:a26367d4acffe61019221a89b7fc149a0cba1fd7e812a53b30cc48fd901c1d09` | `analysis.read` over `signed_input_read` | `signed_input` | none | `reviewer` |
+| `reviewer` | `sha256:232266dbd48771a7920d0e872548663faf5c4ffbd032b904295d7478fea931f0` | none | `predecessor_result`, `signed_input` | `implementer` | `implementer` |
+
+The implementer reads the signed input and returns one bounded proposed artifact. It changes nothing outside its own result. The reviewer holds no grant, consumes the signed input and the retained proposal, and approves or rejects it. The reviewer must be a different enrollment from the implementer.
+
+Both definitions use only the v1 vocabulary. The implementer's ceiling equals the digest role's and the reviewer's equals the verifier's, so neither adds authority. A role that writes needs a new scope value, a new schema version and its own owner decision. Each role takes exactly one assignee, owes an entry acknowledgement and a terminal result, and holds for reconciliation.
+
+The same test and command generate both files, and `the_first_working_roles_are_pinned_and_add_no_authority`, `catalog_v1_admits_neither_working_role` and `a_changed_working_role_no_longer_matches_its_pin` hold these rules.
+
 ## Assignment admission
 
 A planner, human or model, may propose who takes which role in one execution. A proposal is never authority. `psyche_core::contracts::role::assignment::admit` checks it against a resolved catalog and returns either the admitted assignments or every structured denial it found ([owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7470338174)). It is a pure function: it reads no clock, store or environment, and the result does not depend on the order of the proposal.
@@ -186,7 +201,7 @@ Until Coven sends `familiarRestriction`, every request is denied.
 - A JSON Schema for the catalog document.
 - Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- Roles beyond catalog v1's two lanes. The runtime runs exactly one digest lane and one verifier lane.
+- A catalog that lists the working roles, and the profile, store and runtime that run them ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
 - The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 
 Rollback is removing the `psyche.automation.role-catalog.v1` enrollment, which refuses fresh role-catalog admissions with `trust_unavailable`. Existing role-catalog executions still reopen and verify without the enrollment. Reverting the code also refuses those packets, and leaves `automation-role-host.sqlite3` and their pair-host evidence unread. No migration exists, and no other profile reads the role host store.

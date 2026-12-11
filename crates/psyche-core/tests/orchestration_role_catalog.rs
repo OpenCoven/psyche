@@ -5,6 +5,9 @@
 //! cross-role rule with a refused case. The two roles reproduce the approved
 //! `coven.psyche.two-lane-digest.v1` pair. `psyche-coven` and `psyche-runtime`
 //! hold them equal to that profile's descriptor and worker protocol.
+//!
+//! It also pins the definitions of the first working roles, `implementer` and
+//! `reviewer` (#157). No catalog lists them yet, so nothing admits them.
 #![allow(clippy::expect_used, clippy::unwrap_used, missing_docs)]
 
 use std::path::PathBuf;
@@ -18,7 +21,7 @@ use serde_json::{Value, json};
 
 const REGENERATE_ENV: &str = "PSYCHE_REGENERATE_ROLE_VECTORS";
 /// Reviewed digests of the canonical bytes of each generated file.
-const PINNED: [(&str, &str); 3] = [
+const PINNED: [(&str, &str); 5] = [
     (
         "catalog.v1.json",
         "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e",
@@ -30,6 +33,14 @@ const PINNED: [(&str, &str); 3] = [
     (
         "roles/verifier.v1.json",
         "sha256:0bfd6d8eb3745125129d2ef983a9eae9b025c3327802e5207cf6433017ebab32",
+    ),
+    (
+        "roles/implementer.v1.json",
+        "sha256:a26367d4acffe61019221a89b7fc149a0cba1fd7e812a53b30cc48fd901c1d09",
+    ),
+    (
+        "roles/reviewer.v1.json",
+        "sha256:232266dbd48771a7920d0e872548663faf5c4ffbd032b904295d7478fea931f0",
     ),
 ];
 
@@ -84,6 +95,54 @@ fn verifier_role() -> RoleDefinition {
     }
 }
 
+/// The first working roles (#157). The implementer proposes and changes nothing, and the
+/// reviewer gates that proposal. Their ceilings are the digest's and the verifier's.
+fn implementer_role() -> RoleDefinition {
+    RoleDefinition {
+        schema_version: SCHEMA_VERSION.to_owned(),
+        key: "implementer".to_owned(),
+        version: 1,
+        purpose: "Produce one bounded proposed artifact from the exact signed input under its inherited bounded read grant.".to_owned(),
+        grant_ceiling: GrantCeiling {
+            capabilities: vec!["analysis.read".to_owned()],
+            scope: ScopePolicy::SignedInputRead,
+        },
+        required_runtime_behaviors: vec![],
+        inputs: vec![RoleInput::SignedInput],
+        evidence_obligations: vec![
+            EvidenceObligation::EntryAcknowledgement,
+            EvidenceObligation::TerminalResult,
+        ],
+        depends_on: vec![],
+        separated_from: vec!["reviewer".to_owned()],
+        cardinality: Cardinality { min: 1, max: 1 },
+        indeterminate_disposition: IndeterminateDisposition::HoldForReconciliation,
+    }
+}
+
+fn reviewer_role() -> RoleDefinition {
+    RoleDefinition {
+        schema_version: SCHEMA_VERSION.to_owned(),
+        key: "reviewer".to_owned(),
+        version: 1,
+        purpose: "Approve or reject the retained proposed artifact against the exact signed input, with no external grant.".to_owned(),
+        grant_ceiling: GrantCeiling {
+            capabilities: vec![],
+            scope: ScopePolicy::None,
+        },
+        required_runtime_behaviors: vec![],
+        inputs: vec![RoleInput::PredecessorResult, RoleInput::SignedInput],
+        evidence_obligations: vec![
+            EvidenceObligation::EntryAcknowledgement,
+            EvidenceObligation::TerminalResult,
+        ],
+        depends_on: vec!["implementer".to_owned()],
+        separated_from: vec!["implementer".to_owned()],
+        cardinality: Cardinality { min: 1, max: 1 },
+        indeterminate_disposition: IndeterminateDisposition::HoldForReconciliation,
+    }
+}
+
 fn entry(role: &RoleDefinition) -> CatalogEntry {
     CatalogEntry {
         key: role.key.clone(),
@@ -114,6 +173,14 @@ fn constructions() -> Vec<(&'static str, Vec<u8>)> {
         (
             "roles/verifier.v1.json",
             verifier_role().canonical_bytes().unwrap(),
+        ),
+        (
+            "roles/implementer.v1.json",
+            implementer_role().canonical_bytes().unwrap(),
+        ),
+        (
+            "roles/reviewer.v1.json",
+            reviewer_role().canonical_bytes().unwrap(),
         ),
     ]
 }
@@ -186,6 +253,89 @@ fn the_pinned_files_resolve_into_the_two_lane_roles() {
         vec!["digest", "verifier"]
     );
     assert_eq!(resolved.catalog_digest(), &catalog.digest().unwrap());
+}
+
+#[test]
+fn the_first_working_roles_are_pinned_and_add_no_authority() {
+    let read = |name: &str| {
+        RoleDefinition::decode_canonical(&std::fs::read(profile().join(name)).unwrap()).unwrap()
+    };
+    let implementer = read("roles/implementer.v1.json");
+    let reviewer = read("roles/reviewer.v1.json");
+    assert_eq!(implementer, implementer_role());
+    assert_eq!(reviewer, reviewer_role());
+
+    // Neither ceiling exceeds the two-lane role it mirrors, and the reviewer holds no grant.
+    assert_eq!(implementer.grant_ceiling, digest_role().grant_ceiling);
+    assert_eq!(reviewer.grant_ceiling, verifier_role().grant_ceiling);
+    assert!(reviewer.grant_ceiling.capabilities.is_empty());
+    assert_eq!(reviewer.grant_ceiling.scope, ScopePolicy::None);
+
+    // The reviewer gates the implementer and may never be the same enrollment.
+    assert_eq!(reviewer.depends_on, vec!["implementer"]);
+    assert_eq!(reviewer.separated_from, vec!["implementer"]);
+    assert_eq!(implementer.separated_from, vec!["reviewer"]);
+    assert!(implementer.depends_on.is_empty());
+    for role in [&implementer, &reviewer] {
+        assert_eq!(role.cardinality, Cardinality { min: 1, max: 1 });
+        assert_eq!(
+            role.indeterminate_disposition,
+            IndeterminateDisposition::HoldForReconciliation
+        );
+    }
+
+    // A catalog of exactly these two resolves, so the pair is closed under its own rules.
+    let pair = catalog_of(&[implementer.clone(), reviewer.clone()]);
+    let resolved = pair
+        .resolve(&[reviewer.clone(), implementer.clone()])
+        .unwrap();
+    assert_eq!(
+        resolved.keys().collect::<Vec<_>>(),
+        vec!["implementer", "reviewer"]
+    );
+}
+
+#[test]
+fn catalog_v1_admits_neither_working_role() {
+    // Catalog v1 lists only the two-lane roles. A definition it does not list is refused,
+    // never ignored, so a v1 reader cannot be handed a working role.
+    for stray in [implementer_role(), reviewer_role()] {
+        let key = stray.key.clone();
+        assert_eq!(
+            catalog().resolve(&[digest_role(), verifier_role(), stray]),
+            Err(CatalogError::UnlistedDefinition { key })
+        );
+    }
+    // A working role cannot stand in for a two-lane role either.
+    assert_eq!(
+        catalog().resolve(&[implementer_role(), reviewer_role()]),
+        Err(CatalogError::UnlistedDefinition {
+            key: "implementer".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_changed_working_role_no_longer_matches_its_pin() {
+    let pair = catalog_of(&[implementer_role(), reviewer_role()]);
+    // Widening the reviewer's ceiling is a different definition, so its pin refuses it.
+    let mut widened = reviewer_role();
+    widened.grant_ceiling = digest_role().grant_ceiling;
+    assert_eq!(
+        pair.resolve(&[implementer_role(), widened]),
+        Err(CatalogError::DigestMismatch {
+            key: "reviewer".to_owned()
+        })
+    );
+    // Dropping the separation on one side is refused as a changed definition too.
+    let mut joined = implementer_role();
+    joined.separated_from = vec![];
+    assert_eq!(
+        pair.resolve(&[joined, reviewer_role()]),
+        Err(CatalogError::DigestMismatch {
+            key: "implementer".to_owned()
+        })
+    );
 }
 
 #[test]
