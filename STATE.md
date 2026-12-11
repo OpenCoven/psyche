@@ -1,5 +1,11 @@
 # Psyche project state
 
+## 11 December 2026 worker timeout and lost effect reply checkpoint
+
+Rows 17 and 18 passed on the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45`. A verifier that outlived its worker deadline after entry left the original attempt `indeterminate` at `[1,1]`, with no receipt and no reassignment, past the grant and run deadlines, across restart and after complete restore with fresh admission disabled. A committed effect whose reply was lost refused every generic retry and a second request. It settled once, from the original result on the original attempt. [Record](docs/ROADMAP.md#2026-12-11-worker-timeout-and-lost-effect-reply-on-the-delivered-pair)
+
+Next: row 15 (termination evidence for a worker that already entered) awaits the owner's contract decision on [#99](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7614332113).
+
 ## 10 December 2026 orchestration roles checkpoint
 
 Psyche's side of issue #127 through M4 is on main. Each PR merged at its exact G2 evidence head, with all 10 required checks and Delivery readiness passing:
