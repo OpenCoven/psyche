@@ -6,6 +6,22 @@ Rows 17 and 18 passed on the delivered pair, Coven `a352c8c3025bf25e21b1672e7848
 
 Next: row 15 (termination evidence for a worker that already entered) awaits the owner's contract decision on [#99](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7614332113).
 
+## 11 December 2026 role-catalog canary checkpoint
+
+Issue #127's M5 passed on the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45`. Coven's side of M4 is OpenCoven/coven#1981 at `fadb57dcc49da7818b10e0510f54f5b8408400f1`: Coven signs the catalog pin and each declared `familiarRestriction`, and validates `psyche.automation.role-catalog-result.v1` against an admitted set it recomputes.
+
+On the delivered pair, both role-catalog lanes are admitted and settle with a verified receipt. An owner stop holds before entry, between the lanes and against a racing completion. A killed terminal write stays `indeterminate`. A result whose dispatch reply was lost recovers on its original execution, attempt and role assignments after restart with fresh admission disabled. Receipts settled by the previous pair, Coven `1deb1286c551868ec17d27bb4d912406b597eff4` and Psyche `c58d2f70acffc3a4848c177a1620f19c1066d4de`, verify byte for byte on the delivered pair. [Canary record](docs/ROADMAP.md#2026-12-11-role-catalog-canary-on-the-delivered-pair) · [Issue record](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7623390049)
+
+The owner decided:
+- M5's new role is the digest and verifier running as catalog-admitted role assignments, with no catalog v2;
+- the lost acknowledgement is the recovery case for a committed result. A kill between the terminal commit and the read-back is not qualified for this profile.
+
+[Role and baseline](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7613731239) · [Recovery case](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7622103427)
+
+The installed runners are `qualify_role.py`, `qualify_role_interrupt.py` and `qualify_m5_upgrade.py`. The #99 lane wrote the role-catalog lane in `qualify_role.py`. [Runner instructions](profiles/authenticated-automation/README.md#qualify-the-role-catalog-pair-on-the-installed-pair)
+
+Next: the owner decides whether #127 closes. Catalog v1 pins only the digest and verifier roles. A first working role needs a cited flow and the owner's approval of its key, grant ceiling and separation rule before any code.
+
 ## 11 December 2026 worker admission checkpoint
 
 The delivered pair is Coven `a352c8c3025bf25e21b1672e784856521d2bf884` (OpenCoven/coven#1885) and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45` (#153). The earlier pair, Coven `671a99a61e63d10343e804970bc9c21597e37d09` and Psyche `c58d2f70acffc3a4848c177a1620f19c1066d4de`, remains the rollback target and reads the delivered pair's receipts.
@@ -154,6 +170,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | [#12 · Protocol ownership](https://github.com/OpenCoven/psyche/issues/12) | BunsDev archived the signed #29 proposal and closed it. The 21-row matrix and its alternatives remain available under #12. Held rows still require their own evidence. [Archive](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7369723706) |
 | [#13 · Build conformance](https://github.com/OpenCoven/psyche/issues/13) | BunsDev deferred inbound surface events for the first Build profile. The installed receipt-binding canary remains reproducible. When Build selects a real inbound adapter, pin its revision and invocation and test the valid 1 MiB event, malformed actor and locator, and oversize event. [Profile decision and canary results](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7369720066) |
 | [#14 · Release readiness](https://github.com/OpenCoven/psyche/issues/14) | The release owner can reproduce the five-host installation and rollback checks from the published #31 archive. It contains two unpublished npm package sets. Support windows, signed release artifacts and provenance are separate decisions. #24 supplied the contributor-file evidence. |
+| [#127 · Orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev recorded M0–M5. The installed canary passed on the delivered pair. The owner decides closure and approves any further role before code. [Canary record](docs/ROADMAP.md#2026-12-11-role-catalog-canary-on-the-delivered-pair) |
 | [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | The protected profile, scenario 12 and scenario 5 are qualified on delivered pairs. No scenario row is open. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair) · [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
 | [#99 · Cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Worker admission and the exact-attempt stop are qualified on the delivered pair. Worker timeout and a lost effect reply follow in #154. A stop after worker entry stays pending until a host termination record exists. [Worker admission record](docs/ROADMAP.md#2026-12-11-worker-admission-on-the-delivered-pair) |
 | [#18 · Automation adapter](https://github.com/OpenCoven/psyche/issues/18) | Psyche and Coven owners must qualify daemon-side adoption, correlation and restart behavior with pinned Familiar and Threads inputs. #27 delivered the local adoption fixtures. #83 delivered the direct daemon controls. The signed candidate pair retained one dispatch and an authenticated receipt across restart. The producer owner is qualifying missing host evidence, interrupted admission and key rotation. [Paired results](https://github.com/OpenCoven/psyche/issues/18#issuecomment-7370036537) · [Producer recovery](https://github.com/OpenCoven/coven/issues/1879#issuecomment-7370037845) |
