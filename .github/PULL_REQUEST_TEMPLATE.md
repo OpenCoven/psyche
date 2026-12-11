@@ -10,6 +10,8 @@ Describe the current behavior and the invariant preserved, and identify the affe
 
 Record the exact head SHA, commands, results, and remaining proof gaps, including unavailable platform evidence. Link relevant CI, downstream canaries, and negative, crash, restart, ambiguity and downgrade cases where relevant. Include sanitized summaries only.
 
+For a downstream canary, identify the producer and consumer revisions, the artifact digest when applicable, and what the consumer observed. Label candidate and delivered runs separately. If the installed check will run after merge, name its owner and link the issue tracking acceptance.
+
 ## Migration and rollback
 
 Describe compatibility, migration, rollback and any approval needed before effects become irreversible.
