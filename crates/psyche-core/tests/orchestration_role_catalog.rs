@@ -7,7 +7,8 @@
 //! hold them equal to that profile's descriptor and worker protocol.
 //!
 //! It also pins the definitions of the first working roles, `implementer` and
-//! `reviewer` (#157). No catalog lists them yet, so nothing admits them.
+//! `reviewer` (#157), and catalog v2, which lists exactly those two. No
+//! profile admits catalog v2 yet, so nothing binds or runs them.
 #![allow(clippy::expect_used, clippy::unwrap_used, missing_docs)]
 
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use serde_json::{Value, json};
 
 const REGENERATE_ENV: &str = "PSYCHE_REGENERATE_ROLE_VECTORS";
 /// Reviewed digests of the canonical bytes of each generated file.
-const PINNED: [(&str, &str); 5] = [
+const PINNED: [(&str, &str); 6] = [
     (
         "catalog.v1.json",
         "sha256:82a3236df417fa7dfa109838c7af48ceebe76aaa0528361a09f32b40e637e19e",
@@ -41,6 +42,10 @@ const PINNED: [(&str, &str); 5] = [
     (
         "roles/reviewer.v1.json",
         "sha256:232266dbd48771a7920d0e872548663faf5c4ffbd032b904295d7478fea931f0",
+    ),
+    (
+        "catalog.v2.json",
+        "sha256:d4a8dc99c987a9fddbc267b1682d3b20c1b0cc0d65b15e877329d89b12acedf1",
     ),
 ];
 
@@ -163,6 +168,18 @@ fn catalog() -> RoleCatalog {
     catalog_of(&[digest_role(), verifier_role()])
 }
 
+/// Catalog v2 (#157): exactly the working roles. Catalog v1 keeps its own pin.
+fn working_catalog() -> RoleCatalog {
+    RoleCatalog {
+        schema_version: CATALOG_SCHEMA_VERSION.to_owned(),
+        catalog_version: 2,
+        roles: [implementer_role(), reviewer_role()]
+            .iter()
+            .map(entry)
+            .collect(),
+    }
+}
+
 fn constructions() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("catalog.v1.json", catalog().canonical_bytes().unwrap()),
@@ -181,6 +198,10 @@ fn constructions() -> Vec<(&'static str, Vec<u8>)> {
         (
             "roles/reviewer.v1.json",
             reviewer_role().canonical_bytes().unwrap(),
+        ),
+        (
+            "catalog.v2.json",
+            working_catalog().canonical_bytes().unwrap(),
         ),
     ]
 }
@@ -293,6 +314,74 @@ fn the_first_working_roles_are_pinned_and_add_no_authority() {
         resolved.keys().collect::<Vec<_>>(),
         vec!["implementer", "reviewer"]
     );
+}
+
+#[test]
+fn catalog_v2_lists_exactly_the_working_roles() {
+    let read = |name: &str| std::fs::read(profile().join(name)).unwrap();
+    let catalog = RoleCatalog::decode_canonical(&read("catalog.v2.json")).unwrap();
+    assert_eq!(catalog, working_catalog());
+    assert_eq!(catalog.catalog_version, 2);
+    let definitions: Vec<RoleDefinition> = ["roles/implementer.v1.json", "roles/reviewer.v1.json"]
+        .iter()
+        .map(|name| RoleDefinition::decode_canonical(&read(name)).unwrap())
+        .collect();
+    let resolved = catalog.resolve(&definitions).unwrap();
+    assert_eq!(
+        resolved.keys().collect::<Vec<_>>(),
+        vec!["implementer", "reviewer"]
+    );
+    assert_eq!(resolved.get("implementer"), Some(&implementer_role()));
+    assert_eq!(resolved.get("reviewer"), Some(&reviewer_role()));
+    assert_eq!(resolved.get("digest"), None);
+    assert_eq!(resolved.get("verifier"), None);
+    assert_eq!(resolved.catalog_digest(), &catalog.digest().unwrap());
+}
+
+#[test]
+fn catalog_v2_admits_neither_two_lane_role() {
+    // A two-lane definition beside the working roles is refused, never ignored.
+    for stray in [digest_role(), verifier_role()] {
+        let key = stray.key.clone();
+        assert_eq!(
+            working_catalog().resolve(&[implementer_role(), reviewer_role(), stray]),
+            Err(CatalogError::UnlistedDefinition { key })
+        );
+    }
+    // The two-lane roles cannot stand in for the working roles.
+    assert_eq!(
+        working_catalog().resolve(&[digest_role(), verifier_role()]),
+        Err(CatalogError::UnlistedDefinition {
+            key: "digest".to_owned()
+        })
+    );
+    // A working role the catalog lists must still arrive.
+    assert_eq!(
+        working_catalog().resolve(&[implementer_role()]),
+        Err(CatalogError::MissingDefinition {
+            key: "reviewer".to_owned()
+        })
+    );
+}
+
+#[test]
+fn catalog_v1_stays_readable_beside_catalog_v2() {
+    let read = |name: &str| std::fs::read(profile().join(name)).unwrap();
+    let v1 = RoleCatalog::decode_canonical(&read("catalog.v1.json")).unwrap();
+    let v2 = RoleCatalog::decode_canonical(&read("catalog.v2.json")).unwrap();
+    // The first catalog is byte for byte the construction it always was.
+    assert_eq!(v1, catalog());
+    assert_eq!(
+        read("catalog.v1.json"),
+        catalog().canonical_bytes().unwrap()
+    );
+    assert_eq!(v1.catalog_version, 1);
+    assert!(v1.resolve(&[digest_role(), verifier_role()]).is_ok());
+    // The two are different pins over disjoint roles, so neither can pass for the other.
+    assert_ne!(v1.digest().unwrap(), v2.digest().unwrap());
+    for entry in &v2.roles {
+        assert!(v1.roles.iter().all(|listed| listed.key != entry.key));
+    }
 }
 
 #[test]
