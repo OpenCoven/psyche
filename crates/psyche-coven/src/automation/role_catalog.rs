@@ -175,6 +175,12 @@ struct Enrollment {
     workers: Vec<Worker>,
 }
 
+/// Whether `enrollment` has exactly the members of a signed role enrollment. Anything
+/// else, such as a worker that carries its own grant, can never be admitted.
+pub(super) fn is_enrollment(enrollment: &Value) -> bool {
+    serde_json::from_value::<Enrollment>(enrollment.clone()).is_ok()
+}
+
 /// The catalogs Psyche admits under this profile, for the host to advertise.
 pub fn supported_catalogs() -> Vec<Sha256Digest> {
     catalog_v1()

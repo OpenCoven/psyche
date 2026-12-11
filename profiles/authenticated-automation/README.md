@@ -233,6 +233,60 @@ cargo test --locked -p psyche-cli --test automation role_catalog
 cargo test --locked -p psyche-coven --test role_catalog_packet
 ```
 
+## Run the working roles
+
+The experimental opt-in `coven.psyche.role-catalog.v2` profile runs catalog v2's `implementer` and `reviewer` roles as two lanes. The implementer proposes, and its result settles only with the reviewer's approval of that exact proposal, from a different enrollment. Admission, the operation and the result are in [the orchestration role profile](../orchestration-roles/README.md#coven-role-catalog-v2-profile).
+
+Enroll the two workers under this profile's own key. The signed enrollment must equal this one exactly. No other enrollment admits this profile, and this one admits no other profile.
+
+```toml
+[extensions."psyche.automation.role-catalog.v2"]
+implementerExecutable = "/absolute/psyche-implementer-worker"
+reviewerExecutable = "/absolute/psyche-reviewer-worker"
+
+[extensions."psyche.automation.role-catalog.v2".enrollment]
+catalogDigest = "sha256:d4a8dc99c987a9fddbc267b1682d3b20c1b0cc0d65b15e877329d89b12acedf1"
+
+[[extensions."psyche.automation.role-catalog.v2".enrollment.workers]]
+role = "implementer"
+id = "<owner-assigned implementer worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+familiarRestriction = "unrestricted"
+
+[[extensions."psyche.automation.role-catalog.v2".enrollment.workers]]
+role = "reviewer"
+id = "<owner-assigned reviewer worker ID>"
+executableDigest = "sha256:<lowercase SHA-256 of that executable>"
+familiarRestriction = "unrestricted"
+```
+
+The two workers must have different IDs and different executables. An enrollment that gives one of them both lanes, names another catalog, lacks exactly one implementer and one reviewer, or carries any other member, such as a worker's own grant, makes every automation command report `trust_unavailable`.
+
+`psyche automation pair-host-count --profile coven.psyche.role-catalog.v2` advertises the profile, the enrollment, `supportedCatalogs` and the observed entry counts in implementer and reviewer order.
+
+| Signed text | Report | Aggregate | Receipt outcome that settles it |
+|---|---|---|---|
+| Not empty | `result_available` | `succeeded` | `succeeded` |
+| Empty | `result_available` | `failed`, `failedDependency` names the reviewer | `failed` with one partial failure: step `reviewer`, reason `review_rejected`, `recovered` false, and `recoveryDisposition` `not_required` |
+| Any, with a lane that did not complete | `indeterminate` | none | none |
+
+- The first admission binds the admitted assignments in `automation-role-host.sqlite3` before either lane enters. Each lane then needs its own worker admission and is claimed in `automation-lane-host.sqlite3`.
+- A packet that signs one enrollment into both roles, names a role outside catalog v2, or commits a descriptor that grants a worker more than its role ceiling is `grant_denied` before any store is created.
+- Later commands reopen the original execution, binding and lanes. A lane that was claimed and retained nothing is never entered again.
+- Lane evidence without its binding reads as `storage_unavailable`. A different bound set reads as `correlation_conflict`. A binding without its lane evidence reads as `indeterminate`.
+- Events and protected steps are not offered for this profile.
+
+To roll back, remove the enrollment: fresh admissions of this profile then report `trust_unavailable`, and existing executions still reopen and verify. Back up `automation-role-host.sqlite3` and `automation-lane-host.sqlite3` with the other stores.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker --example psyche-fault-reviewer
+cargo test --locked -p psyche-cli --test automation
+cargo test --locked -p psyche-coven --test role_review_packet --test role_review_profile
+cargo test --locked -p psyche-runtime review_worker
+```
+
+`psyche-fault-reviewer` is a diagnostic reviewer for negative controls. It approves an empty proposal and forges other verdicts on request. It is an example target, is never installed, and runs only when a test enrolls its exact bytes.
+
 ## Qualify the installed pair
 
 Check out the two signed candidate commits named in the paired PRs or their immutable #18 qualification record. From each clean checkout, build the locked CLI binaries with the repository's pinned toolchain, then install them into a new owner-private directory.

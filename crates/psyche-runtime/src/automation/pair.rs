@@ -106,7 +106,23 @@ pub(super) struct Installation {
     verifier: PathBuf,
 }
 
+impl Installation {
+    /// The installed executables in lane order.
+    pub(super) fn executables(&self) -> [&Path; 2] {
+        [&self.digest, &self.verifier]
+    }
+}
+
 impl Configuration {
+    /// Two enrolled lanes in execution order, for a profile that names them itself.
+    pub(super) fn ordered(enrollment: Workers, first: PathBuf, second: PathBuf) -> Self {
+        Self {
+            enrollment,
+            digest_executable: first,
+            verifier_executable: second,
+        }
+    }
+
     pub(super) fn prepare(&self) -> Result<Installation, Error> {
         if !cfg!(target_os = "macos") {
             return Err(Error::Platform);
@@ -152,18 +168,22 @@ impl Configuration {
 }
 
 enum Frame {
-    Entry(Entry),
+    Entry(Value),
     Terminal(Value),
     Eof,
 }
 
-fn run_worker(
+/// Runs one installed worker in its sandbox, from its entry frame to a clean exit.
+///
+/// `entered` receives the entry frame and this launch's challenge. It must verify the
+/// frame and commit it before it returns: only then does the worker receive `input`. The
+/// terminal frame comes back unverified, so the caller recomputes it before retaining it.
+pub(super) fn converse<T>(
     binary: &Path,
-    role: Role,
-    input: &Input,
-    claim: db::Claim,
+    input: &impl serde::Serialize,
+    entered: impl FnOnce(Value, &str) -> Result<T, Error>,
     fresh: impl FnOnce() -> bool,
-) -> Result<Value, Error> {
+) -> Result<(T, Value), Error> {
     let challenge = Challenge::new()?;
     let challenge = &challenge.nonce()[..32];
     let mut argument = std::ffi::OsString::from("WORKER=");
@@ -214,11 +234,7 @@ fn run_worker(
         let Frame::Entry(entry) = read()? else {
             return Err(Error::Host);
         };
-        if !entry.matches(role, challenge) {
-            return Err(Error::Host);
-        }
-        let entry_bytes = canonical_bytes(&entry).map_err(|_| Error::Host)?;
-        let entered = claim.observe_entry(&entry_bytes)?;
+        let state = entered(entry, challenge)?;
         if !fresh() {
             return Err(Error::Disabled);
         }
@@ -249,28 +265,51 @@ fn run_worker(
             }
             thread::sleep(Duration::from_millis(5));
         }
-        // Either protocol retains only the frame the runtime recomputed from the signed
-        // input. A reported failure the input does not imply is an incomplete observation.
-        let mut result = if input.outcome_profile.is_some() {
-            let outcome: Outcome = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
-            io_wire::validate_outcome(role, input, &outcome).map_err(|_| Error::Host)?;
-            serde_json::to_value(outcome)
-        } else {
-            let output: Output = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
-            io_wire::validate(role, input, &output).map_err(|_| Error::Host)?;
-            serde_json::to_value(output)
-        }
-        .map_err(|_| Error::Host)?;
-        result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
-        let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
-        entered.retain(&bytes)?;
-        Ok(result)
+        Ok((state, terminal))
     })();
     if attempt.is_err() {
         let _ = child.kill();
     }
     let _ = child.wait();
     attempt
+}
+
+fn run_worker(
+    binary: &Path,
+    role: Role,
+    input: &Input,
+    claim: db::Claim,
+    fresh: impl FnOnce() -> bool,
+) -> Result<Value, Error> {
+    let ((entered, entry), terminal) = converse(
+        binary,
+        input,
+        |frame, challenge| {
+            let entry: Entry = serde_json::from_value(frame).map_err(|_| Error::Host)?;
+            if !entry.matches(role, challenge) {
+                return Err(Error::Host);
+            }
+            let entry_bytes = canonical_bytes(&entry).map_err(|_| Error::Host)?;
+            Ok((claim.observe_entry(&entry_bytes)?, entry))
+        },
+        fresh,
+    )?;
+    // Either protocol retains only the frame the runtime recomputed from the signed
+    // input. A reported failure the input does not imply is an incomplete observation.
+    let mut result = if input.outcome_profile.is_some() {
+        let outcome: Outcome = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
+        io_wire::validate_outcome(role, input, &outcome).map_err(|_| Error::Host)?;
+        serde_json::to_value(outcome)
+    } else {
+        let output: Output = serde_json::from_value(terminal).map_err(|_| Error::Host)?;
+        io_wire::validate(role, input, &output).map_err(|_| Error::Host)?;
+        serde_json::to_value(output)
+    }
+    .map_err(|_| Error::Host)?;
+    result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
+    let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
+    entered.retain(&bytes)?;
+    Ok(result)
 }
 
 fn worker(role: Role, enrollment: &[u8]) -> Worker<'_> {
@@ -301,7 +340,7 @@ fn enrollments(packet: &Packet) -> Result<[Vec<u8>; 2], Error> {
 /// Asks the live producer to admit one worker assignment and verifies its signed reply.
 /// The producer serializes this decision with an owner stop, so a stop that commits first
 /// withholds the reply and the worker is never reserved or entered.
-fn admit(
+pub(super) fn admit(
     exchange: LiveExchange,
     packet: &Packet,
     assignment: &Assignment<'_>,
