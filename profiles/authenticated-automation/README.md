@@ -313,3 +313,21 @@ done
 `--case rollback` takes `--previous-coven` and `--previous-psyche` and sends no stop. The candidate pair settles one single-digest and one pair receipt through worker admission. The previous pair is then started on a copy of that home. It must reopen and verify both receipts with unchanged entry and attempt counts, and the candidate pair must read them again afterwards. A producer store that holds an owner stop is not covered: an earlier producer refuses that store, as the producer's contract states.
 
 A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)
+
+## Qualify a worker timeout and a lost effect reply on the installed pair
+
+`qualify_timeout.py` runs two cases on a pair that implements worker admission, macOS only like the runners above. The binaries run unmodified. Both cases keep the original R0 read grant and the runner grants nothing.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker
+python3 -B profiles/authenticated-automation/qualify_timeout.py --case timeout \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+  --fault-worker "$PWD/target/debug/examples/psyche-fault-worker" || exit 1
+python3 -B profiles/authenticated-automation/qualify_timeout.py --case ambiguous \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+```
+
+- `timeout` enrolls the diagnostic worker as the verifier. The signed request text and the granted project file both carry `fault:hang`, so the verifier enters and then outlives the runtime's worker deadline. The runtime ends it, and no worker process from the disposable home survives. The digest claim, entry and result and the verifier claim and entry are retained, both counts are one and the execution is `indeterminate`. The runner then waits until the signed grant and the run deadline have both passed. Through that wait, restart with fresh admission disabled and complete restore, lookup stays `indeterminate` with the original execution ID. Dispatch replay is refused, reconciliation reports no result and no receipt, no worker enters and the producer keeps one attempt.
+- `ambiguous` holds the verifier's terminal write as `qualify_interrupt.py --case after` does, so the worker's result commits and Psyche is killed before the producer reads it. Reconciliation reports `result_available` with no receipt. Before settlement, after restart with fresh admission disabled and after settlement, `coven.automations.attempt.retry.v1` naming the attempt `ambiguous` is refused with `AMBIGUOUS_RETRY_FORBIDDEN`. Naming `timed_out` or `failed` is refused with `AUTHORITY_REQUIRED`, because a Psyche run is never retried through the generic route. A second request for the same automation is refused with `OVERLAP_FORBIDDEN` and opens no attempt. Exact replay returns the original result on the original attempt, which settles once. Its receipt verifies after complete restore.
+
+Neither case establishes containment of a worker that outlives its host process. That evidence belongs to the execution host. [Timeout and ambiguity runner](qualify_timeout.py)
