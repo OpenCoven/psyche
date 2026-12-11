@@ -1,5 +1,62 @@
 # Psyche roadmap
 
+## 2026-12-11 worker admission on the delivered pair
+
+Per-assignment worker admission ran against the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` (OpenCoven/coven#1885) and Psyche main `9f82ac9b2395fabb800e90148a5e9e6d90979a45`, which contains #153, rebuilt from `git archive` of each commit with their pinned Rust toolchains on macOS 27.2.1 arm64. The runners are `qualify_stop.py`, `qualify_interrupt.py`, `qualify_pair.py`, `qualify_outcome.py` and `qualify_installed.py` at that Psyche commit. They use unmodified binaries and disposable state, and they grant nothing. The previous pair is Coven `671a99a61e63d10343e804970bc9c21597e37d09` and Psyche `c58d2f70acffc3a4848c177a1620f19c1066d4de`. All 14 cases passed on their first run on 11 December 2026.
+
+Psyche has asked the producer to admit each worker assignment since #153. Until Coven #1885 landed, Coven main did not answer that request, so a fresh pair execution on the delivered pair ended `indeterminate` with both entry counts at zero. The delivered Coven advertises `coven.psyche.worker-admission.v1` on both pair profiles. It decides each assignment under the writer gate that also serializes the owner's stop.
+
+| Case | Execution and original attempt | Observed |
+| --- | --- | --- |
+| Stop before the host challenge | no execution, `attempt-run-bf38e7e784c44f1589aca6add803d693-1` | The stop committed as `CANCEL_PENDING` with counts `[0, 0]` and the producer withheld the host permit. The same stop then answered `cancelled`, and reconciliation reported `confirmed_no_entry`. After restart with fresh admission disabled the answers were the same, with no mapping and no receipt. Dispatch replay got `ILLEGAL_TRANSITION`. One attempt. |
+| Stop between the workers | `psyche-execution:01M9JPYMGAA2406JG58AA01EH3`, `attempt-run-006140800f4e4f1d9edecba4143ee743-1` | The stop committed at `[1, 0]` while the digest worker was running. The producer withheld the verifier's admission. The digest claim, entry and result were retained and no verifier claim exists. The execution stayed `indeterminate` and the stop stayed `CANCEL_PENDING` through reopen, restart with fresh admission disabled and complete restore. Dispatch replay got `ILLEGAL_TRANSITION`. No receipt. |
+| Stop between the workers, failing pair | `psyche-execution:01M9JPYTXB0FQ9E9PWAEMY65XS`, `attempt-run-3652344197bf41caa0aa88b17e2fcbdc-1` | The same on `coven.psyche.two-lane-digest.v2`: counts `[1, 0]`, `indeterminate`, `CANCEL_PENDING`, no receipt. |
+| Stop racing the terminal write | `psyche-execution:01M9JPYZQFP2JZBXAZJKAEFBFC`, `attempt-run-14509932ff29458e89cad16589f0d42c-1` | The stop committed at `[1, 1]` as `CANCEL_PENDING` while the verifier's terminal write was held. After release exactly one outcome was retained and the producer settled it on the original attempt. Receipt `receipt-6392c074a4bd4474ae0a724779395ef2` verified after restart with fresh admission disabled and after complete restore. A later stop got `ILLEGAL_TRANSITION`. |
+| Stop racing the terminal write, failing pair | `psyche-execution:01M9JPZ52QCQW6GCNT8FRWT5YY`, `attempt-run-813bbe8ab84a4fdda8a5d4158c17602c-1` | The digest lane succeeded and the verifier lane failed. The aggregate names the verifier as the failed dependency. Receipt `receipt-083841a7a924423488ca4c37cdd1398c` verified after complete restore. A later stop got `ILLEGAL_TRANSITION`. |
+| Killed before the terminal commit | `psyche-execution:01M9JPZBT3XB4VT1R2WRJTTK5X`, `attempt-run-d166ea35768f44aba41333f5affc6700-1` | Stayed `indeterminate` at `[1, 1]` through reopen, restart with fresh admission disabled and complete restore, on one attempt. No receipt and no second entry. |
+| Killed after the terminal commit | `psyche-execution:01M9JPZHW73RJPJ981SF791V4P`, `attempt-run-4b1bfa829c904f899d818106670e31f1-1` | A fresh process recovered the result and the aggregate with fresh admission disabled. Receipt `receipt-f367ed5e043241298c2aee95ad959511` verified after complete restore. |
+| Terminal write held and released | `psyche-execution:01M9JPZQTS8ATJTW3X22TTZQPW`, `attempt-run-eec72788fe1d4e5e8cc27eaf558c041b-1` | Completed on one attempt at `[1, 1]`. Receipt `receipt-38e6152671b6431d848330d5adf9304a`. |
+| Pair | `psyche-execution:01M9JPZXRT0X392GPASGW6S0E8`, `attempt-run-c588b72a405e4729995b67e57c695668-1` | The producer refused three invalid or unsupported requests before any attempt and one changed replay with `ADOPTION_REPLAY_MISMATCH`. The host records show `analysis.read` with one read scope for the digest worker and no grant for the verifier. Receipt `receipt-205a0b0cd6a74b91afc0e3ce2a09a7c5` verified at `[1, 1]` after restart and restore with fresh admission disabled. |
+| Pair, lost dispatch acknowledgement | `psyche-execution:01M9JQ03AP1D8QTRHJNC3TW8SQ`, `attempt-run-075782b8f29b40dca135f8e1178a7899-1` | After restart with fresh admission disabled, reconcile recovered the result before settlement. Receipt `receipt-c10f38ac47c144d4959e1ec10cec3803`. |
+| Terminal worker failure | `psyche-execution:01M9JQ0DE6GWW9NKFQ8CTVQ0XW`, `attempt-run-f481f9437c3b48c48c27f57029dd1c79-1` | Failed receipt `receipt-dbb3bac70b124f13a12b7d45dd0e7c09` names `expectation_mismatch` on the verifier step, and the producer attempt is `failed` with a null failure class. The producer refused 8 changed requests with `ADOPTION_REPLAY_MISMATCH`. The consumer refused a changed request, enrollment and attempt. The receipt verified after restart and complete restore. An incomplete restore returned `indeterminate` without the worker ledger and `not_found` without the execution store. |
+| Terminal worker failure, lost dispatch acknowledgement | `psyche-execution:01M9JQ0TFBAJSZ6MKQ66KBK1PC`, `attempt-run-005e2958b82d450f98c3ed76421bd5b7-1` | Reconcile recovered the failed aggregate before settlement with fresh admission disabled. Receipt `receipt-ee1c55843ab2476f9f4b27a6083fc6d8`. |
+| Single-digest profile | `psyche-execution:01M9JQ171FS0X50PGMCZHM105E`, `attempt-run-6b9dd28987534dc5833405decc4878a7-1` | The lost-acknowledgement control recovered before settlement with worker dispatch counts 0, 1 and 1. Receipt `receipt-e2e446265b304cc9b0a3fa2708ea6fca`. The changed-correlation control was refused with `ADOPTION_REPLAY_MISMATCH`. The interrupted-recovery control stayed `indeterminate`. |
+| Rollback to the previous pair | receipts `receipt-8152e0628b7d42f2ab7fd6d8a3344742` (single digest) and `receipt-a00605a18e894abe8ac65a1b2a31abc7` (pair) | The delivered pair settled both through worker admission. The previous pair, which advertises no worker admission, reopened and verified both on a copy of that home with unchanged entry counts, 1 and `[1, 1]`, and 2 attempts. The delivered pair read them again afterwards. |
+
+A stop that commits before a worker's admission keeps that worker out. A stop that commits after a worker entered does not undo it: the execution stays `indeterminate` and the stop stays `CANCEL_PENDING` until the original result is retained. Nothing entered a worker twice or created a second execution or attempt.
+
+Three things are not covered here. Nothing terminates a worker that already entered. A worker that outlives its host is tracked with [Coven #804](https://github.com/OpenCoven/coven/issues/804). An earlier producer refuses a producer store that holds an owner stop, as the producer's contract states, so rollback covers stores without one. Worker timeout and a lost effect reply are in [#154](https://github.com/OpenCoven/psyche/pull/154).
+
+Four role-catalog cases ran on the same binaries with a local runner that is not in this repository, so they are an observation and not retained evidence. The `coven.psyche.role-catalog.v1` profile advertised the same worker admission. A role-catalog pair settled at `[1, 1]` and verified after restart. Stop before the host challenge ended `confirmed_no_entry` at `[0, 0]`. Stop between the workers stayed `indeterminate` at `[1, 0]`. Stop racing the terminal write kept one outcome and verified after complete restore. [#127](https://github.com/OpenCoven/psyche/issues/127) owns the role-catalog record.
+
+| Executable | Source SHA | SHA-256 |
+| --- | --- | --- |
+| Delivered Coven | `a352c8c3025bf25e21b1672e784856521d2bf884` | `5a54f4f5c90f585d8ce483029b18b6a824e8e2bae8898b500f8f633c73211dd2` |
+| Delivered Psyche | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `ebfc53e86cc51ccfb110260c7d2ef1e9e1819fcae9fb2b4070d5ecfef25f7807` |
+| Digest worker | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `8ca84b25e81bca3a9d29708a9f5c972352109134a6b883f0462d9e985d75a217` |
+| Verifier worker | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `3a960e7f240c3fbb3f04571cc09dd3cd2d7ade372ecbc292e83f2bb917bfa0c5` |
+| Previous Coven | `671a99a61e63d10343e804970bc9c21597e37d09` | `b1c9763098e170a7edfb5ec64eaf9ffeb31ab98e3916b101e8e7068324acf48c` |
+| Previous Psyche | `c58d2f70acffc3a4848c177a1620f19c1066d4de` | `40b5c3d02924dafbb11aa1a2cb334490dc12e411291eabe32926d5a1d291a474` |
+
+These are local debug builds, so the digests identify the executables that ran.
+
+| Transcript | SHA-256 |
+| --- | --- |
+| stop, `before` | `c163bfe5883a72f132f2d171f98e67a2860a935b311cd68d7e7b7ff2fa5b2d8b` |
+| stop, `between` | `9e8fe2b5f00c83438297cb3dfdeae0d14376e67b226d36f87508e6310bfdf829` |
+| stop, `between`, failing pair | `f43127cafa789b396842bf4f79b0c8f17176a78c62319a8ed72a575348ff542f` |
+| stop, `race` | `3a67059cb7be5a022f84d59e4238b4e9e0a4c87b19a835f53abedb71370833e5` |
+| stop, `race`, failing pair | `44d15b49c291e768110ffee03ca4a9787273fced7b2ca63146780c4234a508ca` |
+| interruption, `before` | `c556f0ad78a910ae237c71baecf60820c108bf8cff528ba0b7aad8687d3697bf` |
+| interruption, `after` | `91b06d12b64b159482423193eba06e8e05259d20746944615b02bc3fed93dd7a` |
+| interruption, `control` | `3aa2ec20364e4bd7fd883b7309f80634ed60d7403099896ecdb4be151aae6047` |
+| pair | `052af3439bab0613aabebcdad633655553435ac7edd3323e5c13ad364aaa561f` |
+| pair, lost acknowledgement | `c919edf7fd411207e756612733b7f4d30d753ed634c050e5b498b7e2356a746d` |
+| terminal failure | `8a1f01b86632035520788c318ba085fa29252347cd320518af0d0adb25afc35b` |
+| terminal failure, lost acknowledgement | `6d8ca6e12e9e5f20e2fec400cf269711b6f2f65b2e4f44ac0473a358cc956ad9` |
+| single-digest profile | `e12e960ef4b1afbee69a9325bdbd0f069e53094760197af8a281d0ca9d916574` |
+| rollback | `4bfc70673c89464ed178f07fe5ceb70c9aa26343e73d68455e8e2ff851c42114` |
+
 ## 2026-12-10 terminal worker failure on the delivered pair
 
 Scenario 5 ran against the delivered pair, Coven `7c49d9e947ea84bbe359628b04fc30929d3e9fc2` (OpenCoven/coven#1923) and Psyche main `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`, which contains #129, rebuilt from `git archive` of each commit with their pinned Rust toolchains on macOS arm64. The runners are `qualify_outcome.py` and `qualify_interrupt.py` from PR #131 at `277666eded81bc5ac71af341ae2d4e9f918a22fa` (GitHub-signed). They use unmodified binaries and disposable state. The previous pair is Coven `4c7138264b3e3f17348b8c955bf958bcb1bc53e9` and Psyche `c59fede55b8de0967f6e2214af1b13d0f7a45ef5`.
@@ -180,7 +237,7 @@ Psyche’s owner-local reader shipped in #101 and the Coven subscriber shipped i
 | Pending lane | Owner and dependency | Next acceptance gate |
 |---|---|---|
 | [#98 two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | BunsDev and the Coven, Threads and Psyche runtime owners | The [delivered protected profile](#2026-12-06-protected-two-worker-delivery) passed installed proposal, single-use approval, expiry, withdrawal and matched restore on disposable state. [Scenario 12](#2026-12-06-active-lane-interruption-on-the-delivered-pair) passed on the delivered pair. [Authenticated terminal worker failure](#2026-12-10-terminal-worker-failure-on-the-delivered-pair) passed on the delivered pair, closing [#120](https://github.com/OpenCoven/psyche/issues/120). [#99](https://github.com/OpenCoven/psyche/issues/99) tracks cancellation and containment of a surviving worker. |
-| [#99 cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Coven automation and the Psyche runtime and worker-host owners | Carry the exact-attempt stop into the paired producer. Exercise stop before verifier assignment and stop or timeout after worker entry. Preserve the original counts and keep recovery pending until authenticated host evidence permits settlement. |
+| [#99 cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Coven automation and the Psyche runtime and worker-host owners | Per-assignment worker admission is delivered in #153 and Coven #1885. The exact-attempt stop [passed on the delivered pair](#2026-12-11-worker-admission-on-the-delivered-pair) before the host challenge, between the workers and against the terminal write, with the original counts preserved. Still due: worker timeout and a lost effect reply ([#154](https://github.com/OpenCoven/psyche/pull/154)), and a host termination record before a stop after worker entry can settle. Until then that stop stays pending. |
 | [#127 orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev; Coven side in [coven#1964](https://github.com/OpenCoven/coven/issues/1964) | Psyche's side of M4 is on main (#149, #150, #151). Coven must sign `familiarRestriction` and validate `psyche.automation.role-catalog-result.v1`. M5 then runs the installed canary with restart recovery. |
 | [#107 retention report](https://github.com/OpenCoven/psyche/pull/107) | Psyche runtime, Coven #1889 and Compass #163 owners | Agree producer and Compass pins and qualify the supported installed evaluator. The retained-reader baseline verified the reference receipt while the mission stayed reconciling. The evaluator must accept the reference and retain the unresolved lost-acknowledgement control at one host entry each. |
 
