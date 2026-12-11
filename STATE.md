@@ -1,5 +1,15 @@
 # Psyche project state
 
+## 11 December 2026 Cave observation kit checkpoint
+
+The experimental Cave observation kit, `psyche.experimental.cave-observation.v1`, is published at producer revision `c2fed26d6fcfd6485e771a2c7ce30228b47de391`, the final head of #142, whose tree equals the delivered squash `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The workflow retained one archive for `aarch64-apple-darwin` and one for `x86_64-unknown-linux-gnu`. Each passed the intact check and all seven fail-closed controls on its hosted target, and all six vector digests equal `SHA256SUMS` at that revision. [Publication record](docs/ROADMAP.md#2026-12-11-cave-observation-kit-publication) · [Issue record](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7629606846)
+
+The kit is experimental, unsigned and not a release. It grants conformance scope only and carries no transport. Both Actions artifacts expire on 9 March 2027. A rebuild on another host did not reproduce the runner binary, so the pinned archive bytes are the hosted ones. The consumer guide tells Cave to keep them with its own fixtures. Whether Psyche also retains them is an open owner decision on #138.
+
+The pins went to Cave in one comment. [Handoff](https://github.com/OpenCoven/coven-cave/issues/6703#issuecomment-7629619639)
+
+Next for [#138](https://github.com/OpenCoven/psyche/issues/138): Cave vendors the pin in slice 2 of coven-cave#6703, and the owner decides closure. Row 17's approval interaction, reconnect, cursor resumption and duplicate-reply handling stay deferred.
+
 ## 11 December 2026 role-catalog canary checkpoint
 
 Issue #127's M5 passed on the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45`. Coven's side of M4 is OpenCoven/coven#1981 at `fadb57dcc49da7818b10e0510f54f5b8408400f1`: Coven signs the catalog pin and each declared `familiarRestriction`, and validates `psyche.automation.role-catalog-result.v1` against an admitted set it recomputes.
@@ -164,6 +174,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | [#12 · Protocol ownership](https://github.com/OpenCoven/psyche/issues/12) | BunsDev archived the signed #29 proposal and closed it. The 21-row matrix and its alternatives remain available under #12. Held rows still require their own evidence. [Archive](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7369723706) |
 | [#13 · Build conformance](https://github.com/OpenCoven/psyche/issues/13) | BunsDev deferred inbound surface events for the first Build profile. The installed receipt-binding canary remains reproducible. When Build selects a real inbound adapter, pin its revision and invocation and test the valid 1 MiB event, malformed actor and locator, and oversize event. [Profile decision and canary results](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7369720066) |
 | [#14 · Release readiness](https://github.com/OpenCoven/psyche/issues/14) | The release owner can reproduce the five-host installation and rollback checks from the published #31 archive. It contains two unpublished npm package sets. Support windows, signed release artifacts and provenance are separate decisions. #24 supplied the contributor-file evidence. |
+| [#138 · Cave observation profile](https://github.com/OpenCoven/psyche/issues/138) | The experimental kit is published at producer revision `c2fed26d6fcfd6485e771a2c7ce30228b47de391` and the pins are with Cave. The owner decides closure and whether Psyche retains the archives past 9 March 2027. [Publication record](docs/ROADMAP.md#2026-12-11-cave-observation-kit-publication) |
 | [#127 · Orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev recorded M0–M5. The installed canary passed on the delivered pair. The owner decides closure and approves any further role before code. [Canary record](docs/ROADMAP.md#2026-12-11-role-catalog-canary-on-the-delivered-pair) |
 | [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | The protected profile, scenario 12 and scenario 5 are qualified on delivered pairs. No scenario row is open. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair) · [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
 | [#99 · Cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Worker admission and the exact-attempt stop are qualified on the delivered pair. Worker timeout and a lost effect reply follow in #154. A stop after worker entry stays pending until a host termination record exists. [Worker admission record](docs/ROADMAP.md#2026-12-11-worker-admission-on-the-delivered-pair) |
