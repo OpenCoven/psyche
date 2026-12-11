@@ -117,6 +117,8 @@ Catalog v2 does not replace catalog v1. They are two pins over disjoint roles, a
 
 The same test and command generate the file. `catalog_v2_lists_exactly_the_working_roles`, `catalog_v2_admits_neither_two_lane_role` and `catalog_v1_stays_readable_beside_catalog_v2` hold these rules in `psyche-core`, and `this_profile_refuses_catalog_v2` holds the refusal in `psyche-coven`.
 
+Admission over catalog v2 is the same pure function. `crates/psyche-core/tests/orchestration_role_admission.rs` holds its cases: the working pair is admitted with exactly its ceilings, a self-review is `assignment_separation_violated`, any grant to the reviewer or a write for the implementer is `assignment_grant_exceeds_ceiling`, each catalog refuses the other's roles as `assignment_unknown_role`, and a property test holds the implementer's effective grant to the intersection of every bound.
+
 ## Assignment admission
 
 A planner, human or model, may propose who takes which role in one execution. A proposal is never authority. `psyche_core::contracts::role::assignment::admit` checks it against a resolved catalog and returns either the admitted assignments or every structured denial it found ([owner decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7470338174)). It is a pure function: it reads no clock, store or environment, and the result does not depend on the order of the proposal.
