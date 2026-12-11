@@ -16,6 +16,16 @@ The installed runners are `qualify_role.py`, `qualify_role_interrupt.py` and `qu
 
 Next: the owner decides whether #127 closes. Catalog v1 pins only the digest and verifier roles. A first working role needs a cited flow and the owner's approval of its key, grant ceiling and separation rule before any code.
 
+## 11 December 2026 worker admission checkpoint
+
+The delivered pair is Coven `a352c8c3025bf25e21b1672e784856521d2bf884` (OpenCoven/coven#1885) and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45` (#153). The earlier pair, Coven `671a99a61e63d10343e804970bc9c21597e37d09` and Psyche `c58d2f70acffc3a4848c177a1620f19c1066d4de`, remains the rollback target and reads the delivered pair's receipts.
+
+Each worker assignment of a pair needs its own live admission from the producer, decided under the gate that serializes the owner's stop. A stop for the exact attempt that commits first keeps the next worker out. Before the host challenge the stop answers `cancelled` with no entry. Between the workers the verifier never enters. A stop that commits after a worker entered stays `CANCEL_PENDING`, and the execution stays `indeterminate` until the original result is retained. All 14 installed cases passed on the delivered pair, including the three interruption cases, terminal worker failure and rollback. [Worker admission record](docs/ROADMAP.md#2026-12-11-worker-admission-on-the-delivered-pair)
+
+Between #153 and Coven #1885 the delivered pair admitted no fresh pair execution, because Coven main did not answer the admission request. That gap is closed.
+
+Next for [#99](https://github.com/OpenCoven/psyche/issues/99): worker timeout and a lost effect reply are in [#154](https://github.com/OpenCoven/psyche/pull/154). Terminating a worker that already entered needs a host termination record, which is an open contract decision on #99.
+
 ## 10 December 2026 orchestration roles checkpoint
 
 Psyche's side of issue #127 through M4 is on main. Each PR merged at its exact G2 evidence head, with all 10 required checks and Delivery readiness passing:
@@ -156,6 +166,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | [#14 · Release readiness](https://github.com/OpenCoven/psyche/issues/14) | The release owner can reproduce the five-host installation and rollback checks from the published #31 archive. It contains two unpublished npm package sets. Support windows, signed release artifacts and provenance are separate decisions. #24 supplied the contributor-file evidence. |
 | [#127 · Orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev recorded M0–M5. The installed canary passed on the delivered pair. The owner decides closure and approves any further role before code. [Canary record](docs/ROADMAP.md#2026-12-11-role-catalog-canary-on-the-delivered-pair) |
 | [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | The protected profile, scenario 12 and scenario 5 are qualified on delivered pairs. No scenario row is open. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair) · [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
+| [#99 · Cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Worker admission and the exact-attempt stop are qualified on the delivered pair. Worker timeout and a lost effect reply follow in #154. A stop after worker entry stays pending until a host termination record exists. [Worker admission record](docs/ROADMAP.md#2026-12-11-worker-admission-on-the-delivered-pair) |
 | [#18 · Automation adapter](https://github.com/OpenCoven/psyche/issues/18) | Psyche and Coven owners must qualify daemon-side adoption, correlation and restart behavior with pinned Familiar and Threads inputs. #27 delivered the local adoption fixtures. #83 delivered the direct daemon controls. The signed candidate pair retained one dispatch and an authenticated receipt across restart. The producer owner is qualifying missing host evidence, interrupted admission and key rotation. [Paired results](https://github.com/OpenCoven/psyche/issues/18#issuecomment-7370036537) · [Producer recovery](https://github.com/OpenCoven/coven/issues/1879#issuecomment-7370037845) |
 | [#19 · Process fencing](https://github.com/OpenCoven/psyche/issues/19) | Each resource owner must attest that its dispatched tool or child stopped. Unknown resources remain blocked across restart until the graph-owning host has those attestations. #20 carries the model. The in-process enforcer is tracked with [Coven #804](https://github.com/OpenCoven/coven/issues/804). |
 
