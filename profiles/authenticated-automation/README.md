@@ -313,3 +313,44 @@ done
 `--case rollback` takes `--previous-coven` and `--previous-psyche` and sends no stop. The candidate pair settles one single-digest and one pair receipt through worker admission. The previous pair is then started on a copy of that home. It must reopen and verify both receipts with unchanged entry and attempt counts, and the candidate pair must read them again afterwards. A producer store that holds an owner stop is not covered: an earlier producer refuses that store, as the producer's contract states.
 
 A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)
+
+## Qualify the role-catalog pair on the installed pair
+
+Three runners cover the `coven.psyche.role-catalog.v1` profile on installed binaries. They need a pair that implements worker admission and the role-catalog profile, and they are macOS only like the runners above. Each creates its producer home, keys and stores under a new temporary directory and removes it on exit. The binaries run unmodified and the runners grant nothing.
+
+`qualify_role.py` swaps a role-catalog lane into the pair and owner-stop runners. The lane pins catalog v1 in the request, declares `psycheFamiliarRestrictions` for both roles and enrolls one worker per role. It recomputes the admitted set and both assignment digests from the signed packet and the catalog v1 pins.
+
+```sh
+for scenario in pair before between race; do
+  python3 -B profiles/authenticated-automation/qualify_role.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+done
+```
+
+- `pair` requires the host to advertise worker admission and catalog v1, one entry per worker on one attempt, identical bytes on exact replay and a verified receipt. After restart with fresh admission disabled the result and receipt are unchanged.
+- `before`, `between` and `race` are the [owner-stop cases](#qualify-an-owner-stop-on-the-installed-pair) on this lane, with the same hold points and the same window refusals.
+
+`qualify_role_interrupt.py` runs the delivered interruption runner on the same lane and adds a lost acknowledgement.
+
+```sh
+for scenario in before control lost-ack; do
+  python3 -B profiles/authenticated-automation/qualify_role_interrupt.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+done
+```
+
+- `before` and `control` are the [scenario 12 cases](#qualify-terminal-failure-and-interruption-on-the-installed-pair). The complete restore includes `automation-role-host.sqlite3`.
+- `lost-ack` lets both lanes commit and never reads the dispatch reply. After restart with fresh admission disabled, reconcile reports `result_available` on the original execution and attempt. The recomputed role assignments match, the result settles once and the receipt verifies. A second restart and a complete restore change nothing, and the worker ledger rows stay byte-identical.
+
+There is no `after` case for this profile. The interruption runner holds Psyche after the terminal commit with the data-directory lock. Psyche takes that lock only for a packet that can carry a protected step, and a role-catalog packet cannot. `lost-ack` is the recovery case for a committed result. A kill between the terminal commit and the read-back is not qualified for this profile.
+
+`qualify_m5_upgrade.py` reads receipts from a previous pair on the current one. Pass the previous pair's own workers.
+
+```sh
+python3 -B profiles/authenticated-automation/qualify_m5_upgrade.py \
+  --coven "$COVEN" --psyche "$PSYCHE" \
+  --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" \
+  --digest "$PREVIOUS_DIGEST_WORKER" --verifier "$PREVIOUS_VERIFIER_WORKER"
+```
+
+The previous pair settles one single-digest and one original-pair receipt, and the stopped home is copied as the matched backup. On a copy, the current Psyche verifies both receipts offline with fresh admission disabled, and its output must equal the previous Psyche's byte for byte. The current pair then serves both receipts with no new attempt and unchanged entry counts, also after a restart. The backup's stores must be unchanged, and the previous pair must still serve both receipts from a fresh copy of it. A previous producer may refuse a store that a newer producer has opened, so roll back from the matched backup. [Role-catalog runner](qualify_role.py) · [Interruption and lost acknowledgement](qualify_role_interrupt.py) · [Previous-pair receipts](qualify_m5_upgrade.py)
