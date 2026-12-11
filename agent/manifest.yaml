@@ -52,6 +52,8 @@ risk:
       generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role -- --nocapture
     - path: profiles/orchestration-roles/catalog.v1.json
       generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role_catalog -- --nocapture
+    - path: profiles/orchestration-roles/catalog.v2.json
+      generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role_catalog -- --nocapture
     - path: profiles/orchestration-roles/roles/*.v1.json
       generator: PSYCHE_REGENERATE_ROLE_VECTORS=1 cargo test --locked -p psyche-core --test orchestration_role_catalog -- --nocapture
     - path: profiles/first-build-profile/denials.json
