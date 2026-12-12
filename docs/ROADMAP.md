@@ -14,7 +14,7 @@ Rows 17 and 18 of the [scenario table](../conformance/automation-adoption/SCENAR
 | Second request (row 18) | same | Answered 409 `OVERLAP_FORBIDDEN` and opened no attempt. |
 | Authoritative disposition (row 18) | same | Exact replay returned the original result on the original attempt. It settled once as `receipt-a4007716765b490e9e5eb3578f59df6b`, which verified after complete restore. |
 
-Neither case widened a grant, entered a worker twice or created a second execution or attempt. Containment of a worker that outlives its host stays with the execution host, and row 15 termination evidence awaits the [owner's contract decision](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7614332113).
+Neither case widened a grant, entered a worker twice or created a second execution or attempt. Containment of a worker that outlives its host stays with the execution host, and row 15 termination evidence awaits implementation. Val approved its narrowed contract on 11 December. Coven delivery comes first, then Psyche delivery and installed qualification. Only an authenticated termination row permits a `cancelled` settlement after entry. A timeout, lost answer or missing row stays `CANCEL_PENDING`. [Owner decision](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7629639649)
 
 | Executable | Source SHA | SHA-256 |
 | --- | --- | --- |
@@ -30,6 +30,44 @@ These are local debug builds, so the digests identify the executables that ran.
 | --- | --- |
 | `timeout` | `3e0def0dc18ece7baf89e179d9a9beb9e9daf3f15e3fc91bcad81120293d404b` |
 | `ambiguous` | `8fa730e056cb0eb9b0af9e1a05b781d6bcca4c10543b8a165a4b234067895182` |
+
+## 2026-12-11 Cave observation kit publication
+
+Slice 3 of [#138](https://github.com/OpenCoven/psyche/issues/138) records the kit Cave pins for `psyche.experimental.cave-observation.v1`. The producer revision is `c2fed26d6fcfd6485e771a2c7ce30228b47de391`, the final head of #142. It stays reachable at `refs/pull/142/head`, and its tree equals the delivered squash `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The workflow `.github/workflows/cave-observation-profile.yml` built and smoked both targets at that revision. The kit is experimental, unsigned and not a release. [Workflow run](https://github.com/OpenCoven/psyche/actions/runs/48431731167) · [Publication record](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7629606846) · [Consumer guide at the producer revision](https://github.com/OpenCoven/psyche/blob/c2fed26d6fcfd6485e771a2c7ce30228b47de391/profiles/cave-observation/CONSUMER.md)
+
+| Target | Artifact | Outer ZIP SHA-256 | Inner `tar.gz` SHA-256 | `manifest.json` SHA-256 |
+| --- | --- | --- | --- | --- |
+| `aarch64-apple-darwin` | `16346483321` | `ccd653b8d6606278a57489250dd7c55d3669bdffb2f6896f096c7fea903a4c52` | `9f3236e5e80644beb472d47805af7c99fea5faa194b81b170c16c63ba505af66` | `3c6a7f3956c01793bb353ea2c50870308a7a9ff9fcc290e1d26e7473a74781e6` |
+| `x86_64-unknown-linux-gnu` | `16348140032` | `4b99242daa86fa511dad3669e6b91f0b5edba987f5294ddcb5b4d27973e51d3d` | `3e970837f8102085ec05032a72090b6becde6ad4e099af842a8a752bea527b41` | `c403dede32562c272dc55df8fd47eedfdb25508b0a1b7d1eaa92ce62e9b4ecd6` |
+
+The manifest is `manifest.json` at the root of each inner archive. Both manifests list the same six kinds, and each vector digest equals `crates/psyche-core/tests/fixtures/vectors/SHA256SUMS` at the producer revision.
+
+| Kind | Vector SHA-256 | Schema SHA-256 |
+| --- | --- | --- |
+| `graph` | `fd10742cb0633589ed8e150a8b865bebcf7115ac96502ca097a5a39e28a54e93` | `aa704c39fb221e132af87923063aebcf9bceeaf0759a0dee4c8568e72692a8f0` |
+| `graph_node` | `e54a359eaa131b62da6ef743ae45be5a0bc9e203ce13b607c1cb9ccc209bf1cf` | `0e1c46fa2a28ebeecb18e5cbc007f90b380f04ac7c72ce004478a17ac70fa1c1` |
+| `execution_binding` | `1a3496c1483e958f399ba2fc23386396c1b8fa6e38d6a1538307843b2844b705` | `80546d10bed870464ba7b04d89749b33ad3edcebe1d191eab900ecc945af4d6c` |
+| `recovery` | `cc34e94d665cb945d2af6404675c06266e6892d5ff60e0cb76c106ea068c810d` | `81f6468eb4d729741a6f9b265f0df7dffc7fe58f23e0992fc2b643454c66bf2d` |
+| `approval` | `32913ed310cd15bf99796c2ef780334c555303001ccc328a28780e134006665f` | `0ef5427e74f8456b9c88f5141ae27f3e3ea2b635725c0ba64ec07f67f4542966` |
+| `approval_response` | `4ebbcce3da515e44ee6dfe8e2db36e1941fa0df4ac73f66c545f97a85696a3f3` | `ed4ec8a4d1ff4d37cb4120d3daf76f52984fea87026cec6b44d8f5aaa2be53dc` |
+
+The projection member `projection.v1.json` has SHA-256 `fb0136fe2dd207f7f034a85aa2083766dba80e6d0aae4dcf59159cce06fc1c99`.
+
+On each target the hosted job verified the intact kit, refused all seven fail-closed controls and verified the intact kit again. The downloaded macOS archive passed the same smoke on macOS arm64 against its recorded digest. The Linux archive was checked member by member against its manifest and the producer revision, and its runner was executed only by the hosted job.
+
+The archive digest is not reproducible across build hosts. A rebuild from a clean checkout of the producer revision on macOS 27.2.1 arm64 with the pinned toolchain passed smoke and matched 16 of the 18 members byte for byte. The runner binary differed, so the manifest and archive digest differed too. The cause was not investigated. The pinned bytes are the hosted ones.
+
+Both Actions artifacts expire on 9 March 2027. The consumer guide tells Cave to keep the archive bytes with its own fixtures. Whether Psyche also retains the two archives somewhere durable is an open owner decision on #138. The pins went to Cave in one comment. [Handoff](https://github.com/OpenCoven/coven-cave/issues/6703#issuecomment-7629619639)
+
+To check a downloaded archive, run the smoke from a checkout of the producer revision on the archive's native host:
+
+```sh
+python3 profiles/cave-observation/kit.py smoke --source c2fed26d6fcfd6485e771a2c7ce30228b47de391 \
+  --target aarch64-apple-darwin --archive /abs/path/cave-observation-aarch64-apple-darwin.tar.gz \
+  --sha256 9f3236e5e80644beb472d47805af7c99fea5faa194b81b170c16c63ba505af66
+```
+
+Rollback: Cave deletes its pin. No record, journal or store migrates.
 
 ## 2026-12-11 role-catalog canary on the delivered pair
 

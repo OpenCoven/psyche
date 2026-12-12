@@ -721,3 +721,182 @@ fn killed_after_role_binding_commit_rebinds_the_original_after_restart() {
         Some(original)
     );
 }
+
+fn run_lane_claim_writer(mode: &str, dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_crash_writer"))
+        .arg(mode)
+        .arg(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn killed_lane_claim_before_commit_leaves_nothing_and_claims_once() {
+    use psyche_store::automation::{self, Error, lane, role};
+    use psyche_store::migration_test_support::{
+        LANE_CLAIM_ENROLLMENT, lane_claim_association, role_binding_fixture,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap().join("data");
+    let output = run_lane_claim_writer("exit-after-lane-claim-before-commit", &dir);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-lane-claim-before-commit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&dir.join("automation-lane-host.sqlite3"));
+
+    // Restart: the reservation and the binding committed earlier, the claim did not.
+    let association = lane_claim_association();
+    let execution = automation::lookup(&dir, &association)
+        .unwrap()
+        .expect("the reservation survives the abort")
+        .execution;
+    let (catalog, admitted) = role_binding_fixture(false);
+    let original = role::lookup(&dir, &execution)
+        .unwrap()
+        .expect("the binding survives the abort");
+    assert_eq!(original.admitted, admitted.canonical_bytes().unwrap());
+    let producer = lane::Lane {
+        role: "producer",
+        enrollment: LANE_CLAIM_ENROLLMENT,
+    };
+    let admission = lane::Admission {
+        admitted: &admitted,
+        catalog: &catalog,
+    };
+    assert!(
+        lane::lookup(&dir, &execution, &association, producer)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(lane::entries(&dir, "producer").unwrap(), 0);
+
+    // No worker was started, so the one opportunity is still available, exactly once.
+    let claim = lane::reserve(
+        &dir,
+        &execution,
+        &association,
+        producer,
+        admission,
+        None,
+        || true,
+    )
+    .unwrap();
+    assert!(matches!(
+        lane::reserve(
+            &dir,
+            &execution,
+            &association,
+            producer,
+            admission,
+            None,
+            || true
+        ),
+        Err(Error::Conflict)
+    ));
+    claim
+        .observe_entry(b"producer entry")
+        .unwrap()
+        .retain(b"producer result")
+        .unwrap();
+    assert_eq!(lane::entries(&dir, "producer").unwrap(), 1);
+}
+
+#[test]
+fn killed_after_lane_claim_commit_stays_unresolved_on_the_original_binding() {
+    use psyche_store::automation::{self, Error, lane, role};
+    use psyche_store::migration_test_support::{
+        LANE_CLAIM_ENROLLMENT, lane_claim_association, role_binding_fixture,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap().join("data");
+    let output = run_lane_claim_writer("exit-after-lane-claim-commit", &dir);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("fault-ready:exit-after-lane-claim-commit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_integrity(&dir.join("automation-lane-host.sqlite3"));
+
+    // Restart: the claim committed, so a worker may have started. Its entry is unknown.
+    let association = lane_claim_association();
+    let execution = automation::lookup(&dir, &association)
+        .unwrap()
+        .expect("the reservation survives the abort")
+        .execution;
+    let (catalog, admitted) = role_binding_fixture(false);
+    let producer = lane::Lane {
+        role: "producer",
+        enrollment: LANE_CLAIM_ENROLLMENT,
+    };
+    let admission = lane::Admission {
+        admitted: &admitted,
+        catalog: &catalog,
+    };
+    let pending = lane::lookup(&dir, &execution, &association, producer)
+        .unwrap()
+        .expect("the committed claim survives the abort");
+    assert_eq!((pending.entry, pending.result), (None, None));
+
+    // The unresolved lane is never claimed again, by the original set or any other.
+    assert!(matches!(
+        lane::reserve(
+            &dir,
+            &execution,
+            &association,
+            producer,
+            admission,
+            None,
+            || true
+        ),
+        Err(Error::Conflict)
+    ));
+    let (_, changed) = role_binding_fixture(true);
+    assert!(matches!(
+        lane::reserve(
+            &dir,
+            &execution,
+            &association,
+            producer,
+            lane::Admission {
+                admitted: &changed,
+                catalog: &catalog,
+            },
+            None,
+            || true
+        ),
+        Err(Error::Conflict)
+    ));
+    // The dependent lane stays closed: its predecessor has no retained result.
+    assert!(matches!(
+        lane::reserve(
+            &dir,
+            &execution,
+            &association,
+            lane::Lane {
+                role: "checker",
+                enrollment: b"pinned checker worker",
+            },
+            admission,
+            Some(b"producer result"),
+            || true
+        ),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(lane::entries(&dir, "producer").unwrap(), 0);
+
+    // Recovery rebinds the original admitted set, unchanged.
+    let rebound = role::bind(&dir, &execution, &admitted, &catalog).unwrap();
+    assert!(!rebound.first);
+    assert_eq!(
+        rebound.binding.admitted,
+        admitted.canonical_bytes().unwrap()
+    );
+}
