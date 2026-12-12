@@ -75,6 +75,28 @@ test('does not modify the shipped manifest while staging a wrapper', () => {
   assert.strictEqual(fs.readFileSync(MANIFEST, 'utf8'), original);
 });
 
+test('arms signal forwarding before the companion can start', { skip: process.platform === 'win32' && 'POSIX companion stub' }, (t) => {
+  const staged = stageWrapper('#!/bin/sh\nexit 0\n');
+  t.after(() => fs.rmSync(staged.root, { recursive: true, force: true }));
+  const preload = path.join(staged.root, 'check-listeners.cjs');
+  fs.writeFileSync(preload, `
+    const assert = require('node:assert/strict');
+    const childProcess = require('node:child_process');
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (...args) => {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
+        assert.ok(process.listenerCount(signal) > 0, 'missing handler at spawn: ' + signal);
+      }
+      return spawn(...args);
+    };
+  `);
+  const result = spawnSync(process.execPath, ['--require', preload, staged.wrapper], {
+    env: { ...process.env, NODE_PATH: path.join(staged.root, 'node_modules') },
+    encoding: 'utf8',
+  });
+  assert.strictEqual(result.status, 0, result.stderr);
+});
+
 // `SIGQUIT` rather than `SIGTERM` for the second case: both are forwarded, and
 // using two different signals proves the handler passes the signal it received
 // instead of hardcoding one.
