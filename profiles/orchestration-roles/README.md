@@ -92,7 +92,7 @@ The two-lane descriptor and worker protocol remain the authority for the live pa
 
 ## Working roles
 
-`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/), and [catalog v2](#catalog-v2) lists them. [`coven.psyche.role-catalog.v2`](#coven-role-catalog-v2-profile) admits them. **No runtime runs them yet.** Catalog v1 refuses each as `UnlistedDefinition`.
+`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/), and [catalog v2](#catalog-v2) lists them. [`coven.psyche.role-catalog.v2`](#coven-role-catalog-v2-profile) admits them, and the runtime runs them as two lanes through the [lane ledger](#lane-ledger). Catalog v1 refuses each as `UnlistedDefinition`.
 
 | Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
 |---|---|---|---|---|---|
@@ -180,7 +180,7 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 
 ## Lane ledger
 
-`psyche_store::automation::lane` holds the entry and result evidence of each lane of a bound execution, in its own host database, `automation-lane-host.sqlite3` (`user_version` 1) ([owner decision](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187), [rules](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7627791953)). The pair host database names `digest` and `verifier` in a `CHECK`. This ledger holds any role key, so the working roles need no migration, and the pair host database and the role host database are unchanged. **No profile uses it yet.**
+`psyche_store::automation::lane` holds the entry and result evidence of each lane of a bound execution, in its own host database, `automation-lane-host.sqlite3` (`user_version` 1) ([owner decision](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187), [rules](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7627791953)). The pair host database names `digest` and `verifier` in a `CHECK`. This ledger holds any role key, so the working roles need no migration, and the pair host database and the role host database are unchanged. Only [`coven.psyche.role-catalog.v2`](#coven-role-catalog-v2-profile) uses it.
 
 | Table | Holds |
 |---|---|
@@ -273,14 +273,23 @@ Until Coven sends `familiarRestriction`, every request is denied.
 - A rejection settles only with the receipt outcome `failed` whose one partial failure is step `reviewer`, reason `review_rejected`.
 - An outcome the host cannot determine is never written as either row. The execution stays indeterminate.
 
-No runtime runs this profile yet. Until the lane executor lands, the host does not advertise it, and it refuses a verified packet of this profile with `trust_unavailable` before any store read (`the_host_refuses_a_working_role_packet_before_any_storage`).
+**Runtime.** The runtime runs the implementer lane and then the reviewer lane. Configuration, operator commands and rollback are in [the automation profile](../authenticated-automation/README.md#run-the-working-roles).
+- **Enrollment:** a separate owner key, `psyche.automation.role-catalog.v2`. A packet runs only if its signed enrollment equals the owner's exactly. No other key admits this profile, and this key admits no other profile. The owner cannot enroll one identity or one executable in both lanes.
+- **Binding:** as for the v1 profile, the first admission binds the admitted set in the role host store before either lane enters, and every later read requires that original binding.
+- **Lanes:** each lane needs its own live admission from the producer and its own claim in the lane ledger. The reviewer's admission and claim both name the implementer's retained frame. The ledger refuses a reviewer claim by the implementer's worker, and any reviewer claim before the proposal is retained.
+- **Workers:** `psyche-implementer-worker` and `psyche-reviewer-worker` are the reference executables. Each runs sandboxed with no grant of its own, announces its role, and receives only its assignment digest, the signed text and, for the reviewer, the proposal digest. The reviewer derives the proposal from the signed text on its own.
+- **Verdicts:** the runtime recomputes each frame from the signed input and retains only a frame that matches. An approval or rejection the input does not imply, a verdict on another proposal or assignment, and the implementer's frame in the reviewer's place are all discarded.
+- **Indeterminate:** a lane that was claimed and did not retain a frame is never claimed, asked for or entered again. The execution stays `indeterminate` on its original assignment, with the proposal retained and unsettled.
+- **Recovery:** replay, lookup and receipt verification reopen the original execution, binding and lane evidence. Lane evidence without its binding is `storage_unavailable`. A binding without its lane evidence is `indeterminate`.
+
+Rollback is removing the `psyche.automation.role-catalog.v2` enrollment, which refuses fresh admissions of this profile with `trust_unavailable`. Existing executions still reopen and verify. Reverting the code also refuses those packets, and leaves `automation-lane-host.sqlite3` and their role bindings unread. No migration exists.
 
 ## Not settled here
 
 - A JSON Schema for the catalog document.
 - Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- The runtime that runs the working roles through the lane ledger ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
+- A reviewer that judges an opaque proposal. `propose-then-review` is deterministic so that a consumer can recompute it. A non-deterministic proposal needs its own proposal and owner decision.
 - The Coven validator for `psyche.automation.role-catalog-result.v2`.
 - The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 

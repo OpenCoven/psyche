@@ -76,6 +76,13 @@ fn catalog_v2() -> Option<&'static ResolvedCatalog> {
         .as_ref()
 }
 
+/// Whether an owner enrollment has exactly the members a producer may sign. A host must
+/// enroll nothing for any other value, such as a worker that carries its own grant,
+/// instead of advertising an enrollment no packet can be admitted under.
+pub fn is_enrollment(enrollment: &Value) -> bool {
+    super::role_catalog::is_enrollment(enrollment)
+}
+
 /// The catalogs Psyche admits under this profile, for the host to advertise.
 pub fn supported_catalogs() -> Vec<Sha256Digest> {
     catalog_v2()

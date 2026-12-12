@@ -3,6 +3,8 @@ mod events;
 mod pair;
 pub mod pair_worker;
 mod protected;
+mod review;
+pub mod review_worker;
 
 use psyche_config::Config;
 use psyche_core::{contracts::strict_json, digest::canonical_bytes};
@@ -116,10 +118,17 @@ pub fn run(
         .map_err(|_| Error::Trust)?
         .map(pair::RoleCatalogConfiguration::lanes)
         .transpose()?;
+    let role_review = config
+        .extensions
+        .get::<review::Configuration>(review::CONFIG_KEY)
+        .map_err(|_| Error::Trust)?
+        .map(review::Configuration::enrolled)
+        .transpose()?;
     let pairs = Pairs {
         original: enrolled(pair::CONFIG_KEY)?,
         outcome: enrolled(pair::OUTCOME_CONFIG_KEY)?,
         role_catalog,
+        role_review,
     };
     dispatch(config, &trust, &pairs, op, exchange)
 }
@@ -129,6 +138,7 @@ struct Pairs {
     original: Option<pair::Configuration>,
     outcome: Option<pair::Configuration>,
     role_catalog: Option<pair::RoleCatalog>,
+    role_review: Option<review::Enrolled>,
 }
 
 impl Pairs {
@@ -145,6 +155,14 @@ impl Pairs {
         if let Some(admitted) = packet.role_catalog() {
             return self
                 .role_catalog
+                .as_ref()
+                .filter(|enrolled| enrolled.enrollment == admitted.enrollment)
+                .map(|enrolled| &enrolled.lanes);
+        }
+        // The working roles run only under their own key, and only that exact enrollment.
+        if let Some(admitted) = packet.role_review() {
+            return self
+                .role_review
                 .as_ref()
                 .filter(|enrolled| enrolled.enrollment == admitted.enrollment)
                 .map(|enrolled| &enrolled.lanes);
@@ -188,7 +206,6 @@ fn dispatch(
     match op {
         Operation::Adopt(raw) | Operation::Lookup(raw) | Operation::Events(raw, _) => {
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            unrun(&packet)?;
             let action = match op {
                 Operation::Events(_, query) => {
                     if lanes(&packet) || packet.is_retention_report() {
@@ -205,7 +222,6 @@ fn dispatch(
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
-            unrun(&terminal.packet)?;
             process(
                 dir,
                 trust,
@@ -236,6 +252,24 @@ fn dispatch(
             let catalogs = wire::role_catalog::supported_catalogs();
             Ok(json!({
                 "status": "observed", "profile": wire::role_catalog::PROFILE,
+                "audience": wire::AUDIENCE, "freshAdmission": wire::LIVE_PROFILE,
+                "workerEnrollment": enrolled.enrollment,
+                "workerAdmission": wire::WORKER_PROFILE,
+                "supportedCatalogs": catalogs,
+                "counts": counts
+            }))
+        }
+        Operation::PairHostCount(Some(wire::role_review::PROFILE)) => {
+            let enrolled = pairs.role_review.as_ref().ok_or(Error::Trust)?;
+            let _prepared = enrolled.lanes.prepare()?;
+            // Physical entries of each lane, in implementer and reviewer order.
+            let counts = [
+                store::lane::entries(dir, wire::role_review::IMPLEMENTER)?,
+                store::lane::entries(dir, wire::role_review::REVIEWER)?,
+            ];
+            let catalogs = wire::role_review::supported_catalogs();
+            Ok(json!({
+                "status": "observed", "profile": wire::role_review::PROFILE,
                 "audience": wire::AUDIENCE, "freshAdmission": wire::LIVE_PROFILE,
                 "workerEnrollment": enrolled.enrollment,
                 "workerAdmission": wire::WORKER_PROFILE,
@@ -321,7 +355,7 @@ fn process(
                     return Err(Error::Trust);
                 }
                 installation = Some(configuration.prepare()?);
-            } else if packet.role_catalog().is_some() {
+            } else if admitted(packet).is_some() {
                 // `Pairs::of` already matched the owner's enrollment to the signed one.
                 installation = Some(configuration.ok_or(Error::Trust)?.prepare()?);
             }
@@ -348,7 +382,7 @@ fn process(
     // A role-catalog execution runs only under its original binding. The first admission
     // commits it before either lane enters; every later read requires that same binding and
     // never recreates a lost one.
-    let bound = match packet.role_catalog() {
+    let bound = match admitted(packet) {
         Some(admitted) if reservation.first => Some(
             store::role::bind(
                 dir,
@@ -361,7 +395,7 @@ fn process(
         Some(_) => store::role::lookup(dir, &reservation.execution)?,
         None => None,
     };
-    if let (Some(admitted), Some(binding)) = (packet.role_catalog(), &bound)
+    if let (Some(admitted), Some(binding)) = (admitted(packet), &bound)
         && binding.digest != admitted.admitted_digest()?
     {
         return Err(store::Error::Conflict.into());
@@ -380,8 +414,13 @@ fn process(
         // A withheld, unanswered or unverifiable admission leaves that lane unentered and
         // the execution indeterminate. Nothing here retries it.
         let installation = installation.as_ref().ok_or(Error::Trust)?;
+        let launch = if packet.role_review().is_some() {
+            review::launch
+        } else {
+            pair::launch
+        };
         let launched = live.ok_or(Error::Live).and_then(|exchange| {
-            pair::launch(
+            launch(
                 dir,
                 &reservation.execution,
                 &assoc,
@@ -416,9 +455,13 @@ fn process(
         None
     };
     let observed = if lanes(packet) {
-        let observed = pair::result(dir, id, &assoc, packet)?;
+        let observed = if packet.role_review().is_some() {
+            review::result(dir, id, &assoc, packet)?
+        } else {
+            pair::result(dir, id, &assoc, packet)?
+        };
         // Lane evidence without the binding it ran under is not a result.
-        if packet.role_catalog().is_some() && observed.is_some() && bound.is_none() {
+        if admitted(packet).is_some() && observed.is_some() && bound.is_none() {
             return Err(store::Error::Storage.into());
         }
         observed
@@ -502,19 +545,14 @@ fn process(
     Ok(report)
 }
 
-/// Refuses a `coven.psyche.role-catalog.v2` packet before any store read. Its admission
-/// verifies, but no executor runs the working roles yet, and it is never run as any other
-/// profile.
-fn unrun(packet: &Packet) -> Result<(), Error> {
-    match packet.role_review() {
-        Some(_) => Err(Error::Trust),
-        None => Ok(()),
-    }
+/// Whether the packet runs two enrolled lanes: a two-lane pair or either role-catalog pair.
+fn lanes(packet: &Packet) -> bool {
+    packet.workers().is_some() || admitted(packet).is_some()
 }
 
-/// Whether the packet runs two enrolled lanes: a two-lane pair or a role-catalog pair.
-fn lanes(packet: &Packet) -> bool {
-    packet.workers().is_some() || packet.role_catalog().is_some()
+/// The admitted set of either role-catalog profile. Both bind it in the role host store.
+fn admitted(packet: &Packet) -> Option<&wire::role_catalog::Admitted> {
+    packet.role_catalog().or_else(|| packet.role_review())
 }
 
 fn uncertain(res: &Reservation) -> Value {

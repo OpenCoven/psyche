@@ -130,7 +130,7 @@ impl Permit {
 pub struct Assignment<'a> {
     /// The reserved execution the worker runs under.
     pub execution: &'a str,
-    /// `digest` or `verifier`.
+    /// The role key the worker is assigned, as its profile names it.
     pub role: &'a str,
     /// The assignment digest the worker receives as its correlation.
     pub digest: &'a str,
