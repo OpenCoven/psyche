@@ -1,5 +1,36 @@
 # Psyche roadmap
 
+## 2026-12-11 worker timeout and lost effect reply on the delivered pair
+
+Rows 17 and 18 of the [scenario table](../conformance/automation-adoption/SCENARIOS.md) ran against the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` (OpenCoven/coven#1885) and Psyche main `9f82ac9b2395fabb800e90148a5e9e6d90979a45`. Each was rebuilt with `cargo build --locked` from a `git archive` of its exact commit on macOS arm64. The runner is `qualify_timeout.py` from PR #154 at `81bc3504b488f022e76f611ba9ffa7fcda153f3f`. It uses unmodified binaries, disposable state and the original R0 read grant.
+
+| Case | Execution and original attempt | Observed |
+| --- | --- | --- |
+| Worker deadline after entry (row 17) | `psyche-execution:01M9JQPTPM8WPK00PBK2C2PXBK`, `attempt-run-a1a06c316e354b99980aca948277ea86-1` | The enrolled diagnostic verifier entered and then hung. The runtime ended it at its worker deadline and no worker process survived. The dispatch answered 422 `ILLEGAL_TRANSITION` after 5.018 s. The digest claim, entry and result and the verifier claim and entry were retained at `[1,1]`. |
+| Grant and run deadline passed (row 17) | same | After the signed grant and the run deadline (`2026-12-11T14:26:56.560Z`) had passed, lookup stayed `indeterminate` on the original execution. Reconciliation reported `indeterminate` with no result or receipt. Replay answered 422 `ILLEGAL_TRANSITION`. The producer kept its one attempt, `started`, under a `running` run. |
+| Restart and complete restore, fresh admission disabled (row 17) | same | Unchanged: `indeterminate`, `[1,1]`, one attempt, no receipt, identical ledger rows. |
+| Effect committed, reply lost (row 18) | `psyche-execution:01M9JR0EJVNXVCG7VERMFX1YAM`, `attempt-run-cf9da897a156496aacaaad041e7fe5d0-1` | The verifier's result committed and Psyche was killed before the producer read it. The dispatch answered 422 `ILLEGAL_TRANSITION`. Reconciliation reported `result_available` with no receipt. |
+| Retry while unresolved, after restart and after settlement (row 18) | same | `attempt.retry.v1` naming `ambiguous` answered 422 `AMBIGUOUS_RETRY_FORBIDDEN`. Naming `timed_out` or `failed` answered 403 `AUTHORITY_REQUIRED`, because a Psyche run is never retried through the generic route. No worker entered and the producer attempts did not change. |
+| Second request (row 18) | same | Answered 409 `OVERLAP_FORBIDDEN` and opened no attempt. |
+| Authoritative disposition (row 18) | same | Exact replay returned the original result on the original attempt. It settled once as `receipt-a4007716765b490e9e5eb3578f59df6b`, which verified after complete restore. |
+
+Neither case widened a grant, entered a worker twice or created a second execution or attempt. Containment of a worker that outlives its host stays with the execution host, and row 15 termination evidence awaits implementation. Val approved its narrowed contract on 11 December. Coven delivery comes first, then Psyche delivery and installed qualification. Only an authenticated termination row permits a `cancelled` settlement after entry. A timeout, lost answer or missing row stays `CANCEL_PENDING`. [Owner decision](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7629639649)
+
+| Executable | Source SHA | SHA-256 |
+| --- | --- | --- |
+| Delivered Coven | `a352c8c3025bf25e21b1672e784856521d2bf884` | `0a2d7571fb467951d2d0847f5d5e321689069a86b167572c6470848a4054922b` |
+| Delivered Psyche | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `6369b2fee3386d111af3655270daee9833d5a61567dbaf5ccb4489160fbe9e0a` |
+| Digest worker | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `410965d467865f76ed36184d35b2f2b51f560d103304c5b3a6962247652091ca` |
+| Verifier worker | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `8a8c9d9355b352c456119295cf4cd302e3d1b749f8af9722b87627d583a6ee7a` |
+| Diagnostic worker (`psyche-fault-worker` example) | `9f82ac9b2395fabb800e90148a5e9e6d90979a45` | `a1a9ac0833e9ad4bce836787e64ce97fc1dc488335d41a05e67cd47e8a4d7382` |
+
+These are local debug builds, so the digests identify the executables that ran.
+
+| Transcript | SHA-256 |
+| --- | --- |
+| `timeout` | `3e0def0dc18ece7baf89e179d9a9beb9e9daf3f15e3fc91bcad81120293d404b` |
+| `ambiguous` | `8fa730e056cb0eb9b0af9e1a05b781d6bcca4c10543b8a165a4b234067895182` |
+
 ## 2026-12-11 Cave observation kit publication
 
 Slice 3 of [#138](https://github.com/OpenCoven/psyche/issues/138) records the kit Cave pins for `psyche.experimental.cave-observation.v1`. The producer revision is `c2fed26d6fcfd6485e771a2c7ce30228b47de391`, the final head of #142. It stays reachable at `refs/pull/142/head`, and its tree equals the delivered squash `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The workflow `.github/workflows/cave-observation-profile.yml` built and smoked both targets at that revision. The kit is experimental, unsigned and not a release. [Workflow run](https://github.com/OpenCoven/psyche/actions/runs/48431731167) · [Publication record](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7629606846) · [Consumer guide at the producer revision](https://github.com/OpenCoven/psyche/blob/c2fed26d6fcfd6485e771a2c7ce30228b47de391/profiles/cave-observation/CONSUMER.md)
