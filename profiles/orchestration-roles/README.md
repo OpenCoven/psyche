@@ -196,7 +196,7 @@ The store enforces two rules itself, for any writer:
 - The trigger `claims_separated` refuses a claim whose worker already holds a role separated from it in the execution. A reviewer can never be the implementer's worker.
 - The trigger `claims_dependent` refuses a claim until every role it depends on has a retained result. With the entry and result keys, a reviewer result cannot exist without the implementer's.
 
-`reserve` claims one lane in one immediate transaction. It refuses with `Conflict` unless all of these hold:
+`reserve` takes an immediate transaction on the parent database before checking the reservation. It holds that writer lock through the lane transaction’s commit or rollback. Receipt retention and protected continuation take the same parent lock, so a closure that wins first prevents the claim. If the claim wins first, it commits before closure can proceed. Both locks are released before worker I/O. A failed freshness check returns `Expired`. The store refuses with `Conflict` unless all of these hold:
 
 - The parent reservation is the original one, with no receipt and no continuation.
 - The caller's admitted set is byte for byte the set bound to the execution in `automation-role-host.sqlite3`, under the same catalog. Recovery claims under the original binding or not at all.
