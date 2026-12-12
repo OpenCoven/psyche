@@ -1,5 +1,84 @@
 # Psyche roadmap
 
+## 2026-12-12 working-role canary on the merged pair
+
+Phase 3 of [#157](https://github.com/OpenCoven/psyche/issues/157) ran against the merged heads of both repositories, Coven `758aa1195a45a7a9c2e97c896dddfc30dcfd4afd` (OpenCoven/coven#1999) and Psyche main `d1114141815f1fb4d6ffedca282bf21af34a962a` (#166). Each was rebuilt from `git archive` of its commit with its pinned Rust toolchain. The binaries ran unmodified on macOS arm64. The profile is `coven.psyche.role-catalog.v2`: an `implementer` proposes and a `reviewer` on a different enrolled worker reviews that proposal.
+
+Every case recomputed the whole aggregate from the signed packet and the catalog v2 pins: the admitted set `sha256:7d746452189966f7a97ece08e05d204c4df0d3553bea300338d5ab14484594cc`, both assignment digests, both lane frames and the outcome. Each also required the two signed workers to differ in ID and executable, and the lane ledger to name two different workers on the one attempt.
+
+| Case | Execution and original attempt | Observed |
+| --- | --- | --- |
+| Approved proposal | `psyche-execution:01M9MSAZKFVKVA4FK2MKHT00K6`, `attempt-run-ee0ab64d0a574d2cb36a57183f9718ef-1` | The host advertised worker admission and catalog v2. Both lanes entered once on one attempt. The implementer's result with no review, with itself twice, as a self-approval and with the opposite verdict was each refused at settlement with `ADOPTION_REPLAY_MISMATCH` (HTTP 409) and left no receipt. The honest aggregate settled as `succeeded`, and receipt `receipt-446dc8a017c2415e942d599cd3ba594b` verified. After restart with fresh admission disabled the result, receipt, entries `[1, 1]` and lane rows were unchanged. |
+| Rejected proposal | `psyche-execution:01M9MSB9SJWP95D80A5EDQPXNS`, `attempt-run-4054fa52ec7f41098afe79cbedc6939b-1` | An empty proposal. The aggregate was `failed` and named the reviewer. The same four forgeries were refused, including one that presented an approval. Receipt `receipt-ed357a8a082e4a19a81d8ca1128cea39` settled with one partial failure, step `reviewer`, reason `review_rejected`, and verified after restart. |
+| Refusals, then the honest enrollment | `psyche-execution:01M9MSBW6ST3BGFRCX69WDARRG`, `attempt-run-4e3c3ae756144710951d6ba3a948749a-1` | Eight refusals, in the table below, each left no attempt and no role or lane store. The same home then ran the honest enrollment to receipt `receipt-a25865667833439e91b528aa7231ccb9`, with the four forgeries refused again. |
+| Lost dispatch acknowledgement | `psyche-execution:01M9MSC8YY2A605HP55WVBFRGP`, `attempt-run-45f82846c23447f48c9ab05dc1e837e3-1` | Both lanes committed and the reply was never read. After restart with fresh admission disabled, reconcile reported `result_available` on the original execution and attempt. The recomputed assignments matched the retained ones, and the lane rows were byte-identical. The result settled once as receipt `receipt-c38d7a63e6d647f69cd1ad5c6404ea9b`, which verified after a second restart and a complete restore of the three stores. |
+| Previous pair's catalog v1 receipt | previous-pair receipt file `3d1e233c6496d6824e2f275adb2fb5fbfc517d6839f140a634357800cf108efb` (SHA-256) | The previous pair settled one `coven.psyche.role-catalog.v1` receipt on one attempt, and the stopped home was copied. On a copy, the merged Psyche, which also enrolled the working roles, verified it offline with fresh admission disabled. Its output equalled the previous Psyche's byte for byte (SHA-256 `f03c8a09d8da9e639d167eda0cbc306fce0b9b28399932b30ff7a9fdcc886775`). The merged pair then served the receipt with no new attempt, catalog v1 entries `[1, 1]` and no working-role entry, also after restart. The backup's 10 store files were unchanged, and the previous pair still served the receipt from a fresh copy. |
+
+| Refused | Surface | Consumer | Producer |
+| --- | --- | --- | --- |
+| Widened grant | A definition that asks for `artifact.write` as well as `analysis.read` | | `VALIDATION_FAILED` (400) |
+| Unknown role | A definition restriction for a role outside catalog v2 | | `VALIDATION_FAILED` (400) |
+| Self-review | One worker ID in both roles | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+| Self-review | One executable in both roles | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+| Self-review | The implementer role twice | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+| Unknown role | An enrolled role outside catalog v2 | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+| Unknown role | A catalog v1 role | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+| Widened grant | A reviewer enrollment that carries its own grant | `trust_unavailable`, exit 5 | `CAPABILITY_UNSUPPORTED` (422) |
+
+The previous pair is the last head of each repository before any catalog v2 change: Coven `5c2766e414a9091608933af39d1534710fa39db5` and Psyche `8105c80c0ce8a57cfad936cf03a6a9b6727ac697` (#158).
+
+Not covered on the installed pair:
+- The signed-packet forms of the three refusals (`grant_denied`) need a producer key. `crates/psyche-cli/tests/automation.rs` :: `a_self_review_an_unknown_role_and_a_widened_grant_enter_no_lane` covers them.
+- A kill between a lane's terminal commit and its read-back. This runner has no way to hold that point with unmodified binaries, as for the role-catalog pair. The lost acknowledgement is the recovery case for a committed result, and the lane-claim crash cases in `crates/psyche-store/tests/crash.rs` cover the store. A second session held the lane database with a competing writer and observed both sides of the reviewer's result commit on the same pair. [Commit boundary](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7649714510)
+- An owner stop between the two lanes. Coven's test `a_stop_between_the_working_lanes_withholds_the_reviewer` covers it at the producer.
+
+| Executable | Source SHA | SHA-256 |
+| --- | --- | --- |
+| Merged Coven | `758aa1195a45a7a9c2e97c896dddfc30dcfd4afd` | `bce31d224ea3b52b20d64b462bcf85a42987389c5ca08675cb1d18ba4e26d8db` |
+| Merged Psyche | `d1114141815f1fb4d6ffedca282bf21af34a962a` | `4346861ba8906f99bccfe88476fd589b31f3d697414c6cd03acd8d1faba1c06e` |
+| Implementer worker | `d1114141815f1fb4d6ffedca282bf21af34a962a` | `4c34f91a6c68be8234493bb64f25a46a2b5e29e764fe791217ddf768149caeea` |
+| Reviewer worker | `d1114141815f1fb4d6ffedca282bf21af34a962a` | `6de8b3ccba401fb8bb8b878394f97280d8da3b3e59d59185de80b61d997c0b4e` |
+| Previous Coven | `5c2766e414a9091608933af39d1534710fa39db5` | `69d17b9b14b6fdc85972f5f3c7facabf2cfeacb54b775fbb0d7940b49d154baf` |
+| Previous Psyche | `8105c80c0ce8a57cfad936cf03a6a9b6727ac697` | `6e3d9013e42a914e431559faedb8a6c44fd931f4fefd613d4319cd93cdec0d2e` |
+| Previous digest worker | `8105c80c0ce8a57cfad936cf03a6a9b6727ac697` | `ef8aaf8f7d841ce367dc45a0c417e14d621787e515c261491087562c20f336a0` |
+| Previous verifier worker | `8105c80c0ce8a57cfad936cf03a6a9b6727ac697` | `f72402087dbe1213f027db84068401b91d9f012dcecc663385f5cfc5ea2652f6` |
+
+These are local debug builds, so the digests identify the executables that ran.
+
+| Transcript | SHA-256 |
+| --- | --- |
+| `approve` | `e5a7ad68cc3bf5ad5207f366d635973f210ff1919cfcc3ddf84c310cec0c6bed` |
+| `reject` | `f4ef5f81e0712d60ab97531b521e87da9937520924c791175c8591fb0f3451ef` |
+| `refuse` | `a8bdd0c8d0943123fef9a3007fc500c22572ae8c736852b4f6070151ba7a9900` |
+| `lost-ack` | `125e42dd58e5a16e70f735c428ff5c26747faf5f3d11405fab9fc8aaca95508f` |
+| `readback` | `1517c4940ec7f7d440711e8485cb763d2f63b9a3f9086eb71f19f0e3864e30b8` |
+
+All five cases ran twice and passed both times, with a load average between 60 and 76 from unrelated builds on the machine. After the first run, `readback` gained one check: the merged pair enters no working role while it serves the catalog v1 receipt. The second run, with the runner as delivered, is the one recorded.
+
+```sh
+# Use clean checkouts of the exact revisions above and their pinned Rust toolchains.
+(cd "$COVEN_CHECKOUT" && COVEN_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked -p coven-cli --bin coven)
+(cd "$PSYCHE_CHECKOUT" && cargo build --locked -p psyche-cli --bin psyche --bin psyche-implementer-worker --bin psyche-reviewer-worker)
+(cd "$PREVIOUS_PSYCHE_CHECKOUT" && cargo build --locked -p psyche-cli --bin psyche --bin psyche-digest-worker --bin psyche-verifier-worker)
+# Use absolute paths for the installed executables.
+for scenario in approve reject refuse lost-ack; do
+  python3 -B profiles/authenticated-automation/qualify_review.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" \
+    --implementer "$IMPLEMENTER_WORKER" --reviewer "$REVIEWER_WORKER" || exit 1
+done
+python3 -B profiles/authenticated-automation/qualify_review.py --case readback \
+  --coven "$COVEN" --psyche "$PSYCHE" \
+  --implementer "$IMPLEMENTER_WORKER" --reviewer "$REVIEWER_WORKER" \
+  --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" \
+  --digest "$PREVIOUS_DIGEST_WORKER" --verifier "$PREVIOUS_VERIFIER_WORKER"
+```
+
+One review finding is open and is not a canary case. `lane::reserve` reads the parent reservation before it opens the lane transaction, so a direct caller of the store could commit a claim while the parent closes. The review found no shipped runtime writer that closes the parent before both lanes retain a result. The fix is claimed on `fix/157-parent-claim-order`. [Finding](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7631137383) · [Fix claim](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7649430203)
+
+A second session repeated the canary on the same pair with its own builds, including this runner at its first published commit. [Independent canary](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7649106236)
+
+[Runner instructions](../profiles/authenticated-automation/README.md#qualify-the-working-roles-on-the-installed-pair)
+
 ## 2026-12-11 Cave observation kit publication
 
 Slice 3 of [#138](https://github.com/OpenCoven/psyche/issues/138) records the kit Cave pins for `psyche.experimental.cave-observation.v1`. The producer revision is `c2fed26d6fcfd6485e771a2c7ce30228b47de391`, the final head of #142. It stays reachable at `refs/pull/142/head`, and its tree equals the delivered squash `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The workflow `.github/workflows/cave-observation-profile.yml` built and smoked both targets at that revision. The kit is experimental, unsigned and not a release. [Workflow run](https://github.com/OpenCoven/psyche/actions/runs/48431731167) · [Publication record](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7629606846) · [Consumer guide at the producer revision](https://github.com/OpenCoven/psyche/blob/c2fed26d6fcfd6485e771a2c7ce30228b47de391/profiles/cave-observation/CONSUMER.md)
@@ -342,6 +421,7 @@ Psyche’s owner-local reader shipped in #101 and the Coven subscriber shipped i
 |---|---|---|
 | [#98 two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | BunsDev and the Coven, Threads and Psyche runtime owners | The [delivered protected profile](#2026-12-06-protected-two-worker-delivery) passed installed proposal, single-use approval, expiry, withdrawal and matched restore on disposable state. [Scenario 12](#2026-12-06-active-lane-interruption-on-the-delivered-pair) passed on the delivered pair. [Authenticated terminal worker failure](#2026-12-10-terminal-worker-failure-on-the-delivered-pair) passed on the delivered pair, closing [#120](https://github.com/OpenCoven/psyche/issues/120). [#99](https://github.com/OpenCoven/psyche/issues/99) tracks cancellation and containment of a surviving worker. |
 | [#99 cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Coven automation and the Psyche runtime and worker-host owners | Per-assignment worker admission is delivered in #153 and Coven #1885. The exact-attempt stop [passed on the delivered pair](#2026-12-11-worker-admission-on-the-delivered-pair) before the host challenge, between the workers and against the terminal write, with the original counts preserved. Still due: worker timeout and a lost effect reply ([#154](https://github.com/OpenCoven/psyche/pull/154)), and a host termination record before a stop after worker entry can settle. Until then that stop stays pending. |
+| [#157 working roles](https://github.com/OpenCoven/psyche/issues/157) | BunsDev, with Coven's side in OpenCoven/coven#1999 | Catalog v2, the lane ledger, the `coven.psyche.role-catalog.v2` profile and its runtime are on main. The [installed canary](#2026-12-12-working-role-canary-on-the-merged-pair) passed on the merged heads of both repositories. A store ordering fix is open on `fix/157-parent-claim-order`. The owner then decides closure. Any further role, grant or verdict rule needs the owner's approval before code. |
 | [#127 orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev | M0–M5 are recorded. The [installed canary](#2026-12-11-role-catalog-canary-on-the-delivered-pair) passed on the delivered pair, with Coven's side in OpenCoven/coven#1981. The owner decides closure. Catalog v1 pins only the digest and verifier roles. A further role needs a cited flow and the owner's approval of its key and grant ceiling. |
 | [#107 retention report](https://github.com/OpenCoven/psyche/pull/107) | Psyche runtime, Coven #1889 and Compass #163 owners | Agree producer and Compass pins and qualify the supported installed evaluator. The retained-reader baseline verified the reference receipt while the mission stayed reconciling. The evaluator must accept the reference and retain the unresolved lost-acknowledgement control at one host entry each. |
 
