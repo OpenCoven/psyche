@@ -136,7 +136,7 @@ On each target the hosted job verified the intact kit, refused all seven fail-cl
 
 The archive digest is not reproducible across build hosts. A rebuild from a clean checkout of the producer revision on macOS 27.2.1 arm64 with the pinned toolchain passed smoke and matched 16 of the 18 members byte for byte. The runner binary differed, so the manifest and archive digest differed too. The cause was not investigated. The pinned bytes are the hosted ones.
 
-Both Actions artifacts expire on 9 March 2027. The consumer guide tells Cave to keep the archive bytes with its own fixtures. Whether Psyche also retains the two archives somewhere durable is an open owner decision on #138. The pins went to Cave in one comment. [Handoff](https://github.com/OpenCoven/coven-cave/issues/6703#issuecomment-7629619639)
+Both Actions artifacts expire on 9 March 2027. The consumer guide tells Cave to keep the archive bytes with its own fixtures. On 12 December 2026 the owner left retention to Cave, so Psyche creates no release. The pins went to Cave in one comment, and the owner closed #138 the same day. [Owner decision](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7646059838) · [Closure](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7648248725) · [Handoff](https://github.com/OpenCoven/coven-cave/issues/6703#issuecomment-7629619639)
 
 To check a downloaded archive, run the smoke from a checkout of the producer revision on the archive's native host:
 
