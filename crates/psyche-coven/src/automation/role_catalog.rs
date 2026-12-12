@@ -59,6 +59,21 @@ const DIGEST_V1: &[u8] =
 const VERIFIER_V1: &[u8] =
     include_bytes!("../../../../profiles/orchestration-roles/roles/verifier.v1.json");
 
+/// One role-catalog profile: its names, its single operation and the one catalog it
+/// admits. A profile never admits another profile's catalog.
+#[derive(Debug)]
+pub(super) struct Spec {
+    pub(super) profile: &'static str,
+    pub(super) operation: &'static str,
+    pub(super) catalog: fn() -> Option<&'static ResolvedCatalog>,
+}
+
+static V1: Spec = Spec {
+    profile: PROFILE,
+    operation: OPERATION,
+    catalog: catalog_v1,
+};
+
 /// Why a role-catalog request was not admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -82,6 +97,8 @@ pub struct Admitted {
     /// The enrollment exactly as the producer signed it. The host compares it
     /// with its owner's enrollment before any worker runs.
     pub enrollment: Value,
+    /// The profile this request was admitted under.
+    pub(super) spec: &'static Spec,
 }
 
 impl Admitted {
@@ -91,8 +108,8 @@ impl Admitted {
         self.assignments.digest().map_err(|_| super::Error::Invalid)
     }
 
-    /// The signed descriptor entry of the worker assigned `role`. Catalog v1
-    /// assigns each of its roles exactly once.
+    /// The signed descriptor entry of the worker assigned `role`. Both catalogs
+    /// assign each of their roles exactly once.
     pub fn lane(&self, role: &str) -> Option<&Value> {
         let workers = self.descriptor["workers"].as_array()?;
         let mut lanes = workers.iter().filter(|worker| worker["role"] == role);
@@ -102,20 +119,19 @@ impl Admitted {
 }
 
 impl super::Packet {
-    /// The assignment digest of one lane: the two-lane correlation, with this
-    /// profile's descriptor entry, the catalog and the bound admitted set.
+    /// The assignment digest of one lane: the two-lane correlation, with the
+    /// admitting profile's descriptor entry, the catalog and the bound admitted set.
     pub(super) fn role_assignment_digest(
         &self,
         admitted: &Admitted,
         execution_id: &str,
-        verifier: bool,
+        role: &str,
         dependency: Option<&str>,
     ) -> super::Result<String> {
-        let role = if verifier { "verifier" } else { "digest" };
         let worker = admitted.lane(role).ok_or(super::Error::Grant)?;
         let invocation = &self.value["invocation"];
         super::wire_digest(&json!({
-            "profile": PROFILE,
+            "profile": admitted.spec.profile,
             "executionId": execution_id,
             "producerInstance": invocation["producerInstance"],
             "attemptId": invocation["attemptId"],
@@ -185,17 +201,25 @@ fn catalog_v1() -> Option<&'static ResolvedCatalog> {
         .as_ref()
 }
 
-fn supported(digest: &Sha256Digest) -> Option<&'static ResolvedCatalog> {
-    catalog_v1().filter(|catalog| catalog.catalog_digest() == digest)
-}
-
 /// Admits a role-catalog request, its signed enrollment and the capabilities
 /// the signed execution binding grants the attempt.
 pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<Admitted, Refusal> {
+    admit_under(&V1, request, enrollment, granted)
+}
+
+/// Admission under one profile. Only that profile's catalog is supported.
+pub(super) fn admit_under(
+    spec: &'static Spec,
+    request: &Value,
+    enrollment: &Value,
+    granted: &[String],
+) -> Result<Admitted, Refusal> {
     let signed = enrollment.clone();
-    let pin = request_pin(request)?;
+    let pin = request_pin(spec, request)?;
     let enrollment = enrollment_of(enrollment, &pin)?;
-    let catalog = supported(&pin).ok_or(Refusal::UnsupportedCatalog)?;
+    let catalog = (spec.catalog)()
+        .filter(|catalog| catalog.catalog_digest() == &pin)
+        .ok_or(Refusal::UnsupportedCatalog)?;
     let attempt = GrantBound {
         capabilities: granted.to_vec(),
         scope: if granted.is_empty() {
@@ -232,27 +256,28 @@ pub fn admit(request: &Value, enrollment: &Value, granted: &[String]) -> Result<
         assignments,
     };
     let assignments = admit_proposal(catalog, &proposal).map_err(Refusal::Denied)?;
-    let descriptor = descriptor(catalog, &enrollment)?;
+    let descriptor = descriptor(spec, catalog, &enrollment)?;
     Ok(Admitted {
         catalog: catalog.clone(),
         assignments,
         descriptor,
         enrollment: signed,
+        spec,
     })
 }
 
 /// Whether a request is exactly this profile's shape, for the signed packet path.
 pub(super) fn is_request(request: &Value) -> bool {
-    request_pin(request).is_ok()
+    request_pin(&V1, request).is_ok()
 }
 
-fn request_pin(request: &Value) -> Result<Sha256Digest, Refusal> {
+pub(super) fn request_pin(spec: &Spec, request: &Value) -> Result<Sha256Digest, Refusal> {
     let object = request.as_object().ok_or(Refusal::Invalid)?;
     let keys = ["catalogDigest", "operation", "profile", "text"];
     let valid = object.len() == keys.len()
         && keys.iter().all(|key| object.contains_key(*key))
-        && request["profile"] == PROFILE
-        && request["operation"] == OPERATION
+        && request["profile"] == spec.profile
+        && request["operation"] == spec.operation
         && request["text"]
             .as_str()
             .is_some_and(|text| text.len() <= MAX_TEXT_BYTES);
@@ -293,7 +318,11 @@ fn enrollment_of(value: &Value, pin: &Sha256Digest) -> Result<Enrollment, Refusa
 
 /// The descriptor Coven signs: each admitted worker with exactly its role
 /// ceiling, ordered by role and then enrollment.
-fn descriptor(catalog: &ResolvedCatalog, enrollment: &Enrollment) -> Result<Value, Refusal> {
+fn descriptor(
+    spec: &Spec,
+    catalog: &ResolvedCatalog,
+    enrollment: &Enrollment,
+) -> Result<Value, Refusal> {
     let mut workers: Vec<&Worker> = enrollment.workers.iter().collect();
     workers.sort_by(|a, b| (&a.role, &a.id).cmp(&(&b.role, &b.id)));
     let workers = workers
@@ -321,9 +350,9 @@ fn descriptor(catalog: &ResolvedCatalog, enrollment: &Enrollment) -> Result<Valu
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     Ok(json!({
-        "profile": PROFILE,
+        "profile": spec.profile,
         "runtime": "psyche",
-        "operation": OPERATION,
+        "operation": spec.operation,
         "maxTextBytes": MAX_TEXT_BYTES,
         "catalogDigest": catalog.catalog_digest().as_str(),
         "workers": workers,

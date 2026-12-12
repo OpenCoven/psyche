@@ -126,6 +126,9 @@ pub(super) fn request_profile(request: &Value) -> Result<&'static str> {
     } else if request.get("profile") == Some(&json!(role_catalog::PROFILE)) {
         require(role_catalog::is_request(request), Error::Invalid)?;
         Ok(role_catalog::PROFILE)
+    } else if request.get("profile") == Some(&json!(role_review::PROFILE)) {
+        require(role_review::is_request(request), Error::Invalid)?;
+        Ok(role_review::PROFILE)
     } else if request.get("profile").is_some() {
         exact_keys(request, &["profile", "operation", "text"])?;
         require(
@@ -184,6 +187,9 @@ impl Packet {
 
     /// Whether a signed receipt outcome matches what this packet's result must be.
     pub(super) fn accepts_receipt_outcome(&self, outcome: &Value) -> Result<bool> {
+        if self.role_review().is_some() {
+            return self.accepts_review_receipt_outcome(outcome);
+        }
         Ok(if self.pair_failed()? {
             outcome == &failed_receipt_outcome()
         } else {
@@ -199,7 +205,8 @@ impl Packet {
         dependency: Option<&str>,
     ) -> Result<String> {
         if let Some(admitted) = self.role_catalog() {
-            return self.role_assignment_digest(admitted, execution_id, verifier, dependency);
+            let role = if verifier { "verifier" } else { "digest" };
+            return self.role_assignment_digest(admitted, execution_id, role, dependency);
         }
         let workers = self.workers().ok_or(Error::Grant)?;
         let profile = self.pair_profile().ok_or(Error::Grant)?;
