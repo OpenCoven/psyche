@@ -595,6 +595,78 @@ mod unix {
         assert!(!c.dir.path().join("data").exists());
     }
 
+    const REVIEW_PROFILE: &str = "coven.psyche.role-catalog.v2";
+    const CATALOG_V2: &str =
+        "sha256:d4a8dc99c987a9fddbc267b1682d3b20c1b0cc0d65b15e877329d89b12acedf1";
+
+    /// A catalog v2 enrollment of one implementer and one reviewer worker.
+    fn review_enrollment(implementer: &str, reviewer: &str) -> Value {
+        json!({"catalogDigest": CATALOG_V2, "workers": [
+            {"role": "implementer", "id": "test:implementer", "executableDigest": implementer, "familiarRestriction": "unrestricted"},
+            {"role": "reviewer", "id": "test:reviewer", "executableDigest": reviewer, "familiarRestriction": "unrestricted"}
+        ]})
+    }
+
+    /// A signed `coven.psyche.role-catalog.v2` packet for catalog v2 (#157).
+    fn review_packet(case: &Case, enrollment: &Value, text: &str) -> Value {
+        let lane = |role: &str| {
+            let worker = enrollment["workers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["role"] == role)
+                .unwrap();
+            json!({"id": worker["id"], "executableDigest": worker["executableDigest"]})
+        };
+        let descriptor = json!({
+            "profile": REVIEW_PROFILE, "runtime": "psyche", "operation": "propose-then-review",
+            "maxTextBytes": 4096, "catalogDigest": CATALOG_V2,
+            "workers": [
+                {"role": "implementer", "enrollment": lane("implementer"),
+                 "capabilities": ["analysis.read"],
+                 "scopes": [{"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
+                             "access": "read", "recursive": false}]},
+                {"role": "reviewer", "enrollment": lane("reviewer"),
+                 "capabilities": [], "scopes": []}
+            ]
+        });
+        let mut packet = case.receipt["packet"].clone();
+        packet["request"] = json!({"profile": REVIEW_PROFILE, "operation": "propose-then-review",
+            "text": text, "catalogDigest": CATALOG_V2});
+        packet["invocation"]["profile"] = json!(REVIEW_PROFILE);
+        packet["invocation"]["workerEnrollment"] = enrollment.clone();
+        let runtime = &mut packet["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("role-catalog.2");
+        runtime["descriptorDigest"]["value"] = json!(digest_of(&descriptor));
+        packet_sign(&mut packet);
+        packet
+    }
+
+    /// The packet verifies, so this is the runtime's refusal and not a decode failure. Until
+    /// the lane executor exists, the host never runs the working roles as any other profile.
+    #[test]
+    fn the_host_refuses_a_working_role_packet_before_any_storage() {
+        let c = Case::new();
+        let executable = |n: char| format!("sha256:{}", n.to_string().repeat(64));
+        let enrollment = review_enrollment(&executable('a'), &executable('b'));
+        let packet = review_packet(&c, &enrollment, "public proposal");
+        let p = c.file("packet.json", &packet);
+        for operation in ["adopt", "lookup"] {
+            assert_eq!(c.call(operation, Some(&p))["status"], "trust_unavailable");
+        }
+        assert_eq!(
+            pair_count(&c, Some(REVIEW_PROFILE))["status"],
+            "trust_unavailable"
+        );
+        // A self-review is refused as a grant denial before the runtime sees the packet.
+        let own = review_enrollment(&executable('a'), &executable('a'));
+        let mut own = own;
+        own["workers"][1]["id"] = json!("test:implementer");
+        let p = c.file("self.json", &review_packet(&c, &own, "public proposal"));
+        assert_eq!(c.call("adopt", Some(&p))["status"], "grant_denied");
+        assert!(!c.dir.path().join("data").exists());
+    }
+
     /// Catalog v1's digest and verifier lanes, enrolled under the role-catalog key only.
     #[cfg(target_os = "macos")]
     fn configured_role_catalog(c: &Case) -> (Value, Value, Value) {

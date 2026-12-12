@@ -188,6 +188,7 @@ fn dispatch(
     match op {
         Operation::Adopt(raw) | Operation::Lookup(raw) | Operation::Events(raw, _) => {
             let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            unrun(&packet)?;
             let action = match op {
                 Operation::Events(_, query) => {
                     if lanes(&packet) || packet.is_retention_report() {
@@ -204,6 +205,7 @@ fn dispatch(
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            unrun(&terminal.packet)?;
             process(
                 dir,
                 trust,
@@ -498,6 +500,16 @@ fn process(
         }
     }
     Ok(report)
+}
+
+/// Refuses a `coven.psyche.role-catalog.v2` packet before any store read. Its admission
+/// verifies, but no executor runs the working roles yet, and it is never run as any other
+/// profile.
+fn unrun(packet: &Packet) -> Result<(), Error> {
+    match packet.role_review() {
+        Some(_) => Err(Error::Trust),
+        None => Ok(()),
+    }
 }
 
 /// Whether the packet runs two enrolled lanes: a two-lane pair or a role-catalog pair.

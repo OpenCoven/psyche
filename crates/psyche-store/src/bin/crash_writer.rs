@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use psyche_store::migration_test_support::{
-    MigrationFaultPoint, RoleBindingFaultPoint, StoreFaultPoint, run_admission_with_fault,
-    run_migration_with_fault, run_role_binding_with_fault, run_store_with_fault,
-    run_transition_with_fault,
+    LaneClaimFaultPoint, MigrationFaultPoint, RoleBindingFaultPoint, StoreFaultPoint,
+    run_admission_with_fault, run_lane_claim_with_fault, run_migration_with_fault,
+    run_role_binding_with_fault, run_store_with_fault, run_transition_with_fault,
 };
 
 const EXIT_BEFORE_COMMIT: &str = "exit-before-commit";
@@ -17,6 +17,8 @@ const EXIT_AFTER_ADMISSION_BEFORE_COMMIT: &str = "exit-after-admission-before-co
 const EXIT_AFTER_TRANSITION_BEFORE_COMMIT: &str = "exit-after-transition-before-commit";
 const EXIT_AFTER_ROLE_BINDING_BEFORE_COMMIT: &str = "exit-after-role-binding-before-commit";
 const EXIT_AFTER_ROLE_BINDING_COMMIT: &str = "exit-after-role-binding-commit";
+const EXIT_AFTER_LANE_CLAIM_BEFORE_COMMIT: &str = "exit-after-lane-claim-before-commit";
+const EXIT_AFTER_LANE_CLAIM_COMMIT: &str = "exit-after-lane-claim-commit";
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -82,6 +84,11 @@ fn main() {
         EXIT_AFTER_ROLE_BINDING_COMMIT => {
             role_binding(database, RoleBindingFaultPoint::AfterCommit)
         }
+        // The lane-claim modes take the host directory too.
+        EXIT_AFTER_LANE_CLAIM_BEFORE_COMMIT => {
+            lane_claim(database, LaneClaimFaultPoint::BeforeCommit)
+        }
+        EXIT_AFTER_LANE_CLAIM_COMMIT => lane_claim(database, LaneClaimFaultPoint::AfterCommit),
         _ => fail("unknown crash mode"),
     };
     if let Err(error) = result {
@@ -94,6 +101,16 @@ fn role_binding(
     fault_point: RoleBindingFaultPoint,
 ) -> Result<(), psyche_store::StoreError> {
     if let Err(error) = run_role_binding_with_fault(dir, fault_point) {
+        fail(&error.to_string());
+    }
+    Ok(())
+}
+
+fn lane_claim(
+    dir: &Path,
+    fault_point: LaneClaimFaultPoint,
+) -> Result<(), psyche_store::StoreError> {
+    if let Err(error) = run_lane_claim_with_fault(dir, fault_point) {
         fail(&error.to_string());
     }
     Ok(())
