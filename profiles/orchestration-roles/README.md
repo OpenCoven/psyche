@@ -92,7 +92,7 @@ The two-lane descriptor and worker protocol remain the authority for the live pa
 
 ## Working roles
 
-`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/), and [catalog v2](#catalog-v2) lists them. **No profile admits catalog v2 yet, so nothing admits, binds or runs them.** Catalog v1 refuses each as `UnlistedDefinition`.
+`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/), and [catalog v2](#catalog-v2) lists them. [`coven.psyche.role-catalog.v2`](#coven-role-catalog-v2-profile) admits them. **No runtime runs them yet.** Catalog v1 refuses each as `UnlistedDefinition`.
 
 | Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
 |---|---|---|---|---|---|
@@ -113,7 +113,7 @@ The same test and command generate both files, and `the_first_working_roles_are_
 
 Catalog v2 does not replace catalog v1. They are two pins over disjoint roles, and catalog v1's bytes and pin are unchanged. Catalog v2 refuses a `digest` or `verifier` definition as `UnlistedDefinition`, as catalog v1 refuses the working roles.
 
-`coven.psyche.role-catalog.v1` supports only catalog v1 and refuses the catalog v2 pin with `UnsupportedCatalog` before it reads any role. The profile that admits catalog v2, `coven.psyche.role-catalog.v2`, is a later slice of #157.
+`coven.psyche.role-catalog.v1` supports only catalog v1 and refuses the catalog v2 pin with `UnsupportedCatalog` before it reads any role. Only [`coven.psyche.role-catalog.v2`](#coven-role-catalog-v2-profile) admits catalog v2, and it refuses the catalog v1 pin the same way.
 
 The same test and command generate the file. `catalog_v2_lists_exactly_the_working_roles`, `catalog_v2_admits_neither_two_lane_role` and `catalog_v1_stays_readable_beside_catalog_v2` hold these rules in `psyche-core`, and `this_profile_refuses_catalog_v2` holds the refusal in `psyche-coven`.
 
@@ -178,6 +178,38 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 
 `bind` also refuses a set for another catalog, an unlisted role, a role at another version or pin, an empty set, a duplicate claim and a malformed execution identity (1–128 printable, non-space ASCII bytes). `lookup` reads the original without creating a store. A stored set that no longer hashes to its pin or exceeds 64 KiB, or a changed schema, is `Storage`, never a binding.
 
+## Lane ledger
+
+`psyche_store::automation::lane` holds the entry and result evidence of each lane of a bound execution, in its own host database, `automation-lane-host.sqlite3` (`user_version` 1) ([owner decision](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187), [rules](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7627791953)). The pair host database names `digest` and `verifier` in a `CHECK`. This ledger holds any role key, so the working roles need no migration, and the pair host database and the role host database are unchanged. **No profile uses it yet.**
+
+| Table | Holds |
+|---|---|
+| `plans` | One row per execution: the catalog pin and the admitted-set pin of the original binding. |
+| `separations` | The catalog's separated pairs among the bound roles, lower key first. |
+| `dependencies` | Each bound role and a role whose retained result it consumes. |
+| `claims` | One row per `(execution, role)`: the assigned worker, its signed enrollment bytes and the original producer, invocation, attempt and packet. A `CHECK` holds the role-key format, not a list of roles. |
+| `entries` | The worker's entry acknowledgement. It needs its claim. |
+| `results` | The worker's retained result. It needs its entry. |
+
+The store enforces two rules itself, for any writer:
+
+- The trigger `claims_separated` refuses a claim whose worker already holds a role separated from it in the execution. A reviewer can never be the implementer's worker.
+- The trigger `claims_dependent` refuses a claim until every role it depends on has a retained result. With the entry and result keys, a reviewer result cannot exist without the implementer's.
+
+`reserve` claims one lane in one immediate transaction. It refuses with `Conflict` unless all of these hold:
+
+- The parent reservation is the original one, with no receipt and no continuation.
+- The caller's admitted set is byte for byte the set bound to the execution in `automation-role-host.sqlite3`, under the same catalog. Recovery claims under the original binding or not at all.
+- That set assigns the lane's role to exactly one worker.
+- The lane has no claim yet. A claim is the one opportunity to start a worker, and a claim with no entry or result stays unresolved and is never claimed again.
+- A role with a dependency names the exact retained result of that role. A role with none names no predecessor.
+
+The first claim of an execution writes its `plans`, `separations` and `dependencies` rows, and every later claim must name the same pins. A lane that consumes more than one predecessor is outside this ledger and is refused.
+
+Tests: `crates/psyche-store/tests/automation_lane.rs` runs catalog v2 through the ledger, writes directly against the database to show both triggers refuse without the store's interface, and holds two properties over arbitrary write orders and worker pairs. `crates/psyche-store/tests/crash.rs` kills the process before and after a claim commits.
+
+Rollback is not creating the file: nothing reads it until a profile uses it, and an earlier binary never opens it.
+
 ## Coven role-catalog profile
 
 `psyche_coven::automation::role_catalog::admit` admits the experimental opt-in profile `coven.psyche.role-catalog.v1` (M4a). It follows [the carrier decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811) and [the familiar bound decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551750612). The Coven side is tracked in OpenCoven/coven#1964.
@@ -210,12 +242,46 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 
 Until Coven sends `familiarRestriction`, every request is denied.
 
+## Coven role-catalog v2 profile
+
+`psyche_coven::automation::role_review::admit` admits the experimental opt-in profile `coven.psyche.role-catalog.v2` ([#157](https://github.com/OpenCoven/psyche/issues/157)). It follows [the wire contract](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7627791953) and [the owner's decisions on it](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7628110593). It is a separate profile, not a new version of a v1 byte: `coven.psyche.role-catalog.v1` keeps its request, descriptor, result and assignment digests.
+
+- **Request.** Exactly `profile`, `operation` (`propose-then-review`), `text` (at most 4,096 bytes) and `catalogDigest`.
+- **Enrollment.** The same shape and rules as the v1 profile's. It must name exactly one `implementer` and one `reviewer`.
+- **Catalog.** Only catalog v2 (`role_review::supported_catalogs`). Any other pin, catalog v1 included, is `UnsupportedCatalog`. The v1 profile still refuses catalog v2.
+- **Bounds.** The same four bounds as the v1 profile. The effective grant is their intersection: the implementer gets at most `analysis.read` over its signed input, and the reviewer gets nothing.
+- **Refusals.**
+  - A self-review is `assignment_separation_violated`. One enrollment cannot hold both roles.
+  - A role outside catalog v2 is `assignment_unknown_role`, including `digest` and `verifier`.
+  - A worker cannot carry its own grant. Any enrollment field outside the shape is `Invalid`.
+  - A reviewer without its implementer is denied. An implementer without a reviewer is `Invalid`, because nothing would gate its proposal.
+- **Descriptor.** Each worker with exactly its role ceiling, plus `catalogDigest`, under this profile and operation. Its version is `role-catalog.2`.
+- **Signed packets.** `Packet::verify` admits only after both producer signatures verify. The binding must commit `role-catalog.2` and the exact descriptor, so a binding that grants a worker more than its ceiling is `grant_denied`. A verified packet exposes the admitted set through `Packet::role_review`, and `Packet::role_catalog` stays empty.
+
+**Operation.** `propose-then-review` is deterministic, so a consumer can recompute its result from the signed request alone.
+- The implementer's proposal is the signed text, verbatim. Its digest is the result's `outputDigest`.
+- The reviewer approves the proposal exactly when it is not empty. An empty proposal is rejected.
+
+**Result.** `psyche.automation.role-catalog-result.v2` has the outcome result's shape and adds `catalogDigest` and `admittedDigest`. Each lane frame has the profile `psyche.automation.review-outcome.v1`. Each assignment digest commits this profile, its descriptor entry, the catalog and the admitted set, and the reviewer's also commits the digest of the implementer's frame.
+
+| Review | Implementer lane | Reviewer lane | Aggregate |
+|---|---|---|---|
+| Approved | `succeeded`, with `outputDigest` | `succeeded`, with `predecessorDigest` and the same `outputDigest` | `succeeded` |
+| Rejected | `succeeded`, with `outputDigest` | `failed`, with `predecessorDigest` and `failure` `{code: "review_rejected", proposalDigest}` | `failed`, with `failedDependency` naming the reviewer |
+
+- An implementer result never settles alone. `Packet::review_result` builds the aggregate only from the implementer's frame and the reviewer's frame over that exact proposal digest. Anything else is `correlation_conflict`.
+- A rejection settles only with the receipt outcome `failed` whose one partial failure is step `reviewer`, reason `review_rejected`.
+- An outcome the host cannot determine is never written as either row. The execution stays indeterminate.
+
+No runtime runs this profile yet. Until the lane executor lands, the host does not advertise it, and it refuses a verified packet of this profile with `trust_unavailable` before any store read (`the_host_refuses_a_working_role_packet_before_any_storage`).
+
 ## Not settled here
 
 - A JSON Schema for the catalog document.
 - Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- The profile, store and runtime that admit catalog v2 and run the working roles ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
+- The runtime that runs the working roles through the lane ledger ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
+- The Coven validator for `psyche.automation.role-catalog-result.v2`.
 - The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 
 Rollback is removing the `psyche.automation.role-catalog.v1` enrollment, which refuses fresh role-catalog admissions with `trust_unavailable`. Existing role-catalog executions still reopen and verify without the enrollment. Reverting the code also refuses those packets, and leaves `automation-role-host.sqlite3` and their pair-host evidence unread. No migration exists, and no other profile reads the role host store.

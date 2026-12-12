@@ -4,6 +4,7 @@ pub mod pair;
 pub mod protected;
 mod retention;
 pub mod role_catalog;
+pub mod role_review;
 mod schema;
 mod terminal;
 
@@ -199,6 +200,7 @@ pub struct Packet {
     workers: Option<pair::Workers>,
     expectation: Option<String>,
     role_catalog: Option<role_catalog::Admitted>,
+    role_review: Option<role_catalog::Admitted>,
 }
 
 impl Packet {
@@ -245,19 +247,31 @@ impl Packet {
             Error::Trust,
         )?;
         // Admission runs only after both signatures verify. Every admission
-        // refusal is a grant refusal at this boundary.
-        let role_catalog = if profile == role_catalog::PROFILE {
+        // refusal is a grant refusal at this boundary. Each role-catalog profile
+        // admits only its own request, catalog and enrollment.
+        type Admit = fn(
+            &Value,
+            &Value,
+            &[String],
+        )
+            -> std::result::Result<role_catalog::Admitted, role_catalog::Refusal>;
+        let admit = |admit: Admit| -> Result<role_catalog::Admitted> {
             let granted: Vec<String> = serde_json::from_value(b["capabilities"]["granted"].clone())
                 .map_err(|_| Error::Grant)?;
-            Some(
-                role_catalog::admit(r, &i["workerEnrollment"], &granted).map_err(|refusal| {
-                    match refusal {
-                        role_catalog::Refusal::Invalid => Error::Invalid,
-                        role_catalog::Refusal::UnsupportedCatalog
-                        | role_catalog::Refusal::Denied(_) => Error::Grant,
-                    }
-                })?,
-            )
+            admit(r, &i["workerEnrollment"], &granted).map_err(|refusal| match refusal {
+                role_catalog::Refusal::Invalid => Error::Invalid,
+                role_catalog::Refusal::UnsupportedCatalog | role_catalog::Refusal::Denied(_) => {
+                    Error::Grant
+                }
+            })
+        };
+        let role_catalog = if profile == role_catalog::PROFILE {
+            Some(admit(role_catalog::admit)?)
+        } else {
+            None
+        };
+        let role_review = if profile == role_review::PROFILE {
+            Some(admit(role_review::admit)?)
         } else {
             None
         };
@@ -268,7 +282,7 @@ impl Packet {
         if let Some(workers) = &workers {
             expected["workerEnrollment"] = json!(workers);
         }
-        if role_catalog.is_some() {
+        if role_catalog.is_some() || role_review.is_some() {
             // Admission decoded every field of the enrollment; nothing unknown remains.
             expected["workerEnrollment"] = i["workerEnrollment"].clone();
         }
@@ -283,7 +297,7 @@ impl Packet {
             operation,
             profile,
             workers.as_ref(),
-            role_catalog.as_ref(),
+            role_catalog.as_ref().or(role_review.as_ref()),
         )?;
         if operation == "retention-report" {
             retention::report(text(r, "text")?)?;
@@ -296,6 +310,7 @@ impl Packet {
             workers,
             expectation,
             role_catalog,
+            role_review,
         })
     }
 
@@ -373,6 +388,9 @@ impl Packet {
     }
     /// Checks a stored result against full correlation and the deterministic public-byte operation.
     pub fn check_result(&self, id: &str, result: &Value) -> Result<()> {
+        if self.role_review().is_some() {
+            return self.check_review_result(id, result);
+        }
         if self.workers().is_some() || self.role_catalog().is_some() {
             return self.check_pair_result(id, result);
         }
@@ -400,6 +418,10 @@ fn validate_grant(
         (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
         (None, "sha256-then-verify") if profile == role_catalog::PROFILE => (
             role_catalog::DESCRIPTOR_VERSION,
+            role_catalog.ok_or(Error::Grant)?.descriptor.clone(),
+        ),
+        (None, "propose-then-review") if profile == role_review::PROFILE => (
+            role_review::DESCRIPTOR_VERSION,
             role_catalog.ok_or(Error::Grant)?.descriptor.clone(),
         ),
         (None, "sha256" | "retention-report") => {
