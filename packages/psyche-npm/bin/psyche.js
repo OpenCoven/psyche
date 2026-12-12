@@ -39,17 +39,17 @@ function main() {
   // supervisord, a Kubernetes preStop hook — signals the wrapper PID alone, and
   // psyched's SIGTERM handling is unreachable through a synchronous wrapper.
   //
-  // `stdio: 'inherit'` so the daemon's stderr reaches the operator's terminal
-  // unbuffered, and so `psyche status --json | jq` still works through here.
-  const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });
-
-  // Forwarded rather than relied upon: the process-group delivery that makes
-  // Ctrl-C work does not happen for a directed kill.
+  // Arm forwarding before the companion can announce readiness. Node runs
+  // these callbacks after this synchronous call has assigned child.
   for (const signal of FORWARDED_SIGNALS) {
     process.on(signal, () => {
       child.kill(signal);
     });
   }
+
+  // `stdio: 'inherit'` so the daemon's stderr reaches the operator's terminal
+  // unbuffered, and so `psyche status --json | jq` still works through here.
+  const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });
 
   // `spawn` reports exec failure through this event rather than by throwing, so
   // without it the user gets a bare exit 1 and no output. Reachable past a
