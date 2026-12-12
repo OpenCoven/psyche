@@ -377,6 +377,53 @@ fn an_unresolved_lane_is_never_claimed_again() {
 }
 
 #[test]
+fn parent_closure_cannot_overtake_a_lane_claim() {
+    let (_home, dir) = home();
+    let catalog = catalog();
+    let (execution, set) = bound(&dir, &catalog);
+    let a = association();
+    let mut closer = rusqlite::Connection::open(dir.join("automation.sqlite3")).unwrap();
+    closer.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    // Race the same writer transaction as retain_checked, synchronously at the
+    // freshness check. No scheduler delay or lock timeout decides the order.
+    let claim = lane::reserve(
+        &dir,
+        &execution,
+        &a,
+        IMPLEMENTER,
+        Admission {
+            admitted: &set,
+            catalog: &catalog,
+        },
+        None,
+        || {
+            let error = closer
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .expect_err("the parent must stay locked until the claim commits");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            true
+        },
+    )
+    .unwrap();
+
+    // Holding the claim through worker I/O must not block subsequent closure.
+    automation::retain(&dir, &a, &execution, b"signed receipt").unwrap();
+    drop(claim);
+    assert_eq!(
+        automation::lookup(&dir, &a)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .as_deref(),
+        Some(b"signed receipt".as_slice())
+    );
+}
+
+#[test]
 fn a_closed_reservation_claims_nothing() {
     let (_home, dir) = home();
     let catalog = catalog();
