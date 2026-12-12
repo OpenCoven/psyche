@@ -178,6 +178,38 @@ The trigger `claims_separated` refuses a claim whose enrollment already holds a 
 
 `bind` also refuses a set for another catalog, an unlisted role, a role at another version or pin, an empty set, a duplicate claim and a malformed execution identity (1–128 printable, non-space ASCII bytes). `lookup` reads the original without creating a store. A stored set that no longer hashes to its pin or exceeds 64 KiB, or a changed schema, is `Storage`, never a binding.
 
+## Lane ledger
+
+`psyche_store::automation::lane` holds the entry and result evidence of each lane of a bound execution, in its own host database, `automation-lane-host.sqlite3` (`user_version` 1) ([owner decision](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187), [rules](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7627791953)). The pair host database names `digest` and `verifier` in a `CHECK`. This ledger holds any role key, so the working roles need no migration, and the pair host database and the role host database are unchanged. **No profile uses it yet.**
+
+| Table | Holds |
+|---|---|
+| `plans` | One row per execution: the catalog pin and the admitted-set pin of the original binding. |
+| `separations` | The catalog's separated pairs among the bound roles, lower key first. |
+| `dependencies` | Each bound role and a role whose retained result it consumes. |
+| `claims` | One row per `(execution, role)`: the assigned worker, its signed enrollment bytes and the original producer, invocation, attempt and packet. A `CHECK` holds the role-key format, not a list of roles. |
+| `entries` | The worker's entry acknowledgement. It needs its claim. |
+| `results` | The worker's retained result. It needs its entry. |
+
+The store enforces two rules itself, for any writer:
+
+- The trigger `claims_separated` refuses a claim whose worker already holds a role separated from it in the execution. A reviewer can never be the implementer's worker.
+- The trigger `claims_dependent` refuses a claim until every role it depends on has a retained result. With the entry and result keys, a reviewer result cannot exist without the implementer's.
+
+`reserve` claims one lane in one immediate transaction. It refuses with `Conflict` unless all of these hold:
+
+- The parent reservation is the original one, with no receipt and no continuation.
+- The caller's admitted set is byte for byte the set bound to the execution in `automation-role-host.sqlite3`, under the same catalog. Recovery claims under the original binding or not at all.
+- That set assigns the lane's role to exactly one worker.
+- The lane has no claim yet. A claim is the one opportunity to start a worker, and a claim with no entry or result stays unresolved and is never claimed again.
+- A role with a dependency names the exact retained result of that role. A role with none names no predecessor.
+
+The first claim of an execution writes its `plans`, `separations` and `dependencies` rows, and every later claim must name the same pins. A lane that consumes more than one predecessor is outside this ledger and is refused.
+
+Tests: `crates/psyche-store/tests/automation_lane.rs` runs catalog v2 through the ledger, writes directly against the database to show both triggers refuse without the store's interface, and holds two properties over arbitrary write orders and worker pairs. `crates/psyche-store/tests/crash.rs` kills the process before and after a claim commits.
+
+Rollback is not creating the file: nothing reads it until a profile uses it, and an earlier binary never opens it.
+
 ## Coven role-catalog profile
 
 `psyche_coven::automation::role_catalog::admit` admits the experimental opt-in profile `coven.psyche.role-catalog.v1` (M4a). It follows [the carrier decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551248811) and [the familiar bound decision](https://github.com/OpenCoven/psyche/issues/127#issuecomment-7551750612). The Coven side is tracked in OpenCoven/coven#1964.
@@ -215,7 +247,7 @@ Until Coven sends `familiarRestriction`, every request is denied.
 - A JSON Schema for the catalog document.
 - Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- The profile, store and runtime that admit catalog v2 and run the working roles ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
+- The profile and runtime that admit catalog v2 and run the working roles through the lane ledger ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
 - The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 
 Rollback is removing the `psyche.automation.role-catalog.v1` enrollment, which refuses fresh role-catalog admissions with `trust_unavailable`. Existing role-catalog executions still reopen and verify without the enrollment. Reverting the code also refuses those packets, and leaves `automation-role-host.sqlite3` and their pair-host evidence unread. No migration exists, and no other profile reads the role host store.

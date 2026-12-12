@@ -418,3 +418,54 @@ pub fn run_role_binding_with_fault(
         fault_point == RoleBindingFaultPoint::AfterCommit,
     )
 }
+
+/// The lane-claim boundary where the crash test aborts the process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaneClaimFaultPoint {
+    /// The plan and the claim were inserted, but the transaction did not commit.
+    BeforeCommit,
+    /// The claim committed, and the process aborted before any entry.
+    AfterCommit,
+}
+
+/// Enrollment bytes of the lane the crash fixture claims.
+pub const LANE_CLAIM_ENROLLMENT: &[u8] = b"pinned producer worker";
+
+/// The authenticated association the lane-claim crash fixture reserves under.
+pub fn lane_claim_association() -> crate::automation::Association<'static> {
+    crate::automation::Association {
+        producer: "producer",
+        invocation: "invocation",
+        attempt: "attempt",
+        packet: b"authenticated lane packet",
+        pin: b"independent producer pin",
+    }
+}
+
+/// Reserves the fixture association under `dir`, binds the role fixture to
+/// its execution, then claims the `producer` lane and aborts at `fault_point`.
+pub fn run_lane_claim_with_fault(
+    dir: &Path,
+    fault_point: LaneClaimFaultPoint,
+) -> Result<(), crate::automation::Error> {
+    use crate::automation::{lane, role};
+
+    let association = lane_claim_association();
+    let execution = crate::automation::reserve(dir, &association, b"permit", |_| true)?.execution;
+    let (catalog, admitted) = role_binding_fixture(false);
+    role::bind(dir, &execution, &admitted, &catalog)?;
+    lane::reserve_with_fault(
+        dir,
+        &execution,
+        &association,
+        lane::Lane {
+            role: "producer",
+            enrollment: LANE_CLAIM_ENROLLMENT,
+        },
+        lane::Admission {
+            admitted: &admitted,
+            catalog: &catalog,
+        },
+        fault_point == LaneClaimFaultPoint::AfterCommit,
+    )
+}
