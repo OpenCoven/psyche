@@ -1,4 +1,5 @@
 //! Acceptance of independently observed automation workers.
+#![allow(clippy::unwrap_used)]
 use psyche_store::automation::{
     self, Association, Error,
     pair::{self, Role, Worker},
