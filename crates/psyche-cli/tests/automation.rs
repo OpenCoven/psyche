@@ -198,6 +198,58 @@ mod unix {
         seal(&mut permit, domain);
         Some(permit)
     }
+    /// What the fixture producer writes, unasked, right after admitting a lane (#99 row 15).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum StopLine {
+        None,
+        /// The signed stop of exactly the admitted worker.
+        Valid,
+        /// The right fields under the worker admission signing domain.
+        AdmissionDomain,
+        OtherAssignment,
+        OtherRole,
+        OtherExecution,
+        WrongNonce,
+        Expired,
+        /// The worker's own admission permit, sent again.
+        AdmissionPermit,
+        Garbage,
+    }
+    fn stop_worker(i: &Value, frame: &Value, line: StopLine) -> Option<String> {
+        let mut stop = json!({"profile":"coven.psyche.worker-stop.v1","audience":"psyche.automation.v1","producerInstance":i["producerInstance"],"invocationKey":i["invocationKey"],"attemptId":i["attemptId"],"requestDigest":i["requestDigest"],"bindingDigest":i["bindingDigest"],"invocationDigest":format!("sha256:{}",i["integrity"]["value"].as_str().unwrap()),"executionId":frame["executionId"],"role":frame["role"],"assignmentDigest":frame["assignmentDigest"],"nonce":frame["nonce"],"issuedAt":timestamp(OffsetDateTime::now_utc()),"integrity":i["integrity"],"authentication":i["authentication"]});
+        let mut domain = "opencoven:coven-psyche-worker-stop:v1";
+        match line {
+            StopLine::None => return None,
+            StopLine::Valid => {}
+            StopLine::Garbage => return Some("{\"status\":\"stop\"}".to_owned()),
+            StopLine::AdmissionPermit => {
+                return admit_worker(i, frame, Lane::Admit, &None).map(|v| v.to_string());
+            }
+            StopLine::AdmissionDomain => domain = "opencoven:coven-psyche-worker-admission:v1",
+            StopLine::OtherAssignment => {
+                stop["assignmentDigest"] = json!(format!("sha256:{}", "11".repeat(32)))
+            }
+            StopLine::OtherRole => {
+                stop["role"] = json!(if frame["role"] == "digest" {
+                    "verifier"
+                } else {
+                    "digest"
+                })
+            }
+            StopLine::OtherExecution => {
+                stop["executionId"] = json!("psyche-execution:01M8XMMA0VWCYW365SMG2NCYE5")
+            }
+            StopLine::WrongNonce => stop["nonce"] = json!("00".repeat(32)),
+            StopLine::Expired => {
+                stop["issuedAt"] = json!(timestamp(
+                    OffsetDateTime::now_utc() - time::Duration::seconds(11)
+                ))
+            }
+        }
+        seal(&mut stop, domain);
+        Some(stop.to_string())
+    }
     struct ExchangeChild {
         child: Child,
         stdout: thread::JoinHandle<Vec<u8>>,
@@ -218,6 +270,8 @@ mod unix {
         lanes: std::cell::Cell<[Lane; 2]>,
         /// Every worker admission challenge the last `adopt` sent, in order.
         asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        /// What the producer writes right after admitting the digest and verifier lanes.
+        stops: std::cell::Cell<[StopLine; 2]>,
     }
     impl Case {
         fn new() -> Self {
@@ -254,6 +308,7 @@ mod unix {
                 receipt,
                 lanes: std::cell::Cell::new([Lane::Admit; 2]),
                 asked: Default::default(),
+                stops: std::cell::Cell::new([StopLine::None; 2]),
             };
             case.write_config(&case.pin);
             case
@@ -304,6 +359,7 @@ mod unix {
             let mut input = child.stdin.take().unwrap();
             let file = file.map(Path::to_owned);
             let lanes = self.lanes.get();
+            let stops = self.stops.get();
             let asked = self.asked.clone();
             asked.lock().unwrap().clear();
             let stdout = thread::spawn(move || {
@@ -311,6 +367,7 @@ mod unix {
                 let mut frame = Vec::new();
                 let mut reply = reply;
                 let mut issued: Vec<Value> = Vec::new();
+                let mut stop = None;
                 // The producer answers the reservation challenge, then one challenge per
                 // worker assignment. Any other frame is the report.
                 loop {
@@ -329,8 +386,10 @@ mod unix {
                         let packet: Value =
                             serde_json::from_slice(&fs::read(file.as_ref().unwrap()).unwrap())
                                 .unwrap();
-                        let lane = lanes[asked.lock().unwrap().len().min(1)];
+                        let index = asked.lock().unwrap().len().min(1);
+                        let lane = lanes[index];
                         asked.lock().unwrap().push(v.clone());
+                        stop = stop_worker(&packet["invocation"], &v, stops[index]);
                         let permit =
                             admit_worker(&packet["invocation"], &v, lane, &issued.first().cloned());
                         issued.extend(permit.clone());
@@ -342,6 +401,10 @@ mod unix {
                     let Some(permit) = answer else { break };
                     // A child that already refused has closed its input.
                     let _ = writeln!(input, "{permit}").and_then(|()| input.flush());
+                    // The producer stops the admitted worker while it runs.
+                    if let Some(line) = stop.take() {
+                        let _ = writeln!(input, "{line}").and_then(|()| input.flush());
+                    }
                 }
                 drop(input);
                 reader.read_to_end(&mut frame).unwrap();
@@ -2621,6 +2684,154 @@ mod unix {
                 assert_eq!(pair_count(&c, None)["counts"], json!(counts), "{name}");
             }
         }
+    }
+
+    /// Terminations committed by the host, read independently of the runtime.
+    #[cfg(target_os = "macos")]
+    fn terminated_roles(data: &Path) -> Vec<(String, String)> {
+        let path = data.join("automation-pair-host.sqlite3");
+        if !path.exists() {
+            return Vec::new();
+        }
+        let db =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='terminations')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !exists {
+            return Vec::new();
+        }
+        let mut statement = db
+            .prepare("SELECT role,assignment FROM terminations ORDER BY role")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// #99 row 15. A verified producer stop of the running worker terminates and reaps it,
+    /// commits one termination row and reports `worker_terminated` with exit code 4 on every
+    /// later read. Any stop that is not exactly this worker's leaves the attempt indeterminate
+    /// with no row. Nothing is retried or entered again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_verified_stop_terminates_only_the_running_worker_it_names() {
+        let (digest_path, verifier_path) = installed_workers();
+        let fault = fault_worker();
+        let setup = |hang_digest: bool, stops: [StopLine; 2]| {
+            let mut c = Case::new();
+            let enrollment = if hang_digest {
+                enroll(&c, ORIGINAL_KEY, &fault, verifier_path)
+            } else {
+                enroll(&c, ORIGINAL_KEY, digest_path, &fault)
+            };
+            let mut packet = pair_packet(&c, enrollment);
+            packet["request"]["text"] = json!("diagnostic fault:hang");
+            packet_sign(&mut packet);
+            c.receipt["packet"] = packet.clone();
+            let file = c.file("packet.json", &packet);
+            c.stops.set(stops);
+            (c, file)
+        };
+        let reopen = |c: &Case, file: &Path, expected: &Value, counts: [u64; 2]| {
+            for allow_fresh in [true, false] {
+                let mut config: toml::Value =
+                    toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+                config["extensions"]["psyche.automation.v1"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("allowFresh".to_owned(), toml::Value::Boolean(allow_fresh));
+                fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+                assert_eq!(&c.call("adopt", Some(file)), expected);
+                assert!(c.asked.lock().unwrap().is_empty());
+                assert_eq!(&c.call("lookup", Some(file)), expected);
+                assert_eq!(pair_count(c, None)["counts"], json!(counts));
+            }
+        };
+
+        // The digest lane is stopped while it runs. The verifier is never admitted.
+        let (c, file) = setup(true, [StopLine::Valid, StopLine::None]);
+        let out = c.spawn("adopt", Some(&file)).wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(4));
+        let first = report(out);
+        let asked = c.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            first,
+            json!({
+                "status": "worker_terminated",
+                "executionId": asked[0]["executionId"],
+                "role": "digest",
+                "assignmentDigest": asked[0]["assignmentDigest"]
+            })
+        );
+        let data = c.dir.path().join("data");
+        assert_eq!(
+            terminated_roles(&data),
+            [(
+                "digest".to_owned(),
+                asked[0]["assignmentDigest"].as_str().unwrap().to_owned()
+            )]
+        );
+        assert!(retained_roles(&data).is_empty());
+        assert_eq!(pair_count(&c, None)["counts"], json!([1, 0]));
+        reopen(&c, &file, &first, [1, 0]);
+
+        // The verifier lane is stopped while it runs. The digest result stays retained.
+        let (c, file) = setup(false, [StopLine::None, StopLine::Valid]);
+        let first = c.call("adopt", Some(&file));
+        let asked = c.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(
+            first,
+            json!({
+                "status": "worker_terminated",
+                "executionId": asked[1]["executionId"],
+                "role": "verifier",
+                "assignmentDigest": asked[1]["assignmentDigest"]
+            })
+        );
+        let data = c.dir.path().join("data");
+        assert_eq!(retained_roles(&data), ["digest"]);
+        assert_eq!(terminated_roles(&data).len(), 1);
+        reopen(&c, &file, &first, [1, 1]);
+
+        // Not this worker's stop: the worker is killed as an unexpected exchange, the attempt
+        // stays indeterminate and nothing is recorded as a termination.
+        for line in [
+            StopLine::AdmissionDomain,
+            StopLine::AdmissionPermit,
+            StopLine::OtherAssignment,
+            StopLine::OtherRole,
+            StopLine::OtherExecution,
+            StopLine::WrongNonce,
+            StopLine::Expired,
+            StopLine::Garbage,
+        ] {
+            let (c, file) = setup(true, [line, StopLine::None]);
+            let name = format!("{line:?}");
+            let first = c.call("adopt", Some(&file));
+            assert_eq!(first["status"], "indeterminate", "{name}: {first}");
+            assert_eq!(first.as_object().unwrap().len(), 2, "{name}");
+            let data = c.dir.path().join("data");
+            assert!(terminated_roles(&data).is_empty(), "{name}");
+            assert!(retained_roles(&data).is_empty(), "{name}");
+            assert_eq!(pair_count(&c, None)["counts"], json!([1, 0]), "{name}");
+            reopen(&c, &file, &first, [1, 0]);
+        }
+
+        // A producer that stops nothing leaves a hung worker to its deadline, unchanged.
+        let (c, file) = setup(true, [StopLine::None, StopLine::None]);
+        let first = c.call("adopt", Some(&file));
+        assert_eq!(first["status"], "indeterminate", "{first}");
+        assert!(terminated_roles(&c.dir.path().join("data")).is_empty());
     }
 
     /// #99. A role-catalog lane runs through the same executor and needs the same admission.
