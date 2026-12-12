@@ -753,3 +753,205 @@ proptest! {
         }
     }
 }
+
+// Catalog v2 (#157): the working roles, `implementer` then `reviewer`.
+
+fn working() -> ResolvedCatalog {
+    let read = |name: &str| std::fs::read(profile().join(name)).unwrap();
+    let catalog = RoleCatalog::decode_canonical(&read("catalog.v2.json")).unwrap();
+    let definitions: Vec<RoleDefinition> = ["roles/implementer.v1.json", "roles/reviewer.v1.json"]
+        .into_iter()
+        .map(|name| RoleDefinition::decode_canonical(&read(name)).unwrap())
+        .collect();
+    catalog.resolve(&definitions).unwrap()
+}
+
+/// Each worker granted exactly its role's ceiling, one distinct enrollment per role.
+fn working_proposal(catalog: &ResolvedCatalog) -> AssignmentProposal {
+    proposal(
+        catalog,
+        vec![
+            assignment(
+                "reviewer",
+                "worker-reviewer",
+                &bound(&[], ScopePolicy::None),
+            ),
+            assignment(
+                "implementer",
+                "worker-implementer",
+                &bound(&["analysis.read"], ScopePolicy::SignedInputRead),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn the_working_pair_is_admitted_with_exactly_its_ceilings() {
+    let catalog = working();
+    let admitted = admit(&catalog, &working_proposal(&catalog)).unwrap();
+    assert_eq!(&admitted.catalog_digest, catalog.catalog_digest());
+    let rows: Vec<(&str, &str)> = admitted
+        .assignments
+        .iter()
+        .map(|a| (a.role.as_str(), a.enrollment.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("implementer", "worker-implementer"),
+            ("reviewer", "worker-reviewer")
+        ]
+    );
+    assert_eq!(
+        admitted.assignments[0].effective_grant,
+        bound(&["analysis.read"], ScopePolicy::SignedInputRead)
+    );
+    // The reviewer holds no grant at all.
+    assert_eq!(
+        admitted.assignments[1].effective_grant,
+        bound(&[], ScopePolicy::None)
+    );
+    for row in &admitted.assignments {
+        assert_eq!(Some(&row.role_digest), catalog.pin(&row.role));
+    }
+    // The set commits catalog v2, so it can never pass for a two-lane admission.
+    assert_ne!(
+        admitted.digest().unwrap(),
+        Sha256Digest::parse(TWO_LANE_ADMISSION_DIGEST).unwrap()
+    );
+}
+
+#[test]
+fn a_self_review_is_refused() {
+    let catalog = working();
+    let mut proposal = working_proposal(&catalog);
+    proposal.assignments[0].enrollment = "worker-implementer".to_owned();
+    assert_eq!(
+        denied(admit(&catalog, &proposal)),
+        [AssignmentDenial::SeparationViolated {
+            role: "implementer".to_owned(),
+            other: "reviewer".to_owned(),
+            enrollment: "worker-implementer".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_reviewer_granted_anything_is_refused_not_clipped() {
+    let catalog = working();
+    for grant in [
+        bound(&["analysis.read"], ScopePolicy::SignedInputRead),
+        bound(&["analysis.read"], ScopePolicy::None),
+    ] {
+        let mut proposal = working_proposal(&catalog);
+        proposal.assignments[0].coven_grant = Some(grant);
+        assert_eq!(
+            denied(admit(&catalog, &proposal)),
+            [AssignmentDenial::GrantExceedsCeiling {
+                role: "reviewer".to_owned(),
+                enrollment: "worker-reviewer".to_owned(),
+            }]
+        );
+    }
+    // The implementer's ceiling holds no write.
+    let mut proposal = working_proposal(&catalog);
+    proposal.assignments[1].coven_grant = Some(bound(
+        &["analysis.read", "artifact.write"],
+        ScopePolicy::SignedInputRead,
+    ));
+    assert_eq!(
+        denied(admit(&catalog, &proposal)),
+        [AssignmentDenial::GrantExceedsCeiling {
+            role: "implementer".to_owned(),
+            enrollment: "worker-implementer".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn each_catalog_refuses_the_other_catalogs_roles() {
+    let (v1, v2) = (two_lane(), working());
+    // The working roles under catalog v1, and the two-lane roles under catalog v2.
+    for (catalog, mut proposal) in [(&v1, working_proposal(&v2)), (&v2, two_lane_proposal(&v1))] {
+        proposal.catalog_digest = catalog.catalog_digest().clone();
+        let denials = denied(admit(catalog, &proposal));
+        assert_eq!(denials.len(), 2, "{denials:?}");
+        assert!(
+            denials
+                .iter()
+                .all(|denial| matches!(denial, AssignmentDenial::UnknownRole { .. })),
+            "{denials:?}"
+        );
+    }
+    // A proposal planned against one catalog is refused by the other before any role is read.
+    assert_ne!(v1.catalog_digest(), v2.catalog_digest());
+    assert!(admit(&v1, &working_proposal(&v2)).is_err());
+    assert!(admit(&v2, &two_lane_proposal(&v1)).is_err());
+}
+
+#[test]
+fn a_reviewer_without_its_implementer_is_refused() {
+    let catalog = working();
+    let mut proposal = working_proposal(&catalog);
+    proposal.assignments.retain(|a| a.role == "reviewer");
+    assert_eq!(
+        denied(admit(&catalog, &proposal)),
+        [AssignmentDenial::MissingDependency {
+            role: "reviewer".to_owned(),
+            dependency: "implementer".to_owned(),
+        }]
+    );
+}
+
+proptest! {
+    /// Over catalog v2, whatever the other authorities grant, the implementer's effective grant
+    /// is their intersection under its ceiling, and the reviewer's stays empty.
+    #[test]
+    fn working_grants_are_the_intersection_and_never_wider(
+        delegation in any_working_bound(),
+        threads in any_working_bound(),
+        restriction in prop::option::of(any_working_bound()),
+    ) {
+        let catalog = working();
+        let mut proposal = working_proposal(&catalog);
+        for row in &mut proposal.assignments {
+            row.delegation = Some(delegation.clone());
+            row.threads_decision = Some(threads.clone());
+            row.familiar = Some(match &restriction {
+                Some(bound) => FamiliarRestriction::Restricted(bound.clone()),
+                None => FamiliarRestriction::Unrestricted,
+            });
+        }
+        let admitted = admit(&catalog, &proposal).unwrap();
+        let mut bounds = vec![&delegation, &threads];
+        bounds.extend(restriction.as_ref());
+        let read = bounds.iter().all(|b| b.capabilities.iter().any(|c| c == "analysis.read"));
+        let wide = read && bounds.iter().all(|b| b.scope == ScopePolicy::SignedInputRead);
+        let expected = if read {
+            bound(&["analysis.read"], if wide { ScopePolicy::SignedInputRead } else { ScopePolicy::None })
+        } else {
+            bound(&[], ScopePolicy::None)
+        };
+        prop_assert_eq!(&admitted.assignments[0].role, "implementer");
+        prop_assert_eq!(&admitted.assignments[0].effective_grant, &expected);
+        prop_assert_eq!(&admitted.assignments[1].effective_grant, &bound(&[], ScopePolicy::None));
+    }
+}
+
+fn any_working_bound() -> impl Strategy<Value = GrantBound> {
+    (
+        prop::sample::subsequence(
+            vec!["analysis.read", "artifact.write", "network.fetch"],
+            0..=3,
+        ),
+        any::<bool>(),
+    )
+        .prop_map(|(capabilities, wide)| {
+            let scope = if wide && !capabilities.is_empty() {
+                ScopePolicy::SignedInputRead
+            } else {
+                ScopePolicy::None
+            };
+            bound(&capabilities, scope)
+        })
+}

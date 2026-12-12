@@ -92,7 +92,7 @@ The two-lane descriptor and worker protocol remain the authority for the live pa
 
 ## Working roles
 
-`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/). **No catalog lists them yet, so nothing admits, binds or runs them.** Catalog v1 refuses each as `UnlistedDefinition`.
+`implementer` and `reviewer` are the first roles whose result someone acts on ([#157](https://github.com/OpenCoven/psyche/issues/157), [owner decisions](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7625691187)). Their definitions are pinned in [`roles/`](roles/), and [catalog v2](#catalog-v2) lists them. **No profile admits catalog v2 yet, so nothing admits, binds or runs them.** Catalog v1 refuses each as `UnlistedDefinition`.
 
 | Key | Pin | Grant ceiling | Inputs | Depends on | Separated from |
 |---|---|---|---|---|---|
@@ -104,6 +104,20 @@ The implementer reads the signed input and returns one bounded proposed artifact
 Both definitions use only the v1 vocabulary. The implementer's ceiling equals the digest role's and the reviewer's equals the verifier's, so neither adds authority. A role that writes needs a new scope value, a new schema version and its own owner decision. Each role takes exactly one assignee, owes an entry acknowledgement and a terminal result, and holds for reconciliation.
 
 The same test and command generate both files, and `the_first_working_roles_are_pinned_and_add_no_authority`, `catalog_v1_admits_neither_working_role` and `a_changed_working_role_no_longer_matches_its_pin` hold these rules.
+
+## Catalog v2
+
+[`catalog.v2.json`](catalog.v2.json) uses the same catalog schema with `catalog_version` 2, and lists exactly `implementer` and `reviewer` at the pins above.
+
+**Catalog v2 pin:** `sha256:d4a8dc99c987a9fddbc267b1682d3b20c1b0cc0d65b15e877329d89b12acedf1`
+
+Catalog v2 does not replace catalog v1. They are two pins over disjoint roles, and catalog v1's bytes and pin are unchanged. Catalog v2 refuses a `digest` or `verifier` definition as `UnlistedDefinition`, as catalog v1 refuses the working roles.
+
+`coven.psyche.role-catalog.v1` supports only catalog v1 and refuses the catalog v2 pin with `UnsupportedCatalog` before it reads any role. The profile that admits catalog v2, `coven.psyche.role-catalog.v2`, is a later slice of #157.
+
+The same test and command generate the file. `catalog_v2_lists_exactly_the_working_roles`, `catalog_v2_admits_neither_two_lane_role` and `catalog_v1_stays_readable_beside_catalog_v2` hold these rules in `psyche-core`, and `this_profile_refuses_catalog_v2` holds the refusal in `psyche-coven`.
+
+Admission over catalog v2 is the same pure function. `crates/psyche-core/tests/orchestration_role_admission.rs` holds its cases: the working pair is admitted with exactly its ceilings, a self-review is `assignment_separation_violated`, any grant to the reviewer or a write for the implementer is `assignment_grant_exceeds_ceiling`, each catalog refuses the other's roles as `assignment_unknown_role`, and a property test holds the implementer's effective grant to the intersection of every bound.
 
 ## Assignment admission
 
@@ -201,7 +215,7 @@ Until Coven sends `familiarRestriction`, every request is denied.
 - A JSON Schema for the catalog document.
 - Whether the two-lane profiles also bind through the role host store. They keep their own store until M5 decides.
 - Binding each authority's bound to an existing digest commitment, such as `Delegation.scope_digest`.
-- A catalog that lists the working roles, and the profile, store and runtime that run them ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
+- The profile, store and runtime that admit catalog v2 and run the working roles ([#157](https://github.com/OpenCoven/psyche/issues/157)). The runtime runs exactly one digest lane and one verifier lane.
 - The Coven validator for `psyche.automation.role-catalog-result.v1` (OpenCoven/coven#1964).
 
 Rollback is removing the `psyche.automation.role-catalog.v1` enrollment, which refuses fresh role-catalog admissions with `trust_unavailable`. Existing role-catalog executions still reopen and verify without the enrollment. Reverting the code also refuses those packets, and leaves `automation-role-host.sqlite3` and their pair-host evidence unread. No migration exists, and no other profile reads the role host store.
