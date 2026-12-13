@@ -1,7 +1,7 @@
 """Qualify recovery of an abandoned protected request through installed owner and worker processes."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import copy
 import json
@@ -152,17 +152,19 @@ def check_snapshots(home, workers, pending_copy, receipt, result):
 
 @contextmanager
 def copied_home(home, backup=None):
-    # Keep the absolute socket, project and configuration paths originally attested by the owner.
-    # Only the caller's private, stopped temporary home is replaced, then restored.
+    # Copy stopped state at its original paths. Replacing the enrolled checkout
+    # would test ProjectMismatch before we reach the store continuity check.
     assert not home.sock.exists()
-    original = home.root.with_name("original")
-    home.root.rename(original)
-    try:
-        shutil.copytree(backup or original, home.root)
+    with tempfile.TemporaryDirectory(dir=home.root.parent) as saved, ExitStack() as restore:
+        for directory in (home.home, home.user, home.data):
+            original = directory.rename(Path(saved) / directory.name)
+            restore.callback(original.rename, directory)
+            try:
+                shutil.copytree(backup / directory.name if backup else original, directory)
+            finally:
+                if directory.exists():
+                    restore.callback(shutil.rmtree, directory)
         yield
-    finally:
-        shutil.rmtree(home.root)
-        original.rename(home.root)
 
 
 def check_case(home, workers, mode, baseline=None):
