@@ -219,9 +219,21 @@ mod unix {
         /// Every worker admission challenge the last `adopt` sent, in order.
         asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     }
+
+    // Slow disk syncs during store creation can consume the ten-second admission
+    // permit. Keep Linux admission fixtures in memory when available. The store
+    // crash tests still use their own directories.
+    fn fixture_dir() -> tempfile::TempDir {
+        #[cfg(target_os = "linux")]
+        if let Ok(dir) = tempfile::tempdir_in("/dev/shm") {
+            return dir;
+        }
+        tempfile::tempdir().unwrap()
+    }
+
     impl Case {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = fixture_dir();
             let config = dir.path().join("psyche.toml");
             let f: Value = serde_json::from_slice(include_bytes!(
                 "../../psyche-coven/tests/fixtures/automation/paired.json"
