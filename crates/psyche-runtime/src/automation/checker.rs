@@ -66,7 +66,7 @@ pub struct Historical {
 }
 
 /// Assessment of the checked bytes only. No variant authorizes work.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
     /// The checked artifact matched the accepted digest.
     Match,
@@ -76,6 +76,15 @@ pub enum Finding {
     Inapplicable,
     /// The observation window has closed or trusted time precedes settlement.
     OutsideWindow,
+}
+
+/// Authenticated finding bound to the exact owner registration and current scope.
+/// Fields stay private so another crate cannot manufacture an accepted assessment.
+pub struct Assessment {
+    finding: Finding,
+    evidence: Sha256Digest,
+    registered: Scope,
+    current: Option<Scope>,
 }
 
 /// Authenticate the terminal and independently reopen the original host records.
@@ -139,6 +148,31 @@ impl Historical {
         current: Option<&Scope>,
         now: OffsetDateTime,
     ) -> Result<Finding, Error> {
+        self.finding(registered, current, now)
+    }
+
+    /// Return a non-forgeable assessment for another in-crate owner projection.
+    /// This adds no authority and retains the exact scope inputs used for the finding.
+    pub fn assess_bound(
+        &self,
+        registered: &Registration,
+        current: Option<&Scope>,
+        now: OffsetDateTime,
+    ) -> Result<Assessment, Error> {
+        Ok(Assessment {
+            finding: self.finding(registered, current, now)?,
+            evidence: self.result.clone(),
+            registered: registered.scope.clone(),
+            current: current.cloned(),
+        })
+    }
+
+    fn finding(
+        &self,
+        registered: &Registration,
+        current: Option<&Scope>,
+        now: OffsetDateTime,
+    ) -> Result<Finding, Error> {
         let scope = &registered.scope;
         if current != Some(scope)
             || self.result != registered.terminal
@@ -165,6 +199,31 @@ impl Historical {
         let key = digest(&("psyche.digest-regression.v1", scope, &self.result))
             .map_err(|_| Error::Host)?;
         Ok(Finding::Mismatch(key))
+    }
+}
+
+impl Assessment {
+    /// Checked terminal evidence commitment.
+    pub fn evidence(&self) -> &Sha256Digest {
+        &self.evidence
+    }
+
+    pub(crate) fn finding(&self) -> &Finding {
+        &self.finding
+    }
+
+    pub(crate) fn registered(&self) -> &Scope {
+        &self.registered
+    }
+
+    pub(crate) fn current(&self) -> Option<&Scope> {
+        self.current.as_ref()
+    }
+}
+
+impl std::fmt::Debug for Assessment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Assessment").finish_non_exhaustive()
     }
 }
 

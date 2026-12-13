@@ -2128,10 +2128,71 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
+    fn finite_agreement(
+        c: &Case,
+        scope: &mut psyche_runtime::automation::checker::Scope,
+    ) -> psyche_runtime::finite::Agreement {
+        use psyche_core::{
+            contracts::{CanonicalDocument, IdentitySnapshot, Intent},
+            digest::Sha256Digest,
+            id::RecordId,
+        };
+        use psyche_runtime::finite::{Agreement, Response, Terms, fingerprint};
+        use psyche_store::Store;
+
+        let mut intent: Intent = serde_json::from_str(include_str!(
+            "../../psyche-core/tests/fixtures/vectors/psyche.intent.v1.json"
+        ))
+        .unwrap();
+        intent.intent_id = RecordId::parse_any("int_00000000000000000000000174").unwrap();
+        intent.familiar_snapshot_id =
+            RecordId::parse_any("ids_00000000000000000000000174").unwrap();
+        intent.requested_outcome = "Local first run works without an account".to_owned();
+        let mut identity: IdentitySnapshot = serde_json::from_str(include_str!(
+            "../../psyche-core/tests/fixtures/vectors/psyche.identity_snapshot.v1.json"
+        ))
+        .unwrap();
+        identity.snapshot_id = intent.familiar_snapshot_id.clone();
+        identity.principal_id = intent.principal_id.clone();
+        let terms = Terms {
+            root: intent.intent_id.clone(),
+            revision: 1.try_into().unwrap(),
+            previous: None,
+            principal: scope.principal.clone(),
+            familiar: scope.familiar.clone(),
+            criteria: scope.criteria.clone(),
+            scope: scope.boundaries.clone(),
+            triggers: Sha256Digest::from_raw_bytes(b"compatibility premise"),
+            checker: scope.workers.clone(),
+            freshness_seconds: scope.max_age_seconds,
+            checks: 3.try_into().unwrap(),
+            repairs: 1,
+            response: Response::RequestAuthorization,
+            start: intent.created_at,
+            expiry: intent.created_at + time::Duration::days(365),
+        };
+        intent.constraints.insert(
+            psyche_runtime::finite::CONSTRAINT.to_owned(),
+            serde_json::to_value(&terms).unwrap(),
+        );
+        let accepted = fingerprint(&intent, &terms, &identity).unwrap();
+        scope.agreement = accepted.clone();
+        let mut store = Store::open(&c.dir.path().join("finite/psyche.sqlite3")).unwrap();
+        store
+            .insert(&CanonicalDocument::IdentitySnapshot(identity))
+            .unwrap();
+        store
+            .insert(&CanonicalDocument::Intent(intent.clone()))
+            .unwrap();
+        Agreement::reopen(&store, &intent.intent_id, &accepted, None).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn checker_requires_preexisting_unchanged_evidence_and_applicable_owner_context() {
         use psyche_core::digest::{Sha256Digest, digest as commitment};
         use psyche_runtime::automation::checker::{Finding, Registration, Scope, reopen};
+        use psyche_runtime::finite::{Control, EvidenceState, Response, Snapshot};
         for matches in [true, false] {
             let mut c = Case::new();
             let (digest_path, verifier_path) = installed_workers();
@@ -2143,7 +2204,7 @@ mod unix {
             let packet = outcome_packet(&c, &enrollment, &text, &expected);
             let binding = &packet["executionBinding"];
             let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
-            let scope = Scope {
+            let mut scope = Scope {
                 packet: commitment(&packet).unwrap(),
                 principal: commitment(&("psyche.automation.v1", &binding["principal"])).unwrap(),
                 familiar: commitment(&binding["familiar"]).unwrap(),
@@ -2157,6 +2218,7 @@ mod unix {
                 workers: commitment(&enrollment).unwrap(),
                 max_age_seconds: 600.try_into().unwrap(),
             };
+            let agreement = finite_agreement(&c, &mut scope);
             c.receipt["packet"] = packet.clone();
             let packet_file = c.file("checker.json", &packet);
             let config = psyche_config::load_path(&c.config).unwrap();
@@ -2208,6 +2270,70 @@ mod unix {
             } else {
                 assert!(matches!(finding, Finding::Mismatch(_)));
             }
+            let assessment = history
+                .assess_bound(&registration, Some(&scope), now)
+                .unwrap();
+            let state = agreement.observe(&assessment, None).unwrap();
+            let snapshot = Snapshot {
+                revision: agreement.key(),
+                now,
+                control: Control::Active,
+                checks: 0,
+                repairs: 0,
+            };
+            let eligibility = agreement.eligibility(&state, Some(&snapshot)).unwrap();
+            assert_eq!(eligibility.checks_remaining, 3);
+            if matches {
+                assert!(matches!(state, EvidenceState::Current { .. }));
+                assert_eq!(eligibility.response, None);
+                let remediation = hash("existing remediation");
+                let same_evidence = EvidenceState::RegressionObserved {
+                    evidence: assessment.evidence().clone(),
+                    remediation: remediation.clone(),
+                };
+                assert_eq!(
+                    agreement
+                        .observe(&assessment, Some(&same_evidence))
+                        .unwrap(),
+                    EvidenceState::Stale
+                );
+                let earlier_regression = EvidenceState::RegressionObserved {
+                    evidence: hash("older evidence"),
+                    remediation: remediation.clone(),
+                };
+                assert_eq!(
+                    agreement
+                        .observe(&assessment, Some(&earlier_regression))
+                        .unwrap(),
+                    EvidenceState::Restored {
+                        evidence: assessment.evidence().clone(),
+                        remediation,
+                    }
+                );
+            } else {
+                assert!(matches!(state, EvidenceState::RegressionObserved { .. }));
+                assert_eq!(eligibility.response, Some(Response::RequestAuthorization));
+            }
+            registration.scope.agreement = hash("different accepted agreement");
+            let wrong_agreement = history
+                .assess_bound(&registration, Some(&registration.scope), now)
+                .unwrap();
+            assert!(agreement.observe(&wrong_agreement, Some(&state)).is_err());
+            registration.scope = scope.clone();
+            let unavailable = history.assess_bound(&registration, None, now).unwrap();
+            assert_eq!(
+                agreement.observe(&unavailable, Some(&state)).unwrap(),
+                EvidenceState::Unknown
+            );
+            let mut changed_dependency = scope.clone();
+            changed_dependency.dependencies = hash("config:2,platform:1");
+            let stale = history
+                .assess_bound(&registration, Some(&changed_dependency), now)
+                .unwrap();
+            assert_eq!(
+                agreement.observe(&stale, Some(&state)).unwrap(),
+                EvidenceState::Stale
+            );
             assert_eq!(
                 history.assess(&registration, None, now).unwrap(),
                 Finding::Inapplicable
