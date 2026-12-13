@@ -107,6 +107,7 @@ class Home:
         self.bridge = self.home / "psyche-bridge"
         for path in (self.home, self.user, self.project, self.data, self.bridge):
             path.mkdir(mode=0o700)
+        self.project_stat = self.project.stat()
         self.env = {"HOME": str(self.user), "COVEN_HOME": str(self.home), "PATH": "/usr/bin:/bin"}
         self.cfg = self.bridge / "config.toml"
         self.sock = self.home / "coven.sock"
@@ -231,7 +232,45 @@ class Home:
             json.dumps(dict(executable=str(self.psyche), executableSha256=digest(self.psyche))),
         )
 
+    def enroll_project(self):
+        raw = invoke(
+            [
+                "curl", "--disable", "--silent", "--show-error", "--fail", "--max-time", "45",
+                "--noproxy", "*", "--unix-socket", self.sock, "http://localhost/api/v1/health",
+            ],
+            env=self.env,
+            cwd=self.root,
+        )
+        health = json.loads(raw)
+        require(
+            isinstance(health, dict)
+            and health.get("ok") is True
+            and health.get("apiVersion") == "coven.daemon.v1"
+            and isinstance(health.get("capabilities"), dict),
+            "invalid owner-local daemon health",
+        )
+        projects = health["capabilities"].get("projectsV1", False)
+        require(isinstance(projects, bool), "invalid projectsV1 capability")
+        if not projects:
+            return
+
+        # Only the directory created by this Home may be registered.
+        require(
+            self.project == self.root / "project"
+            and os.path.samestat(self.project_stat, self.project.lstat()),
+            "disposable project directory changed",
+        )
+        try:
+            invoke(
+                [self.coven, "project", "create", "--name", "Digest", "--root", self.project],
+                env=self.env,
+                cwd=self.root,
+            )
+        except RuntimeError as error:
+            raise RuntimeError(f"disposable project enrollment failed: {error}") from error
+
     def provision(self):
+        self.enroll_project()
         self.action(
             dict(
                 action="coven.familiars.ledger.register.v1",
