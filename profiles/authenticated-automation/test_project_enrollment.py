@@ -1,12 +1,15 @@
 """Exercise the installed fixture's capability boundary without a live daemon."""
 
 import json
+import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import qualify_installed as fixture
+from qualify_protected_close import copied_home
 
 
 def health(**capabilities):
@@ -17,7 +20,9 @@ class ProjectEnrollment(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.home = fixture.Home(Path(temp.name).resolve(), Path("/fixture/coven"), Path("/fixture/psyche"))
+        root = Path(temp.name).resolve() / "live"
+        root.mkdir(mode=0o700)
+        self.home = fixture.Home(root, Path("/fixture/coven"), Path("/fixture/psyche"))
         invocation = patch.object(fixture, "invoke")
         self.invoke = invocation.start()
         self.addCleanup(invocation.stop)
@@ -57,6 +62,33 @@ class ProjectEnrollment(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "create failed"):
                 self.home.provision()
             action.assert_not_called()
+
+    def test_copied_stores_keep_checkout_identity_and_restore_after_failure(self):
+        home = self.home
+        store = home.home / "store"
+        store.write_bytes(b"original")
+        original = store.stat()
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with copied_home(home):
+                self.assertTrue(os.path.samestat(home.project.stat(), home.project_stat))
+                self.assertFalse(os.path.samestat(store.stat(), original))
+                store.write_bytes(b"copied")
+                raise RuntimeError("interrupted")
+        self.assertTrue(os.path.samestat(home.project.stat(), home.project_stat))
+        self.assertTrue(os.path.samestat(store.stat(), original))
+        self.assertEqual(store.read_bytes(), b"original")
+
+    def test_backup_restores_stores_without_replacing_checkout(self):
+        home = self.home
+        backup = home.root.with_name("backup")
+        store = home.data / "store"
+        store.write_bytes(b"before")
+        shutil.copytree(home.root, backup)
+        store.write_bytes(b"after")
+        with copied_home(home, backup):
+            self.assertEqual(store.read_bytes(), b"before")
+            self.assertTrue(os.path.samestat(home.project.stat(), home.project_stat))
+        self.assertEqual(store.read_bytes(), b"after")
 
     def test_replaced_checkout_is_never_enrolled(self):
         home = self.home
