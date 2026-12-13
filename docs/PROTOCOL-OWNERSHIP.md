@@ -14,7 +14,7 @@ Transport location, process identity, filesystem paths, tmux panes, worktrees, b
 
 ## Recorded Telegram boundary
 
-The separate Rust Telegram adapter belongs in Psyche. Familiar Contract owns familiar/person identity, Threads owns protected-surface authorization, Psyche composes local admission and orchestration, and Coven owns execution, adoption and fencing. The recorded scope permits interface and denial-vector planning. Actual integration depends on G4/Coven #1230, production child dispatch on G6, and cutover on applicable G10. The first-profile decisions below govern rebind migration and historical spec provenance. [Decision and gates](https://github.com/OpenCoven/psyche/issues/12#issuecomment-6303089462) · [Product placement](https://github.com/OpenCoven/psyche/issues/12#issuecomment-6303108240)
+The owner retired production Telegram delivery on December 10. Coven tracks the standalone local familiar agent in OpenCoven/coven#1238 and its identity and session binding in OpenCoven/coven#1237. Both depend on real-daemon conformance under OpenCoven/coven#1230. Familiar Contract owns familiar/person identity, Threads owns protected-surface authorization, Psyche owns orchestration, and Coven owns execution, adoption and fencing. [December 10 decision](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7583409402)
 
 ## Approved first-profile Build receipt binding
 

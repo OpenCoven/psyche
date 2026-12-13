@@ -1,14 +1,44 @@
 # Psyche project state
 
-## 11 December 2026 Cave observation kit checkpoint
+## 12 December 2026 working-role canary checkpoint
+
+Issue #157's first working roles are on main in both repositories: Psyche `d1114141815f1fb4d6ffedca282bf21af34a962a` and Coven `758aa1195a45a7a9c2e97c896dddfc30dcfd4afd` (OpenCoven/coven#1999). Catalog v2 pins `implementer` and `reviewer` beside the two catalog v1 roles. Under `coven.psyche.role-catalog.v2` an implementer's result settles only with a review of that exact proposal by a different enrolled worker.
+
+| Slice | PR | Squash |
+|---|---|---|
+| Role definitions and vectors | #159 | `bd511c9b` |
+| Catalog v2 pin | #160 | `f009df3a` |
+| Lane ledger with store-enforced separation of duties | #164 | `e78e3a86` |
+| Profile admission and result check | #165 | `24478c62` |
+| Runtime, two lanes over the lane ledger | #166 | `d1114141` |
+
+On the merged pair, an approved proposal settles and a rejected one settles only as `review_rejected`. The implementer's result with no review, with itself twice, as a self-approval and with the opposite verdict never settles. A self-review, an unknown role and a widened grant are each refused with a structured denial and enter no lane. A result whose dispatch reply was lost recovers on its original execution, attempt and assignments after restart with fresh admission disabled. A catalog v1 receipt settled by the previous pair, Coven `5c2766e414a9091608933af39d1534710fa39db5` and Psyche `8105c80c0ce8a57cfad936cf03a6a9b6727ac697`, verifies byte for byte on the merged pair. [Canary record](docs/ROADMAP.md#2026-12-12-working-role-canary-on-the-merged-pair)
+
+The owner decided the role scope, the carrier profile, the separate lane ledger, the deterministic verdict and every new name and value before any code. [Proposal and decisions](https://github.com/OpenCoven/psyche/issues/157)
+
+The review is deterministic: the reviewer approves exactly when the proposal is not empty. The implementer reads only the signed input, and the reviewer has no grant. The installed runner is `qualify_review.py`. [Runner instructions](profiles/authenticated-automation/README.md#qualify-the-working-roles-on-the-installed-pair)
+
+The installed canary used the runtime from #166. Its receipt path requires both retained results, but a direct store caller could close the parent between the reservation check and lane commit. The working-role store now holds the parent writer lock through the lane commit. A competing receipt or continuation must wait, and a parent already closed refuses the claim. The legacy pair store is unchanged. [Finding](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7631137383) · [Runtime trace](https://github.com/OpenCoven/psyche/pull/166#issuecomment-7648404697) · [Store fix](https://github.com/OpenCoven/psyche/pull/169)
+
+A second session repeated the canary on the same pair with its own builds, and observed both sides of the reviewer's result commit. [Independent canary](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7649106236) · [Commit boundary](https://github.com/OpenCoven/psyche/issues/157#issuecomment-7649714510)
+
+The owner decides whether to close #157 after verifying the delivered fix. Any further role, a wider grant or a verdict that depends on judgement needs the owner's approval before code.
+
+## 11 December 2026 worker timeout and lost effect reply checkpoint
+
+Rows 17 and 18 passed on the delivered pair, Coven `a352c8c3025bf25e21b1672e784856521d2bf884` and Psyche `9f82ac9b2395fabb800e90148a5e9e6d90979a45`. A verifier that outlived its worker deadline after entry left the original attempt `indeterminate` at `[1,1]`, with no receipt and no reassignment, past the grant and run deadlines, across restart and after complete restore with fresh admission disabled. A committed effect whose reply was lost refused every generic retry and a second request. It settled once, from the original result on the original attempt. [Record](docs/ROADMAP.md#2026-12-11-worker-timeout-and-lost-effect-reply-on-the-delivered-pair)
+
+Next: Val approved the narrowed row 15 contract (termination evidence for a worker that already entered) on 11 December. It awaits implementation: Coven delivery first, then Psyche delivery and installed qualification. Only an authenticated termination row permits a `cancelled` settlement after entry. On the tested pair a stop after entry stays `CANCEL_PENDING`. [Owner decision](https://github.com/OpenCoven/psyche/issues/99#issuecomment-7629639649)
+
+## 12 December 2026 Cave observation profile checkpoint
 
 The experimental Cave observation kit, `psyche.experimental.cave-observation.v1`, is published at producer revision `c2fed26d6fcfd6485e771a2c7ce30228b47de391`, the final head of #142, whose tree equals the delivered squash `40fc98dac3efbce6b446b1f2fbbf118d36904eaa`. The workflow retained one archive for `aarch64-apple-darwin` and one for `x86_64-unknown-linux-gnu`. Each passed the intact check and all seven fail-closed controls on its hosted target, and all six vector digests equal `SHA256SUMS` at that revision. [Publication record](docs/ROADMAP.md#2026-12-11-cave-observation-kit-publication) · [Issue record](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7629606846)
 
-The kit is experimental, unsigned and not a release. It grants conformance scope only and carries no transport. Both Actions artifacts expire on 9 March 2027. A rebuild on another host did not reproduce the runner binary, so the pinned archive bytes are the hosted ones. The consumer guide tells Cave to keep them with its own fixtures. Whether Psyche also retains them is an open owner decision on #138.
+The kit is experimental, unsigned and not a release. It grants conformance scope only and carries no transport. Both Actions artifacts expire on 9 March 2027. A rebuild on another host did not reproduce the runner binary, so the pinned archive bytes are the hosted ones. The consumer guide tells Cave to keep them with its own fixtures. On 12 December 2026 the owner left retention to Cave, so Psyche creates no release. [Owner decision](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7646059838)
 
 The pins went to Cave in one comment. [Handoff](https://github.com/OpenCoven/coven-cave/issues/6703#issuecomment-7629619639)
 
-Next for [#138](https://github.com/OpenCoven/psyche/issues/138): Cave vendors the pin in slice 2 of coven-cave#6703, and the owner decides closure. Row 17's approval interaction, reconnect, cursor resumption and duplicate-reply handling stay deferred.
+#161 delivered this record at `e70b38ef41643c6aa08f4f52346e78ca3c4477a5`, and the owner closed [#138](https://github.com/OpenCoven/psyche/issues/138) on 12 December 2026. Cave vendors the pin in slice 2 of coven-cave#6703 before the artifacts expire. Row 17's approval interaction, reconnect, cursor resumption and duplicate-reply handling stay deferred. [Closure](https://github.com/OpenCoven/psyche/issues/138#issuecomment-7648248725)
 
 ## 11 December 2026 role-catalog canary checkpoint
 
@@ -163,6 +193,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | Delivery | What agents can rely on |
 |---|---|
 | [#87 · Store enforcement](https://github.com/OpenCoven/psyche/issues/87) | Main enforces approval consumption, lease admission and revocation, and authenticated task and lane transitions. [Ordered native and hosted receipts](https://github.com/OpenCoven/psyche/issues/87#issuecomment-7379052576) |
+| [#138 · Cave observation profile](https://github.com/OpenCoven/psyche/issues/138) | Cave can pin the experimental read-only kit `psyche.experimental.cave-observation.v1` at producer revision `c2fed26d6fcfd6485e771a2c7ce30228b47de391`. It grants conformance scope only, carries no transport, and its Actions artifacts expire on 9 March 2027. [Publication record](docs/ROADMAP.md#2026-12-11-cave-observation-kit-publication) |
 | #61, #46, #45 | #58, #21 and #24 closed. The G2 checker rejects candidate evidence on push. The guide records first-profile ownership decisions. All 192 paths in the #45 delivery resolved to the accepted owner. The live chooser, both issue forms and automatic insertion of the five-section PR template were observed. Private reporting was checked signed out and as maintainer. A signed-in non-maintainer view remains unverified. [G2 qualification](https://github.com/OpenCoven/psyche/pull/61) · [Guide audit](https://github.com/OpenCoven/psyche/issues/21#issuecomment-7156962248) · [Contributor smoke test](https://github.com/OpenCoven/psyche/issues/14#issuecomment-7159339594) |
 | #51 and #59 | Experimental lifecycle v2 and the first-profile Build receipt-binding verifier shipped. Build #601 merged at `43a9c178d94dd02c2217e577c03c8c753c265656`. The v2 lifecycle canary, prior v1 reader and receipt-binding witness passed on that revision. [Delivered Build qualification](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7648405519) Stable profile publication, downstream migration and live Build activation still require their own evidence. [Lifecycle producer](https://github.com/OpenCoven/psyche/pull/51) · [Receipt-binding implementation](https://github.com/OpenCoven/psyche/pull/59) · [Build canary](https://github.com/OpenCoven/psyche-build/pull/601) |
 
@@ -174,7 +205,7 @@ For a clean checkout, follow the README with Rust 1.89.0 and the disposable v1 c
 | [#12 · Protocol ownership](https://github.com/OpenCoven/psyche/issues/12) | BunsDev archived the signed #29 proposal and closed it. The 21-row matrix and its alternatives remain available under #12. Held rows still require their own evidence. [Archive](https://github.com/OpenCoven/psyche/issues/12#issuecomment-7369723706) |
 | [#13 · Build conformance](https://github.com/OpenCoven/psyche/issues/13) | BunsDev deferred inbound surface events for the first Build profile. The installed receipt-binding canary remains reproducible. When Build selects a real inbound adapter, pin its revision and invocation and test the valid 1 MiB event, malformed actor and locator, and oversize event. [Profile decision and canary results](https://github.com/OpenCoven/psyche/issues/13#issuecomment-7369720066) |
 | [#14 · Release readiness](https://github.com/OpenCoven/psyche/issues/14) | The release owner can reproduce the five-host installation and rollback checks from the published #31 archive. It contains two unpublished npm package sets. Support windows, signed release artifacts and provenance are separate decisions. #24 supplied the contributor-file evidence. |
-| [#138 · Cave observation profile](https://github.com/OpenCoven/psyche/issues/138) | The experimental kit is published at producer revision `c2fed26d6fcfd6485e771a2c7ce30228b47de391` and the pins are with Cave. The owner decides closure and whether Psyche retains the archives past 9 March 2027. [Publication record](docs/ROADMAP.md#2026-12-11-cave-observation-kit-publication) |
+| [#157 · Working roles](https://github.com/OpenCoven/psyche/issues/157) | BunsDev delivered catalog v2, the lane ledger and the `coven.psyche.role-catalog.v2` profile and runtime. The installed canary passed on the merged heads of both repositories. [#169](https://github.com/OpenCoven/psyche/pull/169) orders working-role claims against parent closure. The owner decides closure and approves any further role before code. [Canary record](docs/ROADMAP.md#2026-12-12-working-role-canary-on-the-merged-pair) |
 | [#127 · Orchestration roles](https://github.com/OpenCoven/psyche/issues/127) | BunsDev recorded M0–M5. The installed canary passed on the delivered pair. The owner decides closure and approves any further role before code. [Canary record](docs/ROADMAP.md#2026-12-11-role-catalog-canary-on-the-delivered-pair) |
 | [#98 · Two-worker integration](https://github.com/OpenCoven/psyche/issues/98) | The protected profile, scenario 12 and scenario 5 are qualified on delivered pairs. No scenario row is open. [Terminal failure record](docs/ROADMAP.md#2026-12-10-terminal-worker-failure-on-the-delivered-pair) · [Enrollment and acceptance](https://github.com/OpenCoven/psyche/issues/98#issuecomment-7401030940) |
 | [#99 · Cancellation and ambiguity](https://github.com/OpenCoven/psyche/issues/99) | Worker admission and the exact-attempt stop are qualified on the delivered pair. Worker timeout and a lost effect reply follow in #154. A stop after worker entry stays pending until a host termination record exists. [Worker admission record](docs/ROADMAP.md#2026-12-11-worker-admission-on-the-delivered-pair) |
