@@ -294,13 +294,12 @@ fn conduct<T>(
                     let Some(stop) = watch()? else {
                         continue;
                     };
-                    use std::os::unix::process::ExitStatusExt;
                     child.kill().map_err(|_| Error::Host)?;
                     let status = child.wait().map_err(|_| Error::Host)?;
                     let observation = canonical_bytes(&json!({
                         "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(&stop).as_str(),
                         "exitCode": status.code(),
-                        "signal": status.signal(),
+                        "signal": signal(status),
                     }))
                     .map_err(|_| Error::Host)?;
                     return Ok(Conversation::Terminated(state, observation));
@@ -618,4 +617,17 @@ pub(super) fn result(
         }
         _ => Ok(None),
     }
+}
+
+/// The signal that ended a reaped worker, where the platform reports one.
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+/// The signal that ended a reaped worker, where the platform reports one.
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
 }
