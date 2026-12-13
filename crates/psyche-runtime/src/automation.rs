@@ -1,4 +1,5 @@
 //! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
+pub mod checker;
 mod events;
 mod pair;
 pub mod pair_worker;
@@ -205,6 +206,7 @@ enum Action<'a> {
     // The protected command already owns the directory view lock.
     ProtectedParent,
     Verify(&'a Terminal),
+    Compare(&'a psyche_core::digest::Sha256Digest),
     Events(events::Query),
 }
 
@@ -532,6 +534,12 @@ fn process(
         .map(|raw| Terminal::verify(raw, trust, OffsetDateTime::now_utc()))
         .transpose()?;
 
+    if let Action::Compare(expected) = &action {
+        let retained = original.as_ref().ok_or(Error::Missing)?;
+        if &psyche_core::digest::Sha256Digest::from_raw_bytes(&retained.bytes()?) != *expected {
+            return Err(wire::Error::Conflict.into());
+        }
+    }
     for verified in original.iter().chain(terminal) {
         if verified.packet.bytes()? != bytes
             || verified.closure_digest() != closure_digest.as_ref().map(|d| d.as_str())

@@ -2191,6 +2191,304 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
+    fn finite_agreement(
+        c: &Case,
+        scope: &mut psyche_runtime::automation::checker::Scope,
+    ) -> psyche_runtime::finite::Agreement {
+        use psyche_core::{
+            contracts::{CanonicalDocument, IdentitySnapshot, Intent},
+            digest::Sha256Digest,
+            id::RecordId,
+        };
+        use psyche_runtime::finite::{Agreement, Response, Terms, fingerprint};
+        use psyche_store::Store;
+
+        let mut intent: Intent = serde_json::from_str(include_str!(
+            "../../psyche-core/tests/fixtures/vectors/psyche.intent.v1.json"
+        ))
+        .unwrap();
+        intent.intent_id = RecordId::parse_any("int_00000000000000000000000174").unwrap();
+        intent.familiar_snapshot_id =
+            RecordId::parse_any("ids_00000000000000000000000174").unwrap();
+        intent.requested_outcome = "Local first run works without an account".to_owned();
+        let mut identity: IdentitySnapshot = serde_json::from_str(include_str!(
+            "../../psyche-core/tests/fixtures/vectors/psyche.identity_snapshot.v1.json"
+        ))
+        .unwrap();
+        identity.snapshot_id = intent.familiar_snapshot_id.clone();
+        identity.principal_id = intent.principal_id.clone();
+        let terms = Terms {
+            root: intent.intent_id.clone(),
+            revision: 1.try_into().unwrap(),
+            previous: None,
+            principal: scope.principal.clone(),
+            familiar: scope.familiar.clone(),
+            criteria: scope.criteria.clone(),
+            scope: scope.boundaries.clone(),
+            triggers: Sha256Digest::from_raw_bytes(b"compatibility premise"),
+            checker: scope.workers.clone(),
+            freshness_seconds: scope.max_age_seconds,
+            checks: 3.try_into().unwrap(),
+            repairs: 1,
+            response: Response::RequestAuthorization,
+            start: intent.created_at,
+            expiry: intent.created_at + time::Duration::days(365),
+        };
+        intent.constraints.insert(
+            psyche_runtime::finite::CONSTRAINT.to_owned(),
+            serde_json::to_value(&terms).unwrap(),
+        );
+        let accepted = fingerprint(&intent, &terms, &identity).unwrap();
+        scope.agreement = accepted.clone();
+        let mut store = Store::open(&c.dir.path().join("finite/psyche.sqlite3")).unwrap();
+        store
+            .insert(&CanonicalDocument::IdentitySnapshot(identity))
+            .unwrap();
+        store
+            .insert(&CanonicalDocument::Intent(intent.clone()))
+            .unwrap();
+        Agreement::reopen(&store, &intent.intent_id, &accepted, None).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn checker_requires_preexisting_unchanged_evidence_and_applicable_owner_context() {
+        use psyche_core::digest::{Sha256Digest, digest as commitment};
+        use psyche_runtime::automation::checker::{Finding, Registration, Scope, reopen};
+        use psyche_runtime::finite::{Control, EvidenceState, Response, Snapshot};
+        for matches in [true, false] {
+            let mut c = Case::new();
+            let (digest_path, verifier_path) = installed_workers();
+            let enrollment = enroll(&c, OUTCOME_KEY, digest_path, verifier_path);
+            let project = c.dir.path().join("psyche-input.txt");
+            fs::write(&project, "account=optional\n").unwrap();
+            let text = fs::read_to_string(&project).unwrap();
+            let expected = text_digest(if matches { &text } else { "account=required\n" });
+            let packet = outcome_packet(&c, &enrollment, &text, &expected);
+            let binding = &packet["executionBinding"];
+            let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
+            let mut scope = Scope {
+                packet: commitment(&packet).unwrap(),
+                principal: commitment(&("psyche.automation.v1", &binding["principal"])).unwrap(),
+                familiar: commitment(&binding["familiar"]).unwrap(),
+                agreement: hash("first-run:1"),
+                boundaries: hash("local:1"),
+                criteria: hash("exact-bytes:1"),
+                dependencies: hash("config:1,platform:1"),
+                target: hash("project:psyche-input.txt:1"),
+                artifact: hash(&text),
+                expected: Sha256Digest::parse(&expected).unwrap(),
+                workers: commitment(&enrollment).unwrap(),
+                max_age_seconds: 600.try_into().unwrap(),
+            };
+            let agreement = finite_agreement(&c, &mut scope);
+            c.receipt["packet"] = packet.clone();
+            let packet_file = c.file("checker.json", &packet);
+            let config = psyche_config::load_path(&c.config).unwrap();
+            let fabricated = json!({"source":"compat@1", "artifact":digest(b"never checked"), "verdict":"regression"});
+            assert!(reopen(&config, &canonical_bytes(&fabricated).unwrap()).is_err());
+            assert_eq!(
+                pair_count(&c, Some(OUTCOME_PROFILE))["counts"],
+                json!([0, 0])
+            );
+            let first = c.call("adopt", Some(&packet_file));
+            assert_eq!(first["status"], "result_available", "{first}");
+            let result = &first["result"];
+            let terminal = if matches {
+                c.settle(result)
+            } else {
+                c.settle_with(result, Some(&failed_outcome()))
+            };
+            let bytes = canonical_bytes(&terminal).unwrap();
+            // Even a correctly signed terminal cannot bootstrap its own retention.
+            assert!(reopen(&config, &bytes).is_err());
+            assert_eq!(c.call("lookup", Some(&packet_file)), first);
+            let receipt = c.file("checker-receipt.json", &terminal);
+            let verified = c.call("verify", Some(&receipt));
+            assert_eq!(verified["status"], "verified", "{verified}");
+            let mut registration = Registration {
+                scope: scope.clone(),
+                execution: first["executionId"].as_str().unwrap().to_owned(),
+                receipt: verified["receiptId"].as_str().unwrap().to_owned(),
+                terminal: commitment(&terminal).unwrap(),
+            };
+            // A second signature over the same execution cannot replace the first receipt.
+            let mut other_id = verified["receiptId"].as_str().unwrap().to_owned();
+            let last = other_id.pop().unwrap();
+            other_id.push(if last == '1' { '2' } else { '1' });
+            c.receipt["baseReceipt"]["receiptId"] = json!(other_id);
+            c.receipt["receiptEvidence"]["receiptId"] = json!(other_id);
+            let other = if matches {
+                c.settle(result)
+            } else {
+                c.settle_with(result, Some(&failed_outcome()))
+            };
+            assert!(reopen(&config, &canonical_bytes(&other).unwrap()).is_err());
+            assert_eq!(c.call("lookup", Some(&packet_file)), verified);
+            let history = reopen(&config, &bytes).unwrap();
+            let now = OffsetDateTime::now_utc();
+            let finding = history.assess(&registration, Some(&scope), now).unwrap();
+            if matches {
+                assert_eq!(finding, Finding::Match);
+            } else {
+                assert!(matches!(finding, Finding::Mismatch(_)));
+            }
+            let assessment = history
+                .assess_bound(&registration, Some(&scope), now)
+                .unwrap();
+            let state = agreement.observe(&assessment, None).unwrap();
+            let snapshot = Snapshot {
+                revision: agreement.key(),
+                now,
+                control: Control::Active,
+                checks: 0,
+                repairs: 0,
+            };
+            let eligibility = agreement.eligibility(&state, Some(&snapshot)).unwrap();
+            assert_eq!(eligibility.checks_remaining, 3);
+            if matches {
+                assert!(matches!(state, EvidenceState::Current { .. }));
+                assert_eq!(eligibility.response, None);
+                let remediation = hash("existing remediation");
+                let same_evidence = EvidenceState::RegressionObserved {
+                    evidence: assessment.evidence().clone(),
+                    remediation: remediation.clone(),
+                };
+                assert_eq!(
+                    agreement
+                        .observe(&assessment, Some(&same_evidence))
+                        .unwrap(),
+                    EvidenceState::Stale
+                );
+                let earlier_regression = EvidenceState::RegressionObserved {
+                    evidence: hash("older evidence"),
+                    remediation: remediation.clone(),
+                };
+                assert_eq!(
+                    agreement
+                        .observe(&assessment, Some(&earlier_regression))
+                        .unwrap(),
+                    EvidenceState::Restored {
+                        evidence: assessment.evidence().clone(),
+                        remediation,
+                    }
+                );
+            } else {
+                assert!(matches!(state, EvidenceState::RegressionObserved { .. }));
+                assert_eq!(eligibility.response, Some(Response::RequestAuthorization));
+            }
+            registration.scope.agreement = hash("different accepted agreement");
+            let wrong_agreement = history
+                .assess_bound(&registration, Some(&registration.scope), now)
+                .unwrap();
+            assert!(agreement.observe(&wrong_agreement, Some(&state)).is_err());
+            registration.scope = scope.clone();
+            let unavailable = history.assess_bound(&registration, None, now).unwrap();
+            assert_eq!(
+                agreement.observe(&unavailable, Some(&state)).unwrap(),
+                EvidenceState::Unknown
+            );
+            let mut changed_dependency = scope.clone();
+            changed_dependency.dependencies = hash("config:2,platform:1");
+            let stale = history
+                .assess_bound(&registration, Some(&changed_dependency), now)
+                .unwrap();
+            assert_eq!(
+                agreement.observe(&stale, Some(&state)).unwrap(),
+                EvidenceState::Stale
+            );
+            assert_eq!(
+                history.assess(&registration, None, now).unwrap(),
+                Finding::Inapplicable
+            );
+            for time in [
+                now - time::Duration::hours(1),
+                now + time::Duration::minutes(10),
+            ] {
+                assert_eq!(
+                    history.assess(&registration, Some(&scope), time).unwrap(),
+                    Finding::OutsideWindow
+                );
+            }
+            macro_rules! substitute {
+                ($($field:ident),+) => {$({
+                    let mut current = scope.clone();
+                    current.$field = hash("substituted");
+                    assert_eq!(history.assess(&registration,Some(&current),now).unwrap(),Finding::Inapplicable);
+                })+};
+            }
+            substitute!(
+                packet,
+                principal,
+                familiar,
+                agreement,
+                boundaries,
+                criteria,
+                dependencies,
+                target,
+                artifact,
+                expected,
+                workers
+            );
+            // Even agreement between owner inputs cannot replace signed facts.
+            macro_rules! disagree_with_packet {
+                ($($field:ident),+) => {$({
+                    registration.scope.$field=hash("different");
+                    assert_eq!(history.assess(&registration,Some(&registration.scope),now).unwrap(),Finding::Inapplicable);
+                    registration.scope=scope.clone();
+                })+};
+            }
+            disagree_with_packet!(packet, principal, familiar, artifact, expected, workers);
+            registration.terminal = hash("another receipt");
+            assert_eq!(
+                history.assess(&registration, Some(&scope), now).unwrap(),
+                Finding::Inapplicable
+            );
+            registration.terminal = commitment(&terminal).unwrap();
+            assert_eq!(format!("{registration:?}"), "Registration { .. }");
+            let mut altered = terminal.clone();
+            altered["result"]["outcome"] = json!(if matches { "failed" } else { "succeeded" });
+            assert!(reopen(&config, &canonical_bytes(&altered).unwrap()).is_err());
+            let mut forged = terminal.clone();
+            forged["packet"]["request"]["text"] = json!("forged");
+            assert!(reopen(&config, &canonical_bytes(&forged).unwrap()).is_err());
+
+            let mut conf: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+            conf["extensions"]["psyche.automation.v1"]["allowFresh"] = json!(false);
+            fs::write(&c.config, toml::to_string(&conf).unwrap()).unwrap();
+            let restarted = psyche_config::load_path(&c.config).unwrap();
+            let replay = reopen(&restarted, &bytes).unwrap();
+            assert_eq!(replay.evidence(), history.evidence());
+            assert_eq!(
+                replay.assess(&registration, Some(&scope), now).unwrap(),
+                finding
+            );
+            registration.execution.push('x');
+            assert_eq!(
+                replay.assess(&registration, Some(&scope), now).unwrap(),
+                Finding::Inapplicable
+            );
+            registration.execution.pop();
+            registration.receipt.push('x');
+            assert_eq!(
+                replay.assess(&registration, Some(&scope), now).unwrap(),
+                Finding::Inapplicable
+            );
+            registration.receipt.pop();
+            registration.scope.packet = hash("another attempt");
+            assert_eq!(
+                replay.assess(&registration, Some(&scope), now).unwrap(),
+                Finding::Inapplicable
+            );
+            assert_eq!(
+                pair_count(&c, Some(OUTCOME_PROFILE))["counts"],
+                json!([1, 1])
+            );
+            assert_eq!(c.call("protected-count", None)["count"], 0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn signed_expectation_mismatch_is_a_terminal_failure_recovered_on_the_original_attempt() {
         let mut c = Case::new();
