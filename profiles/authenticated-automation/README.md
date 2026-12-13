@@ -368,6 +368,24 @@ done
 
 A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)
 
+## Qualify a worker timeout and a lost effect reply on the installed pair
+
+`qualify_timeout.py` runs two cases on a pair that implements worker admission, macOS only like the runners above. The binaries run unmodified. Both cases keep the original R0 read grant and the runner grants nothing.
+
+```sh
+cargo build --locked -p psyche-cli --example psyche-fault-worker
+python3 -B profiles/authenticated-automation/qualify_timeout.py --case timeout \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" \
+  --fault-worker "$PWD/target/debug/examples/psyche-fault-worker" || exit 1
+python3 -B profiles/authenticated-automation/qualify_timeout.py --case ambiguous \
+  --coven "$COVEN" --psyche "$PSYCHE" --digest "$DIGEST_WORKER" --verifier "$VERIFIER_WORKER" || exit 1
+```
+
+- `timeout` enrolls the diagnostic worker as the verifier. The signed request text and the granted project file both carry `fault:hang`, so the verifier enters and then outlives the runtime's worker deadline. The runtime ends it, and no worker process from the disposable home survives. The digest claim, entry and result and the verifier claim and entry are retained, both counts are one and the execution is `indeterminate`. The runner then waits until the signed grant and the run deadline have both passed. Through that wait, restart with fresh admission disabled and complete restore, lookup stays `indeterminate` with the original execution ID. Dispatch replay is refused, reconciliation reports no result and no receipt, no worker enters and the producer keeps one attempt.
+- `ambiguous` holds the verifier's terminal write as `qualify_interrupt.py --case after` does, so the worker's result commits and Psyche is killed before the producer reads it. Reconciliation reports `result_available` with no receipt. Before settlement, after restart with fresh admission disabled and after settlement, `coven.automations.attempt.retry.v1` naming the attempt `ambiguous` is refused with `AMBIGUOUS_RETRY_FORBIDDEN`. Naming `timed_out` or `failed` is refused with `AUTHORITY_REQUIRED`, because a Psyche run is never retried through the generic route. A second request for the same automation is refused with `OVERLAP_FORBIDDEN` and opens no attempt. Exact replay returns the original result on the original attempt, which settles once. Its receipt verifies after complete restore.
+
+Neither case establishes containment of a worker that outlives its host process. That evidence belongs to the execution host. [Timeout and ambiguity runner](qualify_timeout.py)
+
 ## Qualify the role-catalog pair on the installed pair
 
 Three runners cover the `coven.psyche.role-catalog.v1` profile on installed binaries. They need a pair that implements worker admission and the role-catalog profile, and they are macOS only like the runners above. Each creates its producer home, keys and stores under a new temporary directory and removes it on exit. The binaries run unmodified and the runners grant nothing.
@@ -408,3 +426,46 @@ python3 -B profiles/authenticated-automation/qualify_m5_upgrade.py \
 ```
 
 The previous pair settles one single-digest and one original-pair receipt, and the stopped home is copied as the matched backup. On a copy, the current Psyche verifies both receipts offline with fresh admission disabled, and its output must equal the previous Psyche's byte for byte. The current pair then serves both receipts with no new attempt and unchanged entry counts, also after a restart. The backup's stores must be unchanged, and the previous pair must still serve both receipts from a fresh copy of it. A previous producer may refuse a store that a newer producer has opened, so roll back from the matched backup. [Role-catalog runner](qualify_role.py) · [Interruption and lost acknowledgement](qualify_role_interrupt.py) · [Previous-pair receipts](qualify_m5_upgrade.py)
+
+## Qualify the working roles on the installed pair
+
+`qualify_review.py` covers the `coven.psyche.role-catalog.v2` profile on installed binaries. It needs a pair that implements the working roles, and it is macOS only like the runners above. It creates its producer home, keys and stores under a new temporary directory and removes it on exit. The binaries run unmodified and the runner grants nothing.
+
+```sh
+for scenario in approve reject refuse lost-ack; do
+  python3 -B profiles/authenticated-automation/qualify_review.py --case "$scenario" \
+    --coven "$COVEN" --psyche "$PSYCHE" \
+    --implementer "$IMPLEMENTER_WORKER" --reviewer "$REVIEWER_WORKER" || exit 1
+done
+```
+
+Every case recomputes the whole aggregate from the signed packet and the catalog v2 pins: the admitted set, both assignment digests, both lane frames and the outcome. Only the two entry digests come from the retained result. It also requires the two signed workers to differ in ID and executable, and the lane ledger to name two different workers on the one attempt.
+
+- `approve` signs a proposal. The implementer's result with no review, with itself twice, as a self-approval and with the opposite verdict is each refused at settlement with `ADOPTION_REPLAY_MISMATCH` and leaves no receipt. The honest aggregate then settles and verifies. After a restart with fresh admission disabled the result, receipt, entry counts and lane rows are unchanged.
+- `reject` signs an empty proposal. The aggregate is `failed` and names the reviewer, and it settles only with one partial failure: step `reviewer`, reason `review_rejected`.
+- `refuse` shows each refusal as a structured denial with no attempt and no role or lane store:
+
+  | Refused | Surface | Consumer | Producer |
+  |---|---|---|---|
+  | Widened grant | A definition that asks for more than `analysis.read` | | `VALIDATION_FAILED` |
+  | Unknown role | A definition restriction for a role outside catalog v2 | | `VALIDATION_FAILED` |
+  | Self-review | One worker ID, one executable, or the implementer role, in both lanes | `trust_unavailable` | `CAPABILITY_UNSUPPORTED` |
+  | Unknown role | An enrolled role outside catalog v2, or a catalog v1 role | `trust_unavailable` | `CAPABILITY_UNSUPPORTED` |
+  | Widened grant | A reviewer enrollment that carries its own grant | `trust_unavailable` | `CAPABILITY_UNSUPPORTED` |
+
+  The same home then runs the honest enrollment through `approve`. The signed-packet forms of these refusals (`grant_denied`) need a producer key and are covered by `crates/psyche-cli/tests/automation.rs`, not by this runner.
+- `lost-ack` lets both lanes commit and never reads the dispatch reply. After a restart with fresh admission disabled, reconcile reports `result_available` on the original execution and attempt. The recomputed assignments match, the result settles once and the receipt verifies. A second restart and a complete restore of the three stores change nothing, and the lane rows stay byte-identical.
+
+`readback` reads a catalog v1 receipt from a previous pair on the current one. Pass the previous pair's binaries and its own digest and verifier workers.
+
+```sh
+python3 -B profiles/authenticated-automation/qualify_review.py --case readback \
+  --coven "$COVEN" --psyche "$PSYCHE" \
+  --implementer "$IMPLEMENTER_WORKER" --reviewer "$REVIEWER_WORKER" \
+  --previous-coven "$PREVIOUS_COVEN" --previous-psyche "$PREVIOUS_PSYCHE" \
+  --digest "$PREVIOUS_DIGEST_WORKER" --verifier "$PREVIOUS_VERIFIER_WORKER"
+```
+
+The previous pair settles one `coven.psyche.role-catalog.v1` receipt, and the stopped home is copied as the matched backup. On a copy, the current Psyche, which also enrolls the working roles, verifies that receipt offline with fresh admission disabled, and its output must equal the previous Psyche's byte for byte. The current pair then serves the receipt with no new attempt, unchanged catalog v1 entry counts and no working-role entry, also after a restart. The backup's stores must be unchanged, and the previous pair must still serve the receipt from a fresh copy of it.
+
+There is no kill between a lane's terminal commit and its read-back, for the [reason given for the role-catalog pair](#qualify-the-role-catalog-pair-on-the-installed-pair): this runner has no way to hold that point with unmodified binaries. `lost-ack` is the recovery case for a committed result. An owner stop between the two lanes is covered at the producer by Coven's test `a_stop_between_the_working_lanes_withholds_the_reviewer`, not on the installed pair.
