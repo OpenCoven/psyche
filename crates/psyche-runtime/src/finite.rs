@@ -3,6 +3,7 @@
 //! Only the trusted owner may supply the accepted content digest and the current
 //! revision. Matching bytes prove correlation, never acceptance or dispatch authority.
 //! The existing intent wire format is unchanged. This module has no scheduler.
+use crate::automation::checker::{Assessment, Finding, Scope};
 use psyche_core::{
     contracts::{CanonicalDocument, IdentitySnapshot, Intent, SchemaKind},
     digest::{Sha256Digest, digest},
@@ -33,6 +34,10 @@ pub struct Terms {
     pub revision: NonZeroU64,
     /// Full digest of the previous agreement, absent for the first revision.
     pub previous: Option<Sha256Digest>,
+    /// Accepted principal together with its authorization audience.
+    pub principal: Sha256Digest,
+    /// Accepted exact familiar binding and applicable restrictions.
+    pub familiar: Sha256Digest,
     /// Accepted success criteria.
     pub criteria: Sha256Digest,
     /// Project-relative target identities, observation boundary and platform list.
@@ -113,6 +118,47 @@ pub enum Control {
     Paused,
     /// New work is permanently revoked for this revision.
     Revoked,
+}
+
+/// Maintained-outcome interpretation of authenticated checker evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvidenceState {
+    /// Fresh applicable evidence currently satisfies the accepted criterion.
+    Current {
+        /// Exact authenticated terminal evidence.
+        evidence: Sha256Digest,
+    },
+    /// An applicable authenticated check demonstrated a regression.
+    RegressionObserved {
+        /// Exact authenticated terminal evidence.
+        evidence: Sha256Digest,
+        /// Stable remediation identity from the checker assessment.
+        remediation: Sha256Digest,
+    },
+    /// Fresh evidence restored a previously demonstrated regression.
+    Restored {
+        /// Exact fresh authenticated terminal evidence.
+        evidence: Sha256Digest,
+        /// Remediation identity of the prior regression.
+        remediation: Sha256Digest,
+    },
+    /// Historical evidence is authentic but no longer applicable or fresh.
+    Stale,
+    /// Current applicability or authority could not be established.
+    Unknown,
+}
+
+/// Informational owner projection. It is never an admission or authorization token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Eligibility {
+    /// Remaining checks including current reservations.
+    pub checks_remaining: u32,
+    /// Remaining repairs including current reservations.
+    pub repairs_remaining: u32,
+    /// Whether another check can be requested from the authoritative owner.
+    pub check: bool,
+    /// Highest accepted response for a demonstrated regression, if budget permits.
+    pub response: Option<Response>,
 }
 
 /// Opt-in constraint in an otherwise unchanged canonical Intent.
@@ -216,6 +262,74 @@ impl Agreement {
     /// Immutable accepted terms.
     pub fn terms(&self) -> &Terms {
         &self.terms
+    }
+
+    fn accepts_scope(&self, scope: &Scope) -> bool {
+        scope.principal == self.terms.principal
+            && scope.familiar == self.terms.familiar
+            && scope.agreement == self.key
+            && scope.boundaries == self.terms.scope
+            && scope.criteria == self.terms.criteria
+            && scope.workers == self.terms.checker
+            && scope.max_age_seconds == self.terms.freshness_seconds
+    }
+
+    /// Interpret one authenticated checker assessment without admitting work.
+    /// Missing current scope remains unknown. Changed or expired scope is stale,
+    /// never a demonstrated regression. Restoration requires different fresh evidence.
+    pub fn observe(
+        &self,
+        assessment: &Assessment,
+        previous: Option<&EvidenceState>,
+    ) -> Result<EvidenceState, Unavailable> {
+        if !self.accepts_scope(assessment.registered()) {
+            return Err(Unavailable);
+        }
+        let evidence = assessment.evidence().clone();
+        match assessment.finding() {
+            Finding::Match => match previous {
+                Some(EvidenceState::RegressionObserved {
+                    evidence: old,
+                    remediation,
+                }) if old != &evidence => Ok(EvidenceState::Restored {
+                    evidence,
+                    remediation: remediation.clone(),
+                }),
+                Some(EvidenceState::RegressionObserved { .. }) => Ok(EvidenceState::Stale),
+                _ => Ok(EvidenceState::Current { evidence }),
+            },
+            Finding::Mismatch(remediation) => Ok(EvidenceState::RegressionObserved {
+                evidence,
+                remediation: remediation.clone(),
+            }),
+            Finding::Inapplicable if assessment.current().is_none() => Ok(EvidenceState::Unknown),
+            Finding::Inapplicable | Finding::OutsideWindow => Ok(EvidenceState::Stale),
+        }
+    }
+
+    /// Project independent check and repair limits for an already classified state.
+    /// The authoritative owner still performs atomic admission and accounting.
+    pub fn eligibility(
+        &self,
+        state: &EvidenceState,
+        snapshot: Option<&Snapshot<'_>>,
+    ) -> Result<Eligibility, Stop> {
+        let (checks, repairs) = self.remaining(snapshot)?;
+        let response = match state {
+            EvidenceState::RegressionObserved { .. }
+                if self.terms.response == Response::Observe =>
+            {
+                Some(Response::Observe)
+            }
+            EvidenceState::RegressionObserved { .. } if repairs > 0 => Some(self.terms.response),
+            _ => None,
+        };
+        Ok(Eligibility {
+            checks_remaining: checks,
+            repairs_remaining: repairs,
+            check: checks > 0,
+            response,
+        })
     }
 
     /// Report remaining check and repair ceilings, never an admission token.

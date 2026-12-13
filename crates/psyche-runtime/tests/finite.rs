@@ -8,7 +8,9 @@ use psyche_core::{
     digest::Sha256Digest,
     id::RecordId,
 };
-use psyche_runtime::finite::{Agreement, Control, Response, Snapshot, Stop, Terms, fingerprint};
+use psyche_runtime::finite::{
+    Agreement, Control, EvidenceState, Response, Snapshot, Stop, Terms, fingerprint,
+};
 use psyche_store::Store;
 use time::Duration;
 
@@ -51,6 +53,8 @@ fn terms(i: &Intent, response: Response) -> Terms {
         root: i.intent_id.clone(),
         revision: 1.try_into().unwrap(),
         previous: None,
+        principal: pin(&format!("principal with audience: {}", i.principal_id)),
+        familiar: pin(&format!("familiar binding: {}", i.familiar_snapshot_id)),
         criteria: pin("fixture criterion: first-run"),
         scope: pin("macOS/local"),
         triggers: pin("compatibility premise"),
@@ -103,6 +107,15 @@ fn concurrent_agreements_keep_distinct_limits_and_stop_conditions_on_restart() {
         assert_eq!(remaining(&state), Err(Stop::Pending));
         state.now = t.start;
         assert_eq!(remaining(&state), Ok((3, t.repairs)));
+        let regression = EvidenceState::RegressionObserved {
+            evidence: pin("authenticated evidence"),
+            remediation: pin("remediation"),
+        };
+        let eligible = a.eligibility(&regression, Some(&state)).unwrap();
+        assert_eq!(eligible.checks_remaining, 3);
+        assert_eq!(eligible.repairs_remaining, t.repairs);
+        assert!(eligible.check);
+        assert_eq!(eligible.response, Some(t.response));
         state.checks = 4;
         assert_eq!(remaining(&state), Err(Stop::Blocked));
         state.checks = 0;
@@ -192,6 +205,8 @@ fn constraint_requires_an_exact_named_object_and_explicit_predecessor() {
         v["root"],
         v["revision"],
         v["previous"],
+        v["principal"],
+        v["familiar"],
         v["criteria"],
         v["scope"],
         v["triggers"],
