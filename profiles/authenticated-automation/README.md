@@ -129,7 +129,7 @@ The process exits with code 4, like `indeterminate`. A termination is never a re
 
 Any other line while the worker runs kills it as an unexpected exchange. That includes the admission permit sent again, a worker-admission signature, another role, assignment or execution, a wrong nonce and an expired permit. The execution then stays `indeterminate` with no row. Once the worker's terminal frame has been read, Psyche reads nothing more for that worker, so a result committed before the stop wins. The ledger enforces this: a result and a termination for the same worker exclude each other.
 
-The first termination moves the worker ledger from `user_version` 1 to 2 in its own transaction. It adds the `terminations` table and two exclusion triggers, `terminations_after_result` and `results_after_termination`. Ledgers that never record a termination stay at version 1. An earlier Psyche refuses a version 2 ledger, so roll back from an isolated pre-upgrade backup. No ID prefix, record, digest or denial code changes.
+The first termination moves the worker ledger from `user_version` 1 to 2 in its own transaction. It adds the `terminations` table and two exclusion triggers, `terminations_after_result` and `results_after_termination`. Ledgers that never record a termination stay at version 1. An earlier Psyche cannot open a version 2 ledger. Its `lookup`, `adopt` and `pair-host-count` exit 5 with `{"status":"storage_unavailable"}` and leave the ledger unchanged, so roll back from an isolated pre-upgrade backup. On that backup the earlier reader returns the original `indeterminate` execution. An earlier Coven does not start on a store that recorded a termination. No ID prefix, record, digest or denial code changes.
 
 ## Compatibility and rollback
 
