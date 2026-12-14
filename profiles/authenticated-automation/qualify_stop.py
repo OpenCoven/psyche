@@ -87,7 +87,11 @@ class QualificationGate:
         self.released = False
 
     def install(self, home, lane):
-        extension = outcome.EXTENSION if lane.expectation else pair.EXTENSION
+        extension = getattr(
+            lane,
+            "extension",
+            outcome.EXTENSION if lane.expectation else pair.EXTENSION,
+        )
         lines = [f'[extensions."{extension}".qualificationGate]',
                  f'directory = {json.dumps(str(self.directory))}',
                  f'point = {json.dumps(self.point)}']
