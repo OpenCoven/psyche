@@ -1,5 +1,6 @@
 //! Composition root. Owns the daemon lifecycle and the only shutdown path.
 
+pub mod finite;
 pub mod receipt_verification;
 
 use std::fmt;

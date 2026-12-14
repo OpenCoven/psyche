@@ -1,5 +1,6 @@
 //! Coven base receipt and signed terminal authority sidecar.
 use super::*;
+use psyche_core::digest::{Sha256Digest, digest};
 
 /// Validated terminal packet still requiring a match with the original local host result.
 #[derive(Debug)]
@@ -133,6 +134,28 @@ impl Terminal {
             Error::Conflict,
         )
     }
+    /// Execution named by the authenticated result.
+    pub fn execution_id(&self) -> Result<&str> {
+        text(&self.value["result"], "executionId")
+    }
+
+    /// Conservative signed bounds on worker observation, from decision to settlement.
+    pub fn observation_interval(&self) -> Result<(OffsetDateTime, OffsetDateTime)> {
+        Ok((
+            self.packet.decision,
+            time_field(&self.value["baseReceipt"]["producedAt"])?,
+        ))
+    }
+
+    /// Owner comparison keys covering the principal with audience and the full familiar binding.
+    pub fn subject(&self) -> Result<(Sha256Digest, Sha256Digest)> {
+        let binding = &self.value["packet"]["executionBinding"];
+        Ok((
+            digest(&(AUDIENCE, &binding["principal"])).map_err(|_| Error::Invalid)?,
+            digest(&binding["familiar"]).map_err(|_| Error::Invalid)?,
+        ))
+    }
+
     /// Immutable receipt identifier for operator readback.
     pub fn receipt_id(&self) -> Result<&str> {
         text(&self.value["baseReceipt"], "receiptId")
