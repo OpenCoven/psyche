@@ -1,10 +1,11 @@
 """Qualify recovery of an abandoned protected request through installed owner and worker processes."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -150,21 +151,97 @@ def check_snapshots(home, workers, pending_copy, receipt, result):
         protected.report("closed-consumer-restore", snapshot=label, status=verified["status"], workerEntries=[1, 1])
 
 
+RECOVERY_RECORD = "copied-home-recovery.json"
+
+
+class CopiedStoresNotRestored(RuntimeError):
+    """Raised when copied-store cleanup fails. ``held`` names any directory still holding originals."""
+
+    def __init__(self, message, failures, held=None):
+        super().__init__(message)
+        self.failures, self.held = failures, held
+
+
+def record_holding(held, entries, status, failures=()):
+    fixture.write_private(held / RECOVERY_RECORD, json.dumps({
+        "status": status, "pid": os.getpid(),
+        "originals": {name: str(path) for name, path in entries},
+        "failures": [f"{name}: {type(error).__name__}: {error}" for name, error in failures],
+    }, indent=2, sort_keys=True) + "\n")
+
+
+def put_back(moved, discard):
+    """Restore each original before deleting any working copy. Return failures and names still held."""
+    failures, still_held = [], []
+    for directory, original, identity in reversed(moved):
+        try:
+            if not os.path.samestat(original.lstat(), identity):
+                raise RuntimeError("held original was replaced")
+            # Renaming moves a link or a busy tree as it is, so a lingering writer
+            # or an unexpected replacement cannot cost the original its path.
+            if os.path.lexists(directory):
+                directory.rename(discard / directory.name)
+            if os.path.lexists(directory):
+                raise RuntimeError("working copy reappeared")
+            original.rename(directory)
+        except Exception as error:
+            failures.append((directory.name, error))
+            still_held.append(directory.name)
+    try:
+        shutil.rmtree(discard)
+    except Exception as error:
+        # Only disposable copies remain. The caller's scratch cleanup removes them.
+        failures.append(("working copies", error))
+    return failures, still_held
+
+
 @contextmanager
 def copied_home(home, backup=None):
     # Copy stopped state at its original paths. Replacing the enrolled checkout
     # would test ProjectMismatch before we reach the store continuity check.
+    # The caller's scratch directory is home.root.parent and is deleted at exit,
+    # so originals wait beside it, never inside it.
     assert not home.sock.exists()
-    with tempfile.TemporaryDirectory(dir=home.root.parent) as saved, ExitStack() as restore:
-        for directory in (home.home, home.user, home.data):
-            original = directory.rename(Path(saved) / directory.name)
-            restore.callback(original.rename, directory)
-            try:
-                shutil.copytree(backup / directory.name if backup else original, directory)
-            finally:
-                if directory.exists():
-                    restore.callback(shutil.rmtree, directory)
+    scratch = home.root.parent
+    stores = (home.home, home.user, home.data)
+    discard = Path(tempfile.mkdtemp(prefix="copied-home-discard-", dir=scratch))
+    held = Path(tempfile.mkdtemp(prefix="psyche-copied-home-", dir=scratch.parent))
+    entries = [(directory.name, directory) for directory in stores]
+    moved, failure = [], None
+    try:
+        record_holding(held, entries, "holding")
+        for directory in stores:
+            original = held / directory.name
+            directory.rename(original)
+            moved.append((directory, original, original.lstat()))
+            shutil.copytree(backup / directory.name if backup else original, directory)
         yield
+    except BaseException as error:
+        failure = error
+    failures, still_held = put_back(moved, discard)
+    keep = bool(still_held)
+    if keep:
+        try:
+            record_holding(held, [e for e in entries if e[0] in still_held], "retained", failures)
+        except Exception as error:
+            failures.append(("recovery record", error))
+    else:
+        try:
+            unexpected = sorted(set(os.listdir(held)) - {RECOVERY_RECORD})
+            if unexpected:
+                raise RuntimeError(f"unexpected entries {unexpected}")
+            (held / RECOVERY_RECORD).unlink(missing_ok=True)
+            held.rmdir()
+        except Exception as error:
+            failures.append(("holding directory", error))
+            keep = True
+    if failures:
+        summary = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)
+        where = f" Kept {held} for the operator, see {RECOVERY_RECORD} there." if keep else ""
+        raise CopiedStoresNotRestored(f"copied-store cleanup failed: {summary}.{where}", failures,
+                                      held if keep else None) from (failure or failures[0][1])
+    if failure is not None:
+        raise failure
 
 
 def check_case(home, workers, mode, baseline=None):
@@ -434,6 +511,15 @@ def check_predecessors(home, workers, previous_coven, previous_psyche):
                      preservedDatabases=sorted(before))
 
 
+@contextmanager
+def scratch_home(coven, psyche, parent="/tmp"):
+    """Yield a fresh disposable home. The scratch directory, but no held original, is deleted at exit."""
+    with tempfile.TemporaryDirectory(prefix="p123-", dir=parent) as scratch:
+        live = Path(scratch).resolve() / "live"
+        live.mkdir(mode=0o700)
+        yield fixture.Home(live, coven, psyche)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("coven", "psyche", "digest", "verifier"):
@@ -448,10 +534,7 @@ def main():
         parser.error("qualification requires enabled Python assertions")
     workers = {"digest": args.digest, "verifier": args.verifier}
     protected.report("binary-identities", sha256={k:fixture.digest(v) for k,v in vars(args).items() if isinstance(v,Path)})
-    with tempfile.TemporaryDirectory(prefix="p123-", dir="/tmp") as scratch:
-        live = Path(scratch).resolve() / "live"
-        live.mkdir(mode=0o700)
-        home = fixture.Home(live, args.coven, args.psyche)
+    with scratch_home(args.coven, args.psyche) as home:
         home.setup()
         if args.case == "rollback":
             check_predecessors(home, workers, args.previous_coven, args.previous_psyche)

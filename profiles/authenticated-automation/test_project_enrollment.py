@@ -1,28 +1,45 @@
 """Exercise the installed fixture's capability boundary without a live daemon."""
 
+from contextlib import contextmanager
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import qualify_installed as fixture
+import qualify_protected_close as close
 from qualify_protected_close import copied_home
+
+PROFILE = Path(__file__).resolve().parent
+STORES = ("home", "user", "data")
+CASES = [(backup, key) for backup in (False, True) for key in STORES]
 
 
 def health(**capabilities):
     return json.dumps(dict(ok=True, apiVersion="coven.daemon.v1", capabilities=capabilities)).encode()
 
 
+def scratch_layout(test):
+    """Mirror the CLI: a disposable scratch directory holding the live home, inside a private parent."""
+    temp = tempfile.TemporaryDirectory()
+    test.addCleanup(temp.cleanup)
+    outer = Path(temp.name).resolve()
+    scratch = outer / "scratch"
+    scratch.mkdir(mode=0o700)
+    root = scratch / "live"
+    root.mkdir(mode=0o700)
+    return outer, fixture.Home(root, Path("/fixture/coven"), Path("/fixture/psyche"))
+
+
 class ProjectEnrollment(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name).resolve() / "live"
-        root.mkdir(mode=0o700)
-        self.home = fixture.Home(root, Path("/fixture/coven"), Path("/fixture/psyche"))
+        _, self.home = scratch_layout(self)
         invocation = patch.object(fixture, "invoke")
         self.invoke = invocation.start()
         self.addCleanup(invocation.stop)
@@ -100,5 +117,362 @@ class ProjectEnrollment(unittest.TestCase):
         self.assertFalse(any("create" in c.args[0] for c in self.invoke.call_args_list))
 
 
+class Stores:
+    """Synthetic originals, an optional matched backup and distinct working-copy markers."""
+
+    def __init__(self, test, backup):
+        self.test = test
+        self.outer, self.home = scratch_layout(test)
+        self.scratch = self.home.root.parent
+        self.identity = {}
+        for key in STORES:
+            nested = self.store(key) / "nested"
+            nested.mkdir(mode=0o700)
+            (nested / "marker").write_bytes(b"original-" + key.encode())
+            self.identity[key] = self.store(key).lstat()
+        self.backup = None
+        if backup:
+            self.backup = self.scratch / "pre-opt-in"
+            shutil.copytree(self.home.root, self.backup)
+            for key in STORES:
+                (self.backup / self.store(key).name / "nested" / "marker").write_bytes(b"backup-" + key.encode())
+
+    def store(self, key):
+        return getattr(self.home, key)
+
+    def marker(self, key):
+        return self.store(key) / "nested" / "marker"
+
+    def run(self, body=None):
+        """Modify every working copy, check the checkout, then run an optional body."""
+        test = self.test
+        with copied_home(self.home, self.backup):
+            for key in STORES:
+                seed = b"backup-" if self.backup else b"original-"
+                test.assertEqual(self.marker(key).read_bytes(), seed + key.encode())
+                test.assertFalse(os.path.samestat(self.store(key).lstat(), self.identity[key]))
+                self.marker(key).write_bytes(b"modified-" + key.encode())
+            test.assertTrue(os.path.samestat(self.home.project.lstat(), self.home.project_stat))
+            if body:
+                body()
+
+    def assert_restored(self, keys=STORES):
+        for key in keys:
+            self.test.assertTrue(os.path.samestat(self.store(key).lstat(), self.identity[key]), key)
+            self.test.assertEqual(self.marker(key).read_bytes(), b"original-" + key.encode(), key)
+        self.test.assertTrue(os.path.samestat(self.home.project.lstat(), self.home.project_stat))
+
+    def held(self):
+        return sorted(self.outer.glob("psyche-copied-home-*"))
+
+    def leftovers(self):
+        expected = {self.outer: {"scratch"}, self.scratch: {"live", "pre-opt-in"},
+                    self.home.root: {"coven", "home", "project", "data"}}
+        return sorted(str(p) for parent, names in expected.items() if parent.exists()
+                      for p in parent.iterdir() if p.name not in names)
+
+    def scratch_cleanup(self):
+        """What the CLI's outer TemporaryDirectory does at exit."""
+        shutil.rmtree(self.scratch)
+
+    def assert_retained(self, error, key):
+        """The sole original of ``key`` survives the scratch cleanup, privately and with a recovery record."""
+        test, name = self.test, self.store(key).name
+        held = error.held
+        test.assertEqual(self.held(), [held])
+        test.assertTrue(os.path.samestat((held / name).lstat(), self.identity[key]))
+        test.assertEqual((held / name / "nested" / "marker").read_bytes(), b"original-" + key.encode())
+        record = json.loads((held / close.RECOVERY_RECORD).read_text())
+        test.assertEqual(record["status"], "retained")
+        test.assertEqual(record["originals"], {name: str(self.store(key))})
+        if os.name != "nt":
+            test.assertEqual(stat.S_IMODE(held.stat().st_mode), 0o700)
+            test.assertEqual(stat.S_IMODE((held / close.RECOVERY_RECORD).stat().st_mode), 0o600)
+        self.scratch_cleanup()
+        test.assertEqual((held / name / "nested" / "marker").read_bytes(), b"original-" + key.encode())
+
+
+@contextmanager
+def fault(kind, match, partial=None):
+    """Fail the first matching rename, rmtree or copytree after an optional partial effect."""
+    fired = []
+    owner, real = (Path, Path.rename) if kind == "rename" else (shutil, getattr(shutil, kind))
+
+    def injected(*args, **kwargs):
+        if not fired and match(*args):
+            fired.append(args)
+            if partial:
+                partial(*args)
+            raise OSError(f"synthetic {kind} failure")
+        return real(*args, **kwargs)
+
+    with patch.object(owner, kind, injected):
+        yield fired
+
+
+def is_held(path):
+    return Path(path).parent.name.startswith("psyche-copied-home-")
+
+
+def is_discard(path):
+    return Path(path).parent.name.startswith("copied-home-discard-")
+
+
+def contains_copy(stores, key):
+    """Match removal of the working copy itself or of a directory that holds it."""
+    name = stores.store(key).name
+    return lambda path, *_: Path(path) == stores.store(key) or (
+        Path(path).parent == stores.scratch and (Path(path) / name).is_dir())
+
+
+class CopiedStoreCleanup(unittest.TestCase):
+    """Every cleanup boundary of copied_home, for each store, with and without a matched backup."""
+
+    def test_normal_exit_restores_originals_without_leftovers(self):
+        for backup in (False, True):
+            with self.subTest(backup=backup):
+                stores = Stores(self, backup)
+
+                def body():
+                    # While copies are in use, an interrupted run leaves a labelled private holding directory.
+                    (held,) = stores.held()
+                    record = json.loads((held / close.RECOVERY_RECORD).read_text())
+                    self.assertEqual(record["status"], "holding")
+                    self.assertEqual(record["originals"], {stores.store(k).name: str(stores.store(k)) for k in STORES})
+                    self.assertEqual(sorted(p.name for p in held.iterdir()),
+                                     sorted([close.RECOVERY_RECORD, "coven", "home", "data"]))
+                    if os.name != "nt":
+                        self.assertEqual(stat.S_IMODE(held.stat().st_mode), 0o700)
+
+                stores.run(body)
+                stores.assert_restored()
+                self.assertEqual(stores.held(), [])
+                self.assertEqual(stores.leftovers(), [])
+
+    def test_failure_in_the_case_is_reraised_unchanged(self):
+        stores = Stores(self, False)
+        failure = AssertionError("case failed")
+
+        def body():
+            raise failure
+
+        with self.assertRaises(AssertionError) as raised:
+            stores.run(body)
+        self.assertIs(raised.exception, failure)
+        stores.assert_restored()
+        self.assertEqual((stores.held(), stores.leftovers()), ([], []))
+
+    def test_interrupted_copy_at_each_position_restores_every_original(self):
+        for backup, key in CASES:
+            with self.subTest(backup=backup, store=key):
+                stores = Stores(self, backup)
+
+                def partial(source, destination, *_):
+                    Path(destination).mkdir(mode=0o700)
+                    (Path(destination) / "partial").write_bytes(b"partial")
+
+                with fault("copytree", lambda s, d, *_: Path(d) == stores.store(key), partial) as fired:
+                    with self.assertRaisesRegex(OSError, "synthetic copytree"):
+                        stores.run(lambda: self.fail("case ran after a failed copy"))
+                self.assertTrue(fired)
+                stores.assert_restored()
+                self.assertEqual((stores.held(), stores.leftovers()), ([], []))
+
+    def test_failed_removal_of_a_partly_removed_copy_keeps_every_original(self):
+        for backup, key in CASES:
+            with self.subTest(backup=backup, store=key):
+                stores = Stores(self, backup)
+
+                def partial(path, *_):
+                    copy = Path(path) if Path(path) == stores.store(key) else Path(path) / stores.store(key).name
+                    (copy / "nested" / "marker").unlink()
+
+                with fault("rmtree", contains_copy(stores, key), partial) as fired:
+                    with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                        stores.run()
+                self.assertTrue(fired)
+                stores.assert_restored()
+                self.assertIsNone(raised.exception.held)
+                self.assertEqual(stores.held(), [])
+                self.assertIn("working copies", str(raised.exception))
+                # Only disposable copies stayed behind, inside the scratch the caller removes.
+                stores.scratch_cleanup()
+                self.assertEqual(list(stores.outer.iterdir()), [])
+
+    def test_failed_restore_keeps_the_original_outside_the_scratch(self):
+        for backup, key in CASES:
+            with self.subTest(backup=backup, store=key):
+                stores = Stores(self, backup)
+                name = stores.store(key).name
+                with fault("rename", lambda s, d: is_held(s) and Path(s).name == name) as fired:
+                    with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                        stores.run()
+                self.assertTrue(fired)
+                self.assertFalse(os.path.lexists(stores.store(key)))
+                stores.assert_restored([k for k in STORES if k != key])
+                stores.assert_retained(raised.exception, key)
+
+    def test_failed_move_of_the_working_copy_keeps_the_original(self):
+        for backup, key in CASES:
+            with self.subTest(backup=backup, store=key):
+                stores = Stores(self, backup)
+                target = stores.store(key)
+                with fault("rename", lambda s, d: Path(s) == target and is_discard(d)) as fired:
+                    with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                        stores.run()
+                self.assertTrue(fired)
+                self.assertEqual((target / "nested" / "marker").read_bytes(), b"modified-" + key.encode())
+                stores.assert_restored([k for k in STORES if k != key])
+                stores.assert_retained(raised.exception, key)
+
+    def test_combined_failures_keep_the_case_failure_and_every_cleanup_failure(self):
+        stores = Stores(self, True)
+        failure = AssertionError("case failed")
+
+        def body():
+            raise failure
+
+        with fault("rename", lambda s, d: is_held(s) and Path(s).name == stores.home.data.name) as restore:
+            with fault("rmtree", lambda path, *_: Path(path).name.startswith("copied-home-discard-")) as removal:
+                with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                    stores.run(body)
+        self.assertTrue(restore and removal)
+        self.assertIs(raised.exception.__cause__, failure)
+        self.assertEqual([name for name, _ in raised.exception.failures], [stores.home.data.name, "working copies"])
+        stores.assert_restored(["home", "user"])
+        stores.assert_retained(raised.exception, "data")
+
+    def test_replaced_original_is_never_restored(self):
+        stores = Stores(self, False)
+
+        def body():
+            (held,) = stores.held()
+            original = held / stores.home.user.name
+            original.rename(held / "moved")
+            original.mkdir(mode=0o700)
+
+        with self.assertRaisesRegex(close.CopiedStoresNotRestored, "held original was replaced") as raised:
+            stores.run(body)
+        self.assertEqual(stores.marker("user").read_bytes(), b"modified-user")
+        stores.assert_restored(["home", "data"])
+        self.assertEqual(stores.held(), [raised.exception.held])
+
+    def test_unexpected_entry_keeps_the_holding_directory(self):
+        stores = Stores(self, False)
+
+        def body():
+            (held,) = stores.held()
+            (held / "stray").write_bytes(b"stray")
+
+        with self.assertRaisesRegex(close.CopiedStoresNotRestored, "unexpected entries") as raised:
+            stores.run(body)
+        stores.assert_restored()
+        self.assertEqual(stores.held(), [raised.exception.held])
+        self.assertEqual((raised.exception.held / "stray").read_bytes(), b"stray")
+
+    def test_replacement_link_is_moved_without_following_it(self):
+        stores = Stores(self, False)
+        outside = stores.outer / "outside"
+        outside.mkdir(mode=0o700)
+        (outside / "sentinel").write_bytes(b"untouched")
+
+        def body():
+            shutil.rmtree(stores.home.data)
+            try:
+                stores.home.data.symlink_to(outside, target_is_directory=True)
+            except OSError as error:  # Windows without symlink privilege
+                self.skipTest(f"symbolic links unavailable: {error}")
+
+        stores.run(body)
+        stores.assert_restored()
+        self.assertEqual((outside / "sentinel").read_bytes(), b"untouched")
+
+    def test_conflicting_destination_is_never_overwritten(self):
+        stores = Stores(self, False)
+        target = stores.home.user
+
+        real = Path.rename
+        reappear_done = []
+
+        def rename(source, destination):
+            result = real(source, destination)
+            if Path(source) == target and is_discard(destination) and not reappear_done:
+                reappear_done.append(True)
+                target.mkdir(mode=0o700)
+                (target / "intruder").write_bytes(b"intruder")
+            return result
+
+        with patch.object(Path, "rename", rename):
+            with self.assertRaisesRegex(close.CopiedStoresNotRestored, "working copy reappeared") as raised:
+                stores.run()
+        self.assertTrue(reappear_done)
+        self.assertEqual((target / "intruder").read_bytes(), b"intruder")
+        stores.assert_restored(["home", "data"])
+        stores.assert_retained(raised.exception, "user")
+
+
+DRIVER = """
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import qualify_protected_close as close
+outer, label = Path(sys.argv[2]), sys.argv[3]
+with close.scratch_home(Path("/fixture/coven"), Path("/fixture/psyche"), parent=outer) as home:
+    for store in (home.home, home.user, home.data):
+        (store / "marker").write_text(label + "-" + store.name)
+    real = Path.rename
+    def rename(source, destination):
+        if label == "failed" and source.name == home.data.name and source.parent.name.startswith("psyche-copied-home-"):
+            raise OSError("synthetic restore failure")
+        return real(source, destination)
+    with patch.object(Path, "rename", rename), close.copied_home(home):
+        print(json.dumps({"copy": (home.data / "marker").read_text()}), flush=True)
+        (home.data / "marker").write_text("modified")
+    print(json.dumps({"verified": True}), flush=True)
+"""
+
+
+class CopiedStoreProcess(unittest.TestCase):
+    """Run through the CLI's own scratch lifetime in a separate interpreter."""
+
+    def run_driver(self, outer, label):
+        return subprocess.run([sys.executable, "-B", "-c", DRIVER, str(PROFILE), str(outer), label],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_failed_run_exits_nonzero_and_keeps_a_usable_original_after_exit(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        outer = Path(temp.name).resolve()
+        failed = self.run_driver(outer, "failed")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertNotIn("verified", failed.stdout)
+        self.assertIn("CopiedStoresNotRestored", failed.stderr)
+        (held,) = [p for p in outer.iterdir()]
+        self.assertTrue(held.name.startswith("psyche-copied-home-"))
+        self.assertEqual(sorted(p.name for p in held.iterdir()), sorted([close.RECOVERY_RECORD, "data"]))
+        self.assertEqual((held / "data" / "marker").read_text(), "failed-data")
+        record = json.loads((held / close.RECOVERY_RECORD).read_text())
+        self.assertEqual((record["status"], list(record["originals"])), ("retained", ["data"]))
+        self.assertIn(str(held), failed.stderr)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(held.stat().st_mode), 0o700)
+        before = (held / "data" / "marker").stat()
+
+        fresh = self.run_driver(outer, "fresh")
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        self.assertEqual([json.loads(line) for line in fresh.stdout.splitlines()],
+                         [{"copy": "fresh-data"}, {"verified": True}])
+        self.assertEqual(list(outer.iterdir()), [held])
+        self.assertTrue(os.path.samestat((held / "data" / "marker").stat(), before))
+        self.assertEqual((held / "data" / "marker").read_text(), "failed-data")
+
+        # Documented disposal once the operator has what they need.
+        shutil.rmtree(held)
+        self.assertEqual(list(outer.iterdir()), [])
+
+
 if __name__ == "__main__":
-    unittest.main()
+    # Older unittest releases report an empty run as success.
+    result = unittest.main(exit=False).result
+    sys.exit(0 if result.wasSuccessful() and result.testsRun else 1)
