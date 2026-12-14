@@ -5,10 +5,11 @@
 //! environment variable and take the no-op path.
 
 use serde::Deserialize;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -57,7 +58,7 @@ fn hold(directory: &Path, point: &str, limit: Duration) -> io::Result<()> {
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
-        || metadata.permissions().mode() & 0o777 != 0o700
+        || !private(&metadata)
         || directory.canonicalize()? != directory
     {
         return Err(io::Error::new(
@@ -90,6 +91,16 @@ fn hold(directory: &Path, point: &str, limit: Duration) -> io::Result<()> {
     fs::remove_file(release)
 }
 
+#[cfg(unix)]
+fn private(metadata: &fs::Metadata) -> bool {
+    metadata.permissions().mode() & 0o777 == 0o700
+}
+
+#[cfg(not(unix))]
+fn private(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
 fn known(point: &str) -> bool {
     matches!(
         point,
@@ -101,7 +112,7 @@ fn marker(directory: &Path, point: &str, state: &str) -> PathBuf {
     directory.join(format!("{point}.{state}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::mpsc;
