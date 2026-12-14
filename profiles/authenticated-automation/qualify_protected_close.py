@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import copy
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -163,11 +164,42 @@ class CopiedStoresNotRestored(RuntimeError):
 
 
 def record_holding(held, entries, status, failures=()):
-    fixture.write_private(held / RECOVERY_RECORD, json.dumps({
+    # Replace the record only once the new one is complete, so a failed write
+    # leaves the last usable record in place.
+    pending = held / (RECOVERY_RECORD + ".pending")
+    fixture.write_private(pending, json.dumps({
         "status": status, "pid": os.getpid(),
         "originals": {name: str(path) for name, path in entries},
         "failures": [f"{name}: {type(error).__name__}: {error}" for name, error in failures],
     }, indent=2, sort_keys=True) + "\n")
+    os.replace(pending, held / RECOVERY_RECORD)
+
+
+def rename_noreplace(source, destination):
+    """Rename atomically, raising instead of replacing anything at ``destination``.
+
+    A plain POSIX rename silently replaces an empty directory that a lingering
+    writer recreated after the last check. Where no atomic form exists, fail so
+    the caller keeps the original held.
+    """
+    if os.name == "nt":
+        os.rename(source, destination)  # Windows never replaces an existing destination.
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    paths = (os.fsencode(source), os.fsencode(destination))
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        call = libc.renamex_np
+        call.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = call(*paths, 0x4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        call = libc.renameat2
+        call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = call(-100, paths[0], -100, paths[1], 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(f"no atomic no-replace rename on {sys.platform}")
+    if result != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(source), None, str(destination))
 
 
 def put_back(moved, discard):
@@ -183,7 +215,7 @@ def put_back(moved, discard):
                 directory.rename(discard / directory.name)
             if os.path.lexists(directory):
                 raise RuntimeError("working copy reappeared")
-            original.rename(directory)
+            rename_noreplace(original, directory)
         except Exception as error:
             failures.append((directory.name, error))
             still_held.append(directory.name)
@@ -212,8 +244,10 @@ def copied_home(home, backup=None):
         record_holding(held, entries, "holding")
         for directory in stores:
             original = held / directory.name
+            # A rename keeps the identity, so take it first: once moved, the store is always tracked.
+            identity = directory.lstat()
             directory.rename(original)
-            moved.append((directory, original, original.lstat()))
+            moved.append((directory, original, identity))
             shutil.copytree(backup / directory.name if backup else original, directory)
         yield
     except BaseException as error:
@@ -235,6 +269,10 @@ def copied_home(home, backup=None):
         except Exception as error:
             failures.append(("holding directory", error))
             keep = True
+            try:
+                record_holding(held, [], "retained", failures)
+            except Exception as record_error:
+                failures.append(("recovery record", record_error))
     if failures:
         summary = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)
         where = f" Kept {held} for the operator, see {RECOVERY_RECORD} there." if keep else ""

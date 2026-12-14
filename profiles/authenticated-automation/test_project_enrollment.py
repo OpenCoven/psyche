@@ -1,6 +1,6 @@
 """Exercise the installed fixture's capability boundary without a live daemon."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import shutil
@@ -107,14 +107,27 @@ class ProjectEnrollment(unittest.TestCase):
             self.assertTrue(os.path.samestat(home.project.stat(), home.project_stat))
         self.assertEqual(store.read_bytes(), b"after")
 
-    def test_replaced_checkout_is_never_enrolled(self):
+    def assert_replacement_refused(self, replace):
         home = self.home
         home.project.rename(home.root / "original")
-        home.project.symlink_to(home.user, target_is_directory=True)
+        replace(home.project)
         self.invoke.return_value = health(projectsV1=True)
         with self.assertRaises(RuntimeError):
             home.enroll_project()
         self.assertFalse(any("create" in c.args[0] for c in self.invoke.call_args_list))
+
+    def test_replaced_checkout_is_never_enrolled(self):
+        # An ordinary directory needs no special privilege, so this runs everywhere.
+        self.assert_replacement_refused(lambda path: path.mkdir(mode=0o700))
+
+    def test_replacement_link_checkout_is_never_enrolled(self):
+        def link(path):
+            try:
+                path.symlink_to(self.home.user, target_is_directory=True)
+            except OSError as error:  # Windows without symlink privilege
+                self.skipTest(f"symbolic links unavailable: {error}")
+
+        self.assert_replacement_refused(link)
 
 
 class Stores:
@@ -194,19 +207,29 @@ class Stores:
 
 @contextmanager
 def fault(kind, match, partial=None):
-    """Fail the first matching rename, rmtree or copytree after an optional partial effect."""
+    """Fail the first matching rename, rmtree or copytree after an optional partial effect.
+
+    A rename fault covers both ordinary renames and the no-replace restore.
+    """
     fired = []
-    owner, real = (Path, Path.rename) if kind == "rename" else (shutil, getattr(shutil, kind))
+    if kind == "rename":
+        targets = [(Path, "rename"), (close, "rename_noreplace")]
+    else:
+        targets = [(shutil, kind)]
 
-    def injected(*args, **kwargs):
-        if not fired and match(*args):
-            fired.append(args)
-            if partial:
-                partial(*args)
-            raise OSError(f"synthetic {kind} failure")
-        return real(*args, **kwargs)
+    def wrap(real):
+        def injected(*args, **kwargs):
+            if not fired and match(*args):
+                fired.append(args)
+                if partial:
+                    partial(*args)
+                raise OSError(f"synthetic {kind} failure")
+            return real(*args, **kwargs)
+        return injected
 
-    with patch.object(owner, kind, injected):
+    with ExitStack() as stack:
+        for owner, name in targets:
+            stack.enter_context(patch.object(owner, name, wrap(getattr(owner, name))))
         yield fired
 
 
@@ -369,6 +392,113 @@ class CopiedStoreCleanup(unittest.TestCase):
         stores.assert_restored()
         self.assertEqual(stores.held(), [raised.exception.held])
         self.assertEqual((raised.exception.held / "stray").read_bytes(), b"stray")
+        record = json.loads((raised.exception.held / close.RECOVERY_RECORD).read_text())
+        self.assertEqual((record["status"], record["originals"]), ("retained", {}))
+        self.assertIn("unexpected entries", record["failures"][0])
+
+    def test_failed_holding_directory_removal_records_that_nothing_is_held(self):
+        stores = Stores(self, False)
+        real = Path.rmdir
+
+        def rmdir(path, *args):
+            if Path(path).name.startswith("psyche-copied-home-"):
+                raise OSError("synthetic rmdir failure")
+            return real(path, *args)
+
+        with patch.object(Path, "rmdir", rmdir):
+            with self.assertRaisesRegex(close.CopiedStoresNotRestored, "holding directory") as raised:
+                stores.run()
+        stores.assert_restored()
+        held = raised.exception.held
+        self.assertEqual(stores.held(), [held])
+        record = json.loads((held / close.RECOVERY_RECORD).read_text())
+        self.assertEqual((record["status"], record["originals"]), ("retained", {}))
+        self.assertIn("synthetic rmdir failure", record["failures"][0])
+
+    def test_failed_record_update_keeps_the_last_usable_record(self):
+        stores = Stores(self, False)
+        name = stores.home.data.name
+        real = Path.write_text
+        broken = []
+
+        def write_text(path, text, *args, **kwargs):
+            if '"retained"' in text and not broken:
+                broken.append(path)
+                real(path, text[: len(text) // 2], *args, **kwargs)  # a full disk after truncation
+                raise OSError("synthetic write failure")
+            return real(path, text, *args, **kwargs)
+
+        with fault("rename", lambda s, d: is_held(s) and Path(s).name == name) as fired:
+            with patch.object(Path, "write_text", write_text):
+                with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                    stores.run()
+        self.assertTrue(fired and broken)
+        self.assertEqual([n for n, _ in raised.exception.failures], [name, "recovery record"])
+        held = raised.exception.held
+        record = json.loads((held / close.RECOVERY_RECORD).read_text())
+        self.assertEqual(record["status"], "holding")
+        self.assertEqual(record["originals"][name], str(stores.home.data))
+        self.assertTrue(os.path.samestat((held / name).lstat(), stores.identity["data"]))
+        stores.assert_restored(["home", "user"])
+
+    def test_store_identity_is_taken_before_the_move(self):
+        for key in STORES:
+            with self.subTest(store=key):
+                stores = Stores(self, False)
+                name = stores.store(key).name
+                real = Path.lstat
+                fired = []
+
+                def lstat(path, *args, **kwargs):
+                    if not fired and Path(path).name == name:
+                        fired.append(path)
+                        raise OSError("synthetic lstat failure")
+                    return real(path, *args, **kwargs)
+
+                with patch.object(Path, "lstat", lstat):
+                    with self.assertRaisesRegex(OSError, "synthetic lstat failure"):
+                        stores.run(lambda: self.fail("case ran after a failed move"))
+                self.assertTrue(fired)
+                stores.assert_restored()
+                self.assertEqual((stores.held(), stores.leftovers()), ([], []))
+
+    def test_no_replace_rename_refuses_an_existing_destination(self):
+        outer, _ = scratch_layout(self)
+        source, destination = outer / "source", outer / "destination"
+        source.mkdir(mode=0o700)
+        (source / "marker").write_bytes(b"source")
+        destination.mkdir(mode=0o700)
+        identity = destination.lstat()
+        with self.assertRaises(OSError):
+            close.rename_noreplace(source, destination)
+        self.assertEqual((source / "marker").read_bytes(), b"source")
+        self.assertTrue(os.path.samestat(destination.lstat(), identity))
+        self.assertEqual(list(destination.iterdir()), [])
+        close.rename_noreplace(source, outer / "fresh")
+        self.assertEqual((outer / "fresh" / "marker").read_bytes(), b"source")
+        self.assertFalse(source.exists())
+
+    def test_recreated_destination_is_never_replaced(self):
+        stores = Stores(self, False)
+        target = stores.home.user
+        real = close.rename_noreplace
+        recreated = []
+
+        def rename_noreplace(source, destination):
+            if Path(destination) == target and not recreated:
+                # A lingering writer recreates the path after the last existence check.
+                target.mkdir(mode=0o700)
+                recreated.append(target.lstat())
+            return real(source, destination)
+
+        with patch.object(close, "rename_noreplace", rename_noreplace):
+            with self.assertRaises(close.CopiedStoresNotRestored) as raised:
+                stores.run()
+        self.assertTrue(recreated)
+        self.assertTrue(os.path.samestat(target.lstat(), recreated[0]))
+        self.assertEqual(list(target.iterdir()), [])
+        stores.assert_restored(["home", "data"])
+        stores.assert_retained(raised.exception, "user")
 
     def test_replacement_link_is_moved_without_following_it(self):
         stores = Stores(self, False)
@@ -421,12 +551,14 @@ outer, label = Path(sys.argv[2]), sys.argv[3]
 with close.scratch_home(Path("/fixture/coven"), Path("/fixture/psyche"), parent=outer) as home:
     for store in (home.home, home.user, home.data):
         (store / "marker").write_text(label + "-" + store.name)
-    real = Path.rename
-    def rename(source, destination):
-        if label == "failed" and source.name == home.data.name and source.parent.name.startswith("psyche-copied-home-"):
-            raise OSError("synthetic restore failure")
-        return real(source, destination)
-    with patch.object(Path, "rename", rename), close.copied_home(home):
+    def failing(real):
+        def rename(source, destination):
+            if label == "failed" and source.name == home.data.name and source.parent.name.startswith("psyche-copied-home-"):
+                raise OSError("synthetic restore failure")
+            return real(source, destination)
+        return rename
+    with patch.object(Path, "rename", failing(Path.rename)), \
+            patch.object(close, "rename_noreplace", failing(close.rename_noreplace)), close.copied_home(home):
         print(json.dumps({"copy": (home.data / "marker").read_text()}), flush=True)
         (home.data / "marker").write_text("modified")
     print(json.dumps({"verified": True}), flush=True)
