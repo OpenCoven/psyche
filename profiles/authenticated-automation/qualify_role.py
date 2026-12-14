@@ -37,6 +37,7 @@ RESTRICTIONS = {"digest": "unrestricted", "verifier": "unrestricted"}
 
 class RoleLane:
     expectation = None
+    extension = EXTENSION
     profile = PROFILE
 
     def command(self, op, **fields):

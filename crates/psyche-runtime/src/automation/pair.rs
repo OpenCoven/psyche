@@ -58,6 +58,8 @@ pub(super) struct RoleCatalogConfiguration {
     enrollment: Value,
     digest_executable: PathBuf,
     verifier_executable: PathBuf,
+    #[serde(default)]
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 /// An owner role-catalog enrollment, ready for the two-lane executor.
@@ -101,7 +103,7 @@ impl RoleCatalogConfiguration {
                 enrollment,
                 digest_executable: self.digest_executable,
                 verifier_executable: self.verifier_executable,
-                qualification_gate: None,
+                qualification_gate: self.qualification_gate,
             },
         })
     }

@@ -8,9 +8,33 @@ import unittest
 from unittest.mock import patch
 
 import qualify_role as role
+import qualify_stop as stop
 
 
 class RoleStopGate(unittest.TestCase):
+    def test_role_gate_uses_the_role_catalog_extension(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "config.toml"
+            config.write_text('schema_version = "psyche.config.v1"\n')
+
+            class Home:
+                def __init__(self):
+                    self.cfg = config
+                    self.root = root
+
+            home = Home()
+            gate = stop.QualificationGate(home, "before")
+            gate.install(home, role.RoleLane())
+
+            written = config.read_text()
+            self.assertIn(
+                f'[extensions."{role.EXTENSION}".qualificationGate]', written
+            )
+            self.assertNotIn(
+                f'[extensions."{role.pair.EXTENSION}".qualificationGate]', written
+            )
+
     def test_every_stop_case_installs_and_passes_its_gate(self):
         for case in ("before", "between", "race"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
