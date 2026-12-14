@@ -174,10 +174,27 @@ impl Pairs {
     }
 }
 
-/// Bounded challenge/response transport. It carries one challenge frame to the live
-/// producer and returns its one signed reply, which is verified before any reservation or
-/// worker assignment.
-pub type LiveExchange = fn(&Value) -> Result<Vec<u8>, Error>;
+/// Bounded challenge/response transport to the live producer.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveExchange {
+    /// Carries one challenge frame and returns the producer's one signed reply, which is
+    /// verified before any reservation or worker assignment.
+    pub ask: fn(&Value) -> Result<Vec<u8>, Error>,
+    /// Returns, without waiting, a line the producer sent unasked while a worker runs: only
+    /// a signed stop of that worker is accepted (#99 row 15).
+    pub listen: fn() -> Listen,
+}
+
+/// What [`LiveExchange::listen`] found.
+#[derive(Debug)]
+pub enum Listen {
+    /// One complete line, at most 8192 bytes.
+    Line(Vec<u8>),
+    /// Nothing has arrived yet.
+    Quiet,
+    /// The producer closed its side. No stop can follow.
+    Closed,
+}
 
 fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).map_err(|_| Error::Host)
@@ -365,7 +382,7 @@ fn process(
                 return Err(Error::Live);
             };
             let challenge = Challenge::new()?;
-            let raw = exchange(&challenge.frame())?;
+            let raw = (exchange.ask)(&challenge.frame())?;
             let permit = challenge.answer(packet, &raw, OffsetDateTime::now_utc())?;
             live = Some(exchange);
             store::reserve(dir, &assoc, permit.bytes(), |ms| {
@@ -485,6 +502,12 @@ fn process(
         return match &action {
             Action::Events(_) if reservation.receipt.is_some() => Err(Error::Host),
             Action::Events(query) => event_page(query, id, events::Committed::Reservation),
+            // A worker terminated under a verified producer stop is reported from its
+            // committed row on every read. It is never a result and never a receipt.
+            _ if lanes(packet) && packet.role_review().is_none() => {
+                Ok(pair::terminated(dir, id, &assoc, packet)?
+                    .unwrap_or_else(|| uncertain(&reservation)))
+            }
             _ => Ok(uncertain(&reservation)),
         };
     };

@@ -115,6 +115,22 @@ cargo build --locked -p psyche-cli --example psyche-fault-worker
 cargo test --locked -p psyche-cli --test automation admission
 ```
 
+## Stop a running worker
+
+While an admitted pair worker runs, Coven may stop it after an owner stop has committed (#99 row 15). It writes one line on the same channel, unasked. The line is a `coven.psyche.worker-stop.v1` permit, signed by the dispatch-authority key in its own signature domain, `opencoven:coven-psyche-worker-stop:v1`. The permit repeats the worker admission permit's issuer, audience, attempt, invocation key and digest, binding digest and request digest, and names the execution, role and assignment digest, the nonce of that worker's own `worker_admission_challenge` and the issuance time. It has no dependency field. It expires like the admission permit.
+
+Psyche reads the channel while the worker runs. A permit for exactly the running worker kills it, waits for its exit and commits one row in `automation-pair-host.sqlite3`: execution, role, assignment, the exit observation (the stop permit's digest, exit code and signal) and the time. Psyche then reports:
+
+```json
+{"status":"worker_terminated","executionId":"psyche-execution:<ULID>","role":"digest","assignmentDigest":"sha256:<hex>"}
+```
+
+The process exits with code 4, like `indeterminate`. A termination is never a result and never a receipt. After a digest termination the verifier is never admitted. Replay, `lookup` and `adopt` with `allowFresh = false` report the same four fields from the row and enter nothing.
+
+Any other line while the worker runs kills it as an unexpected exchange. That includes the admission permit sent again, a worker-admission signature, another role, assignment or execution, a wrong nonce and an expired permit. The execution then stays `indeterminate` with no row. Once the worker's terminal frame has been read, Psyche reads nothing more for that worker, so a result committed before the stop wins. The ledger enforces this: a result and a termination for the same worker exclude each other.
+
+The first termination moves the worker ledger from `user_version` 1 to 2 in its own transaction. It adds the `terminations` table and two exclusion triggers, `terminations_after_result` and `results_after_termination`. Ledgers that never record a termination stay at version 1. An earlier Psyche cannot open a version 2 ledger. Its `lookup`, `adopt` and `pair-host-count` exit 5 with `{"status":"storage_unavailable"}` and leave the ledger unchanged, so roll back from an isolated pre-upgrade backup. On that backup the earlier reader returns the original `indeterminate` execution. An earlier Coven does not start on a store that recorded a termination. No ID prefix, record, digest or denial code changes.
+
 ## Compatibility and rollback
 
 Existing operator commands and the main Psyche database continue to use their original schemas. The exchange creates two version-1 adjuncts under the private `data_dir`, `automation.sqlite3` and `automation-host.sqlite3`. Initialization is transactional. Unknown schema versions, foreign tables, incomplete schemas and mismatched commitments fail closed. Set `allowFresh = false` to stop new reservations while retaining the read paths. Stop both programs before taking a consistent backup of both adjuncts, their SQLite sidecars, the producer store and the owner trust configuration. Restore a matched checkpoint into a new private data directory. Preserve indeterminate attempts for reconciliation.
