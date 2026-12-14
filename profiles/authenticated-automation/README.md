@@ -375,7 +375,7 @@ Add `--expectation mismatch` on a pair that implements the outcome profile to ho
 
 ## Qualify an owner stop on the installed pair
 
-`qualify_stop.py` sends the owner's `coven.automations.attempt.cancel.v1` for the exact attempt at three points of a live pair execution. It needs a pair that implements worker admission, and it is macOS only like the runners above. It holds each point from its own process with a signal or a SQLite write lock on the worker ledger. The binaries run unmodified and the runner grants nothing.
+`qualify_stop.py` sends the owner's `coven.automations.attempt.cancel.v1` for the exact attempt at three points of a live pair execution. It needs a pair that implements worker admission, and it is macOS only like the runners above. After advertising the ordinary owner enrollment, the runner adds one qualification checkpoint to that disposable profile's private configuration. The runtime records a marker in a fresh mode-0700 directory and waits for the runner's release before issuing the host challenge, after retaining the digest entry, or before retaining the verifier result. The checkpoint can only delay or fail the local consumer; it cannot grant authority, alter a protocol frame or synthesize evidence. The installed binaries run unmodified.
 
 ```sh
 for scenario in before between race; do
@@ -390,7 +390,7 @@ done
 
 `--case rollback` takes `--previous-coven` and `--previous-psyche` and sends no stop. The candidate pair settles one single-digest and one pair receipt through worker admission. The previous pair is then started on a copy of that home. It must reopen and verify both receipts with unchanged entry and attempt counts, and the candidate pair must read them again afterwards. A producer store that holds an owner stop is not covered: an earlier producer refuses that store, as the producer's contract states.
 
-A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)
+A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. A missing, stale, unsafe or unreleased qualification checkpoint fails closed; do not interpret that failure as stop evidence. [Stop runner](qualify_stop.py)
 
 ## Qualify a worker timeout and a lost effect reply on the installed pair
 
