@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub use admission::{Assignment, Challenge, LIVE_PROFILE, Permit, WORKER_PROFILE, WorkerPermit};
+pub use admission::{
+    Assignment, Challenge, LIVE_PROFILE, Permit, STOP_PROFILE, WORKER_PROFILE, WorkerPermit,
+    WorkerStop,
+};
 pub use terminal::Terminal;
 
 /// Producer-owned signed invocation profile.

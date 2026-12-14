@@ -80,9 +80,18 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
         Command::ProtectedCount => (Operation::ProtectedCount, false),
         Command::PairHostCount { profile } => (Operation::PairHostCount(profile.as_deref()), false),
     };
-    let result = automation::run(config, op, live.then_some(exchange));
+    let result = automation::run(
+        config,
+        op,
+        live.then_some(automation::LiveExchange { ask, listen }),
+    );
     let (report, code) = match result {
-        Ok(report) if report["status"] != "indeterminate" => (report, psyche_cli::EXIT_OK),
+        // A terminated worker is not a result: it exits like an unresolved execution.
+        Ok(report)
+            if report["status"] != "indeterminate" && report["status"] != "worker_terminated" =>
+        {
+            (report, psyche_cli::EXIT_OK)
+        }
         Ok(report) => (report, psyche_cli::EXIT_UNAVAILABLE),
         Err(code) => (
             json!({"status":code.to_string()}),
@@ -93,26 +102,55 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn exchange(challenge: &serde_json::Value) -> Result<Vec<u8>, automation::Error> {
-    use std::io::{self, BufRead, Read, Write};
-    use std::{sync::mpsc, thread, time::Duration};
+/// Lines from the live producer, read by one long-lived thread for the whole process. Pipe
+/// reads can remain blocked if the peer stalls; the one-shot process exits on its bounded
+/// waits, and no stored authority survives an unfinished exchange. `None` marks the end of
+/// usable input: end of file, a read error or an overlong line.
+fn producer() -> &'static std::sync::Mutex<std::sync::mpsc::Receiver<Option<Vec<u8>>>> {
+    use std::io::{self, BufRead, Read};
+    use std::sync::{Mutex, OnceLock, mpsc};
+    static LINES: OnceLock<Mutex<mpsc::Receiver<Option<Vec<u8>>>>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdin = io::stdin().lock();
+            loop {
+                let mut frame = Vec::new();
+                let read = (&mut stdin).take(8193).read_until(b'\n', &mut frame);
+                let complete = read.is_ok() && frame.len() <= 8192 && frame.last() == Some(&b'\n');
+                if send.send(complete.then_some(frame)).is_err() || !complete {
+                    return;
+                }
+            }
+        });
+        Mutex::new(receive)
+    })
+}
+
+fn ask(challenge: &serde_json::Value) -> Result<Vec<u8>, automation::Error> {
+    use std::io::{self, Write};
+    use std::time::Duration;
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{challenge}")
         .and_then(|()| stdout.flush())
         .map_err(|_| automation::Error::Exchange)?;
     drop(stdout);
-    // Pipe reads can remain blocked if the peer stalls. The one-shot process has one bounded
-    // reader and exits on timeout. No stored authority survives the unfinished exchange.
-    let (send, receive) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut frame = Vec::new();
-        let read = io::stdin().lock().take(8193).read_until(b'\n', &mut frame);
-        let complete = read.is_ok() && frame.len() <= 8192 && frame.last() == Some(&b'\n');
-        let _ = send.send(complete.then_some(frame));
-    });
-    receive
+    let lines = producer().lock().map_err(|_| automation::Error::Exchange)?;
+    lines
         .recv_timeout(Duration::from_secs(10))
         .ok()
         .flatten()
         .ok_or(automation::Error::Exchange)
+}
+
+fn listen() -> automation::Listen {
+    use std::sync::mpsc::TryRecvError;
+    let Ok(lines) = producer().lock() else {
+        return automation::Listen::Closed;
+    };
+    match lines.try_recv() {
+        Ok(Some(line)) => automation::Listen::Line(line),
+        Ok(None) | Err(TryRecvError::Disconnected) => automation::Listen::Closed,
+        Err(TryRecvError::Empty) => automation::Listen::Quiet,
+    }
 }
