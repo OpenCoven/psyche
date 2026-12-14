@@ -4,6 +4,7 @@ mod events;
 mod pair;
 pub mod pair_worker;
 mod protected;
+mod qualification_gate;
 mod review;
 pub mod review_worker;
 
@@ -381,6 +382,11 @@ fn process(
             let Action::Adopt(Some(exchange)) = action else {
                 return Err(Error::Live);
             };
+            if let Some(configuration) = configuration {
+                configuration
+                    .checkpoint(qualification_gate::BEFORE_HOST_CHALLENGE)
+                    .map_err(|_| Error::Host)?;
+            }
             let challenge = Challenge::new()?;
             let raw = (exchange.ask)(&challenge.frame())?;
             let permit = challenge.answer(packet, &raw, OffsetDateTime::now_utc())?;

@@ -1,6 +1,8 @@
 //! Installed opt-in pair with worker process evidence separate from receipt storage.
 use super::pair_worker::{self as io_wire, Entry, Input, Outcome, Output, Role};
-use super::{Association, Error, Listen, LiveExchange, Packet, canonical_bytes};
+use super::{
+    Association, Error, Listen, LiveExchange, Packet, canonical_bytes, qualification_gate,
+};
 use psyche_core::digest::digest;
 use psyche_coven::automation::{
     Assignment, Challenge, WorkerPermit, WorkerStop, pair::Workers, role_catalog,
@@ -44,6 +46,8 @@ pub(super) struct Configuration {
     pub(super) enrollment: Workers,
     digest_executable: PathBuf,
     verifier_executable: PathBuf,
+    #[serde(default)]
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 /// The owner's role-catalog enrollment: the exact enrollment the producer must sign, and
@@ -97,6 +101,7 @@ impl RoleCatalogConfiguration {
                 enrollment,
                 digest_executable: self.digest_executable,
                 verifier_executable: self.verifier_executable,
+                qualification_gate: None,
             },
         })
     }
@@ -106,6 +111,7 @@ pub(super) struct Installation {
     _snapshot: tempfile::TempDir,
     digest: PathBuf,
     verifier: PathBuf,
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 impl Installation {
@@ -122,6 +128,14 @@ impl Configuration {
             enrollment,
             digest_executable: first,
             verifier_executable: second,
+            qualification_gate: None,
+        }
+    }
+
+    pub(super) fn checkpoint(&self, point: &str) -> std::io::Result<()> {
+        match &self.qualification_gate {
+            Some(gate) => gate.checkpoint(point),
+            None => Ok(()),
         }
     }
 
@@ -165,6 +179,7 @@ impl Configuration {
             _snapshot: snapshot,
             digest,
             verifier,
+            qualification_gate: self.qualification_gate.clone(),
         })
     }
 }
@@ -348,6 +363,7 @@ fn run_worker(
     claim: db::Claim,
     fresh: impl FnOnce() -> bool,
     stop: &Stop<'_>,
+    gate: Option<&qualification_gate::Gate>,
 ) -> Result<Option<Value>, Error> {
     let mut listen = || match (stop.exchange.listen)() {
         Listen::Quiet | Listen::Closed => Ok(None),
@@ -370,7 +386,15 @@ fn run_worker(
                 return Err(Error::Host);
             }
             let entry_bytes = canonical_bytes(&entry).map_err(|_| Error::Host)?;
-            Ok((claim.observe_entry(&entry_bytes)?, entry))
+            let entered = claim.observe_entry(&entry_bytes)?;
+            if let Some(gate) = gate {
+                gate.checkpoint(match role {
+                    Role::Digest => qualification_gate::DIGEST_ENTERED,
+                    Role::Verifier => qualification_gate::VERIFIER_ENTERED,
+                })
+                .map_err(|_| Error::Host)?;
+            }
+            Ok((entered, entry))
         },
         fresh,
         Some(&mut listen),
@@ -398,6 +422,12 @@ fn run_worker(
     .map_err(|_| Error::Host)?;
     result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
     let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
+    if role == Role::Verifier
+        && let Some(gate) = gate
+    {
+        gate.checkpoint(qualification_gate::BEFORE_VERIFIER_RESULT)
+            .map_err(|_| Error::Host)?;
+    }
     entered.retain(&bytes)?;
     Ok(Some(result))
 }
@@ -501,6 +531,7 @@ pub(super) fn launch(
         claim,
         fresh,
         &stop,
+        installation.qualification_gate.as_ref(),
     )?
     else {
         return Ok(());
@@ -550,6 +581,7 @@ pub(super) fn launch(
         claim,
         fresh,
         &stop,
+        installation.qualification_gate.as_ref(),
     )?;
     Ok(())
 }
