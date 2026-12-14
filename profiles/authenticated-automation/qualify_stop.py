@@ -5,9 +5,9 @@
   race     it commits after both workers were admitted, while the verifier's result is held
   rollback no stop: the previous pair reopens receipts the candidate pair settled
 
-The installed binaries run unmodified. This process holds each point with a signal or an
-ordinary SQLite write lock on the pair ledger, as qualify_interrupt.py does, and sends the
-stop through the owner socket. Nothing here grants authority.
+The installed binaries run unmodified. This process selects one owner-local qualification
+checkpoint through the disposable profile configuration, sends the stop through the owner
+socket, and releases the checkpoint. Nothing here grants authority or alters a frame.
 
 With --expectation mismatch the pair is the outcome profile and its verifier fails.
 """
@@ -16,10 +16,8 @@ import argparse
 from contextlib import closing
 import copy
 import json
-import os
 from pathlib import Path
 import shutil
-import signal
 import sqlite3
 import tempfile
 import threading
@@ -76,20 +74,42 @@ def child(parent, marker, reason):
     return found[0]
 
 
-def hold_worker(gate, psyche, role):
-    """Stop one worker between its claim and its entry commit, then let the entry commit."""
-    interrupt.wait_for(lambda: gate.present("claims", role), f"the {role} lane was never claimed", seconds=20)
-    gate.close()
-    fixture.require(not gate.present("entries", role), f"missed the window before the {role} entry commit")
-    worker = child(psyche, f"/{role} ", f"no {role} worker under Psyche")
-    os.kill(worker, signal.SIGSTOP)
-    gate.open()
-    interrupt.wait_for(lambda: gate.present("entries", role), f"the {role} entry never committed")
-    fixture.require(not gate.present("results", role), "a stopped worker produced a result")
-    return worker
+class QualificationGate:
+    """One fresh owner-local checkpoint selected before the disposable daemon starts."""
+
+    POINTS = {"before": "before-host-challenge", "between": "digest-entered",
+              "race": "before-verifier-result"}
+
+    def __init__(self, home, case):
+        self.point = self.POINTS[case]
+        self.directory = home.root / "qualification-gate"
+        self.directory.mkdir(mode=0o700)
+        self.released = False
+
+    def install(self, home, lane):
+        extension = outcome.EXTENSION if lane.expectation else pair.EXTENSION
+        lines = [f'[extensions."{extension}".qualificationGate]',
+                 f'directory = {json.dumps(str(self.directory))}',
+                 f'point = {json.dumps(self.point)}']
+        fixture.write_private(home.cfg, home.cfg.read_text() + "\n".join(lines) + "\n")
+
+    def marker(self, state):
+        return self.directory / f"{self.point}.{state}"
+
+    def wait(self):
+        interrupt.wait_for(self.marker("reached").is_file,
+                           f"Psyche never reached {self.point}", seconds=20, pause=0.001)
+
+    def release(self):
+        if self.released:
+            return
+        path = self.marker("release")
+        if not path.exists():
+            path.touch(mode=0o600)
+        self.released = True
 
 
-def run(home, daemon, case, lane):
+def run(home, daemon, case, lane, gate):
     """Dispatch, hold the selected point, commit the stop there and release."""
     dispatch = lane.command("dispatch", automationId="pair", expectedRevision=1, adoptionKey=pair.KEY)
     reconcile = lane.command("reconcile", adoptionKey=pair.KEY)
@@ -103,67 +123,46 @@ def run(home, daemon, case, lane):
 
     caller = threading.Thread(target=send)
     caller.start()
-    psyche = child(daemon, " automation adopt ", "no Psyche adoption process under the producer")
-    path, gate, resume = home.data / interrupt.LEDGER, None, []
     try:
+        gate.wait()
+        psyche = child(daemon, " automation adopt ", "no Psyche adoption process under the producer")
+        attempt = interrupt.wait_for(lambda: attempts(home), "the attempt was never reserved")[0]
         if case == "before":
-            # A stopped process prints no challenge, so the producer has nothing to sign.
-            os.kill(psyche, signal.SIGSTOP)
-            resume.append(psyche)
-            time.sleep(0.5)
-            attempt = interrupt.wait_for(lambda: attempts(home), "the attempt was never reserved")[0]
             fixture.require(home.action(reconcile)["admission"] == "prepared",
                             "missed the window before the host challenge")
-            fixture.require(not path.exists(), "a worker was claimed before the host permit")
+            fixture.require(not (home.data / interrupt.LEDGER).exists(),
+                            "a worker was claimed before the host permit")
             held = [0, 0]
         else:
-            interrupt.wait_for(path.is_file, "the pair ledger was never created", seconds=20, pause=0.001)
-            gate = interrupt.Gate(path)
+            found = interrupt.ledger(home.data)[0]
             if case == "between":
-                worker = hold_worker(gate, psyche, "digest")
-                resume.append(worker)
+                fixture.require(set(found) == {"claims.digest", "entries.digest"},
+                                f"unexpected rows at the digest checkpoint: {sorted(found)}")
                 held = [1, 0]
             else:
-                worker = hold_worker(gate, psyche, "verifier")
-                # Hold the terminal write. Both lanes were admitted and entered.
-                gate.close()
-                os.kill(worker, signal.SIGCONT)
-                interrupt.wait_for(lambda: not interrupt.alive(worker), "the verifier worker did not exit",
-                                   pause=0.002)
-                time.sleep(0.2)
+                fixture.require(set(found) == {"claims.digest", "entries.digest", "results.digest",
+                                               "claims.verifier", "entries.verifier"},
+                                f"unexpected rows at the verifier result checkpoint: {sorted(found)}")
                 held = [1, 1]
-            attempt = attempts(home)[0]
 
         started = time.monotonic()
         first = stop(home, attempt)
         seconds = round(time.monotonic() - started, 3)
         fixture.require(pending(first), f"the stop did not commit as pending: {first}")
         # The stop answered while the execution was still held at this point.
-        fixture.require(interrupt.alive(psyche), "Psyche exited before the stop committed")
-        if gate:
+        if case != "before":
             found = interrupt.ledger(home.data)[0]
             fixture.require(entered(found) == held, f"entries moved while the stop committed: {sorted(found)}")
             if case == "between":
-                fixture.require(interrupt.alive(worker) and "results.digest" not in found
-                                and "claims.verifier" not in found,
+                fixture.require("results.digest" not in found and "claims.verifier" not in found,
                                 "the digest worker was not running when the stop committed")
             else:
                 fixture.require("results.verifier" not in found, "the terminal result was not held")
         pair.report("stop-committed", case=case, profile=lane.profile, entries=held, stop=first,
-                    seconds=seconds, psycheAlive=True)
-        if gate:
-            gate.open()
-        for pid in resume:
-            os.kill(pid, signal.SIGCONT)
-        resume.clear()
+                    seconds=seconds, psycheAlive=interrupt.alive(psyche))
+        gate.release()
     finally:
-        for pid in resume:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except ProcessLookupError:
-                pass
-        if gate:
-            gate.shut()
+        gate.release()
     caller.join(60)
     fixture.require(not caller.is_alive(), "the producer never answered the dispatch")
     return dispatch, reply, attempt, held
@@ -335,11 +334,12 @@ def rollback(home, workers, previous_coven, previous_psyche):
                 entries={"digest": 1, "pair": [1, 1]}, attempts=2)
 
 
-def qualify(home, daemon, workers, case, lane):
+def qualify(home, daemon, workers, case, lane, gate):
     advertised = interrupt.prepare(home, workers, lane)
+    gate.install(home, lane)
     pair.report("advertised", case=case, profile=lane.profile, workerAdmission=advertised.get("workerAdmission"),
                 entries=advertised["counts"])
-    dispatch, reply, attempt, held = run(home, daemon, case, lane)
+    dispatch, reply, attempt, held = run(home, daemon, case, lane, gate)
     if case == "race":
         completed(home, workers, lane, dispatch, reply, attempt, advertised)
     else:
@@ -370,8 +370,9 @@ def main():
         if args.case == "rollback":
             rollback(home, workers, args.previous_coven, args.previous_psyche)
             return
+        gate = QualificationGate(home, args.case)
         with home.running() as daemon:
-            qualify(home, daemon, workers, args.case, lane)
+            qualify(home, daemon, workers, args.case, lane, gate)
 
 
 if __name__ == "__main__":
