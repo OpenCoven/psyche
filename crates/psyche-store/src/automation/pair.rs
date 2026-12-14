@@ -7,7 +7,21 @@ use std::path::Path;
 const CLAIMS: &str = "CREATE TABLE claims (execution TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('digest','verifier')), enrollment BLOB NOT NULL, producer TEXT NOT NULL, invocation TEXT NOT NULL, attempt TEXT NOT NULL, packet BLOB NOT NULL, PRIMARY KEY(execution,role), UNIQUE(execution,enrollment), UNIQUE(producer,invocation,role), UNIQUE(producer,attempt,role)) STRICT";
 const ENTRIES: &str = "CREATE TABLE entries (execution TEXT NOT NULL, role TEXT NOT NULL, observation BLOB NOT NULL, PRIMARY KEY(execution,role), FOREIGN KEY(execution,role) REFERENCES claims(execution,role)) STRICT";
 const RESULTS: &str = "CREATE TABLE results (execution TEXT NOT NULL, role TEXT NOT NULL, result BLOB NOT NULL, PRIMARY KEY(execution,role), FOREIGN KEY(execution,role) REFERENCES entries(execution,role)) STRICT";
-const SCHEMA: &[&str] = &[CLAIMS, ENTRIES, RESULTS];
+pub(super) const SCHEMA: &[&str] = &[CLAIMS, ENTRIES, RESULTS];
+// Version 2 (#99 row 15): a worker stopped by an authenticated producer stop. A termination and a
+// result for the same worker exclude each other, so a result committed first always wins.
+const TERMINATIONS: &str = "CREATE TABLE terminations (execution TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('digest','verifier')), assignment TEXT NOT NULL CHECK(length(assignment)=71 AND substr(assignment,1,7)='sha256:' AND substr(assignment,8) NOT GLOB '*[^0-9a-f]*'), observation BLOB NOT NULL, terminated_ms INTEGER NOT NULL CHECK(terminated_ms>=0), PRIMARY KEY(execution,role), FOREIGN KEY(execution,role) REFERENCES entries(execution,role)) STRICT";
+const TERMINATIONS_AFTER_RESULT: &str = "CREATE TRIGGER terminations_after_result BEFORE INSERT ON terminations WHEN EXISTS (SELECT 1 FROM results WHERE execution=NEW.execution AND role=NEW.role) BEGIN SELECT RAISE(ABORT,'result_committed'); END";
+const RESULTS_AFTER_TERMINATION: &str = "CREATE TRIGGER results_after_termination BEFORE INSERT ON results WHEN EXISTS (SELECT 1 FROM terminations WHERE execution=NEW.execution AND role=NEW.role) BEGIN SELECT RAISE(ABORT,'worker_terminated'); END";
+/// The version 2 schema in `sqlite_schema` name order.
+pub(super) const SCHEMA_V2: &[&str] = &[
+    CLAIMS,
+    ENTRIES,
+    RESULTS,
+    RESULTS_AFTER_TERMINATION,
+    TERMINATIONS,
+    TERMINATIONS_AFTER_RESULT,
+];
 const DB: &str = "automation-pair-host.sqlite3";
 const MAX_EVIDENCE: usize = 16 * 1024;
 
@@ -45,6 +59,19 @@ pub struct Evidence {
     pub entry: Option<Vec<u8>>,
     /// The immutable correlated worker response once verified and committed.
     pub result: Option<Vec<u8>>,
+    /// The host's termination of this worker under an authenticated producer stop.
+    pub termination: Option<Termination>,
+}
+
+/// A worker the host terminated and reaped after verifying a producer stop for its exact assignment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Termination {
+    /// The assignment digest named by the verified stop.
+    pub assignment: String,
+    /// The host's observation of the reaped worker's exit.
+    pub observation: Vec<u8>,
+    /// When the termination was committed, in Unix milliseconds.
+    pub terminated_ms: i64,
 }
 
 fn find(
@@ -53,11 +80,19 @@ fn find(
     association: &Association<'_>,
     worker: Worker<'_>,
 ) -> Result<Option<Evidence>> {
-    let mut stmt = db.prepare(
-        "SELECT execution,enrollment,producer,invocation,attempt,packet,observation,result
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let mut stmt = db.prepare(if version >= 2 {
+        "SELECT execution,enrollment,producer,invocation,attempt,packet,entries.observation,result,
+                assignment,terminations.observation,terminated_ms
          FROM claims LEFT JOIN entries USING(execution,role) LEFT JOIN results USING(execution,role)
-         WHERE role=? AND (execution=? OR (producer=? AND (invocation=? OR attempt=?)))",
-    )?;
+         LEFT JOIN terminations USING(execution,role)
+         WHERE role=? AND (execution=? OR (producer=? AND (invocation=? OR attempt=?)))"
+    } else {
+        "SELECT execution,enrollment,producer,invocation,attempt,packet,observation,result,
+                NULL,NULL,NULL
+         FROM claims LEFT JOIN entries USING(execution,role) LEFT JOIN results USING(execution,role)
+         WHERE role=? AND (execution=? OR (producer=? AND (invocation=? OR attempt=?)))"
+    })?;
     let mut rows = stmt.query(params![
         worker.role.key(),
         execution,
@@ -77,11 +112,29 @@ fn find(
     {
         return Err(Error::Conflict);
     }
+    let termination = match (
+        row.get::<_, Option<String>>(8)?,
+        row.get::<_, Option<Vec<u8>>>(9)?,
+        row.get::<_, Option<i64>>(10)?,
+    ) {
+        (None, None, None) => None,
+        (Some(assignment), Some(observation), Some(terminated_ms)) => Some(Termination {
+            assignment,
+            observation,
+            terminated_ms,
+        }),
+        _ => return Err(Error::Storage),
+    };
     let evidence = Evidence {
         entry: row.get(6)?,
         result: row.get(7)?,
+        termination,
     };
-    if rows.next()?.is_some() || (evidence.entry.is_none() && evidence.result.is_some()) {
+    if rows.next()?.is_some()
+        || (evidence.entry.is_none()
+            && (evidence.result.is_some() || evidence.termination.is_some()))
+        || (evidence.result.is_some() && evidence.termination.is_some())
+    {
         return Err(Error::Conflict);
     }
     Ok(Some(evidence))
@@ -207,6 +260,54 @@ impl Entered {
             "INSERT INTO results VALUES (?,?,?)",
             params![claim.execution, claim.role.key(), result],
         )?;
+        Ok(())
+    }
+
+    /// Records, exactly once, that the host terminated and reaped this worker under a verified
+    /// producer stop for `assignment`. Consumes the claim, so no result can be retained after it,
+    /// and refuses if a result was already committed. Upgrades the ledger to version 2 in the same
+    /// transaction on first use.
+    pub fn terminate(self, assignment: &str, observation: &[u8], terminated_ms: i64) -> Result<()> {
+        if !bounded(observation) {
+            return Err(Error::Conflict);
+        }
+        let mut claim = self.0;
+        let tx = claim
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))? == 1 {
+            for stmt in [
+                TERMINATIONS,
+                TERMINATIONS_AFTER_RESULT,
+                RESULTS_AFTER_TERMINATION,
+            ] {
+                tx.execute(stmt, [])?;
+            }
+            tx.pragma_update(None, "user_version", 2)?;
+            super::validate(&tx, SCHEMA)?;
+        }
+        let result: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM results WHERE execution=? AND role=?",
+                params![claim.execution, claim.role.key()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if result.is_some() {
+            return Err(Error::Conflict);
+        }
+        tx.execute(
+            "INSERT INTO terminations (execution,role,assignment,observation,terminated_ms)
+             VALUES (?,?,?,?,?)",
+            params![
+                claim.execution,
+                claim.role.key(),
+                assignment,
+                observation,
+                terminated_ms
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
