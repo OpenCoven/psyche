@@ -196,6 +196,7 @@ def main():
         root.mkdir(mode=0o700)
         home = fixture.Home(root, args.coven, args.psyche)
         home.setup()
+        gate = stop.QualificationGate(home, args.case) if args.case != "pair" else None
         with home.running() as daemon:
             advertised = prepare(home, workers, lane)
             pair.report("advertised", case=args.case, profile=PROFILE,
@@ -204,7 +205,8 @@ def main():
             if args.case == "pair":
                 happy(home, workers, lane, advertised)
                 return
-            dispatch, reply, attempt, held = stop.run(home, daemon, args.case, lane)
+            gate.install(home, lane)
+            dispatch, reply, attempt, held = stop.run(home, daemon, args.case, lane, gate)
             if args.case == "race":
                 stop.completed(home, workers, lane, dispatch, reply, attempt, advertised)
             else:
