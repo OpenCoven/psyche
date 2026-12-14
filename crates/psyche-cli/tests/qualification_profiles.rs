@@ -1,4 +1,5 @@
 //! Regression coverage for shipped qualification-profile runners.
+#![cfg(unix)]
 
 use std::path::PathBuf;
 use std::process::Command;
