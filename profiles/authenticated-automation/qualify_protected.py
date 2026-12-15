@@ -179,8 +179,8 @@ def matched_history(previous_coven, previous_psyche):
                 "stores": stores, "receipt": verified["receiptId"], "hostEntries": 1}
 
 
-def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, workers):
-    with tempfile.TemporaryDirectory(prefix="psyche-rollback-", dir="/tmp") as directory:
+def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, workers, *, parent="/tmp"):
+    with tempfile.TemporaryDirectory(prefix="psyche-rollback-", dir=parent) as directory:
         root = Path(directory).resolve()
         live_path, restored_path = root / "live", root / "restored"
         live_path.mkdir(mode=0o700)

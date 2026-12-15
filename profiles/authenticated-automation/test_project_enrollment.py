@@ -118,7 +118,7 @@ class HistoricalReader(unittest.TestCase):
             probe = stub(profile, "check_current_copy", create=True, return_value="ward refusal")
             control = stub(profile, "matched_history", create=True, return_value={})
             if digest:
-                profile.check_digest_rollback(current, home.psyche, self.issuer, consumer, {})
+                profile.check_digest_rollback(current, home.psyche, self.issuer, consumer, {}, parent=home.root.parent)
             else:
                 close.check_predecessors(home, {}, self.issuer, consumer)
             probe.assert_called_once()
