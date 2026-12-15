@@ -143,6 +143,42 @@ def qualify_restored_pair(home, root, workers, receipt):
                originalReceipt=receipt["baseReceipt"]["receiptId"], workerEntries=[1, 1])
 
 
+def check_current_copy(home, previous_coven, expected):
+    """A pre-opt-in snapshot still has the current issuer's ward schema."""
+    assert not home.sock.exists()
+    assert "coven.sqlite3" in expected and stored_digests(home) == expected
+    refused = subprocess.run([previous_coven, "daemon", "serve"], env=home.env, cwd=home.root,
+                             capture_output=True, timeout=15, check=False)
+    reason = "unsupported ward_audit schema fingerprint"
+    assert refused.returncode == 1 and not refused.stdout and refused.stderr == f"Error: {reason}\n".encode()
+    assert stored_digests(home) == expected
+    return reason
+
+
+def matched_history(previous_coven, previous_psyche):
+    """Create the positive control with the same pair that will read it."""
+    with tempfile.TemporaryDirectory(prefix="p-old-", dir="/tmp") as directory:
+        old = fixture.Home(Path(directory).resolve(), previous_coven, previous_psyche)
+        old.setup()
+        with old.running():
+            old.provision()
+            result = old.action(old.dispatch)["result"]
+            receipt = old.action(fixture.command("settle", adoptionKey=fixture.KEY, result=result))
+            path = old.root / "receipt.json"
+            fixture.write_private(path, json.dumps(receipt))
+            verified = old.operator("verify", "--receipt", path)
+            assert verified["status"] == "verified" and old.count() == 1
+        stores = stored_digests(old)
+        fixture.write_config(old.cfg, old.data, old.sock, old.public_pin, allow_fresh=False)
+        assert stored_digests(old) == stores
+        with old.running():
+            assert old.action(old.lookup)["receipt"] == receipt
+            assert old.action(old.dispatch)["result"] == result
+            assert old.operator("verify", "--receipt", path) == verified and old.count() == 1
+        return {"issuer": fixture.digest(previous_coven), "consumer": fixture.digest(previous_psyche),
+                "stores": stores, "receipt": verified["receiptId"], "hostEntries": 1}
+
+
 def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, workers):
     with tempfile.TemporaryDirectory(prefix="psyche-rollback-", dir="/tmp") as directory:
         root = Path(directory).resolve()
@@ -158,15 +194,10 @@ def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, worker
             fixture.write_private(receipt_path, json.dumps(receipt))
             verified = home.operator("verify", "--receipt", receipt_path)
             assert verified["status"] == "verified" and home.count() == 1
-        # Cold backup both issuers' complete state and the original owner's public/private fixture keys.
+        pre_opt_in = stored_digests(home)
         restored_path.mkdir(mode=0o700)
         restored = fixture.Home(restored_path, previous_coven, previous_psyche)
         shutil.copytree(live_path, restored_path, dirs_exist_ok=True)
-        restored.public_pin = home.public_pin
-        fixture.write_config(restored.cfg, restored.data, restored.sock, restored.public_pin, allow_fresh=False)
-        fixture.write_private(restored.bridge / "integration.json", json.dumps({
-            "executable": str(previous_psyche), "executableSha256": fixture.digest(previous_psyche),
-        }))
         with home.running():
             configure(home, workers, True, True)
             check_protected(home, baseline, workers, lose_approval_ack=True)
@@ -192,11 +223,8 @@ def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, worker
         assert old_consumer == {"status": "storage_unavailable"}
         assert stored_digests(home) == original_digest
         assert evidence_counts(home) == before
-        with restored.running():
-            assert restored.action(restored.lookup)["receipt"] == receipt
-            assert restored.action(restored.dispatch)["result"] == result
-            assert restored.operator("verify", "--receipt", restored.root / "receipt.json") == verified
-            assert restored.count() == 1
+        refusal = check_current_copy(restored, previous_coven, pre_opt_in)
+        historical = matched_history(previous_coven, previous_psyche)
         with home.running():
             assert home.action(home.lookup)["receipt"] == receipt
             assert home.operator("verify", "--receipt", receipt_path) == verified and home.count() == 1
@@ -206,7 +234,8 @@ def check_digest_rollback(coven, psyche, previous_coven, previous_psyche, worker
             assert evidence_counts(home) == before
         return {"receipt": verified["receiptId"], "hostEntries": 1, "freshAdmission": False,
                 "olderIssuerRefusal": "unsupported Psyche bridge schema fingerprint", "upgradeRestored": before,
-                "preservedStoreDigests": original_digest}
+                "preservedStoreDigests": original_digest, "preOptInStores": pre_opt_in,
+                "preOptInRefusal": refusal, "matchedHistory": historical}
 
 
 def original_graph(home, original):
