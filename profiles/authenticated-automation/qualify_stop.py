@@ -74,43 +74,14 @@ def child(parent, marker, reason):
     return found[0]
 
 
-class QualificationGate:
-    """One fresh owner-local checkpoint selected before the disposable daemon starts."""
+class QualificationGate(interrupt.QualificationGate):
+    """Translate a stop scenario to the corresponding installed checkpoint."""
 
     POINTS = {"before": "before-host-challenge", "between": "digest-entered",
               "race": "before-verifier-result"}
 
     def __init__(self, home, case):
-        self.point = self.POINTS[case]
-        self.directory = home.root / "qualification-gate"
-        self.directory.mkdir(mode=0o700)
-        self.released = False
-
-    def install(self, home, lane):
-        extension = getattr(
-            lane,
-            "extension",
-            outcome.EXTENSION if lane.expectation else pair.EXTENSION,
-        )
-        lines = [f'[extensions."{extension}".qualificationGate]',
-                 f'directory = {json.dumps(str(self.directory))}',
-                 f'point = {json.dumps(self.point)}']
-        fixture.write_private(home.cfg, home.cfg.read_text() + "\n".join(lines) + "\n")
-
-    def marker(self, state):
-        return self.directory / f"{self.point}.{state}"
-
-    def wait(self):
-        interrupt.wait_for(self.marker("reached").is_file,
-                           f"Psyche never reached {self.point}", seconds=20, pause=0.001)
-
-    def release(self):
-        if self.released:
-            return
-        path = self.marker("release")
-        if not path.exists():
-            path.touch(mode=0o600)
-        self.released = True
+        super().__init__(home, self.POINTS[case])
 
 
 def run(home, daemon, case, lane, gate):
