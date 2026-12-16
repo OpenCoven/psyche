@@ -1230,6 +1230,54 @@ fn dispatch_requires_an_exclusive_canonical_attempt_on_that_lane() {
     );
 }
 
+/// Damage to a dispatched lane must not release its attempt to another lane.
+#[test]
+fn a_damaged_lane_cannot_release_its_attempt_to_another_lane() {
+    for damage in [
+        "UPDATE transitions SET evidence_record_id = NULL
+         WHERE record_id = ?1 AND to_state = 'dispatching' AND ?2 IS NOT NULL",
+        "UPDATE transitions SET evidence_record_id = ?2
+         WHERE record_id = ?1 AND to_state = 'dispatching'",
+    ] {
+        let (mut store, _root, path) = seeded();
+        put(&mut store, CanonicalDocument::GraphNode(node(12, TASK)));
+        for attempt in [21, 22] {
+            put(
+                &mut store,
+                CanonicalDocument::ExecutionBinding(binding(attempt, AdoptionState::NotSubmitted)),
+            );
+        }
+        for (citation, lane, attempt) in [(31, 11, 21), (33, 11, 22), (32, 12, 21)] {
+            put(
+                &mut store,
+                CanonicalDocument::Evidence(evidence(citation, lane, attempt)),
+            );
+        }
+        dispatch(&mut store, &node_id(11), &TO_RESERVED, 31);
+        walk(&mut store, &node_id(12), &TO_RESERVED);
+        let proposal = next(&store, &node_id(12), "dispatching", Some(evd(32)));
+        let before = store.count_transitions().unwrap();
+        drop(store);
+
+        let connection = Connection::open(&path).unwrap();
+        let changed = connection
+            .execute(damage, params![node_id(11).as_str(), evd(33).as_str()])
+            .unwrap();
+        assert_eq!(changed, 1);
+        drop(connection);
+
+        let mut store = Store::open(&path).unwrap();
+        assert!(
+            matches!(
+                store.append_transition(&proposal),
+                Err(StoreError::DatabaseCorruption)
+            ),
+            "{damage}"
+        );
+        assert_eq!(store.count_transitions().unwrap(), before);
+    }
+}
+
 #[test]
 fn a_task_without_a_dispatched_lane_can_fail_in_recovery_but_cannot_cancel() {
     let (_root, path) = database();
