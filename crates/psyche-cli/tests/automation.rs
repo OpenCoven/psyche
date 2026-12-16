@@ -2264,6 +2264,139 @@ mod unix {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn restoration_requires_a_later_authenticated_match_on_the_same_target() {
+        use psyche_core::digest::{Sha256Digest, digest as commitment};
+        use psyche_runtime::automation::checker::{Registration, Scope, reopen};
+        use psyche_runtime::finite::EvidenceState;
+
+        let familiar = Case::new().receipt["packet"]["executionBinding"]["familiar"].clone();
+        let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
+        let check = |id: u32, text: &str, decision: Option<Value>| {
+            let mut c = Case::new();
+            let (digest_path, verifier_path) = installed_workers();
+            let enrollment = enroll(&c, OUTCOME_KEY, digest_path, verifier_path);
+            fs::write(c.dir.path().join("psyche-input.txt"), text).unwrap();
+            let expected = text_digest("account=optional\n");
+            let mut packet = outcome_packet(&c, &enrollment, text, &expected);
+            let binding = &mut packet["executionBinding"];
+            binding["familiar"] = familiar.clone();
+            binding["decisionTimestamp"] =
+                decision.unwrap_or_else(|| json!(timestamp(OffsetDateTime::now_utc())));
+            binding["base"]["adoptionKey"] = json!(format!("adopt:check-{id}"));
+            binding["base"]["attemptId"] = json!(format!("attempt.check-{id}"));
+            for field in ["baseReceipt", "receiptEvidence"] {
+                c.receipt[field]["attemptId"] = binding["base"]["attemptId"].clone();
+                c.receipt[field]["receiptId"] = json!(format!("receipt.check-{id}"));
+            }
+            packet_sign(&mut packet);
+            let mut scope = Scope {
+                packet: commitment(&packet).unwrap(),
+                principal: commitment(&(
+                    "psyche.automation.v1",
+                    &packet["executionBinding"]["principal"],
+                ))
+                .unwrap(),
+                familiar: commitment(&familiar).unwrap(),
+                agreement: hash("pending"),
+                boundaries: hash("local:1"),
+                criteria: hash("exact-bytes:1"),
+                dependencies: hash("config:1"),
+                target: hash("project:psyche-input.txt:1"),
+                artifact: hash(text),
+                expected: Sha256Digest::parse(&expected).unwrap(),
+                workers: commitment(&enrollment).unwrap(),
+                max_age_seconds: 600.try_into().unwrap(),
+            };
+            let agreement = finite_agreement(&c, &mut scope);
+            c.receipt["packet"] = packet.clone();
+            let adopted = c.call("adopt", Some(&c.file("check.json", &packet)));
+            assert_eq!(adopted["status"], "result_available", "{adopted}");
+            let failure = (scope.artifact != scope.expected).then(failed_outcome);
+            let terminal = c.settle_with(&adopted["result"], failure.as_ref());
+            let verified = c.call("verify", Some(&c.file("receipt.json", &terminal)));
+            assert_eq!(verified["status"], "verified", "{verified}");
+            let config = psyche_config::load_path(&c.config).unwrap();
+            let history = reopen(&config, &canonical_bytes(&terminal).unwrap()).unwrap();
+            let registration = Registration {
+                scope,
+                execution: adopted["executionId"].as_str().unwrap().to_owned(),
+                receipt: verified["receiptId"].as_str().unwrap().to_owned(),
+                terminal: commitment(&terminal).unwrap(),
+            };
+            (
+                agreement,
+                history,
+                registration,
+                terminal["baseReceipt"]["producedAt"].clone(),
+            )
+        };
+
+        let (_, first, initial, _) = check(1, "account=optional\n", None);
+        let (agreement, failed, prior, settled) = check(2, "account=required\n", None);
+        // A decision at the settlement boundary is ambiguous even with a new receipt.
+        let (_, tied, concurrent, _) = check(3, "account=optional\n", Some(settled));
+        let (_, last, mut next, _) = check(4, "account=optional\n", None);
+        let now = OffsetDateTime::now_utc();
+        let before = first
+            .assess_bound(&initial, Some(&initial.scope), now)
+            .unwrap();
+        let regression = failed
+            .assess_bound(&prior, Some(&prior.scope), now)
+            .unwrap();
+        let after = last.assess_bound(&next, Some(&next.scope), now).unwrap();
+        let ambiguous = tied
+            .assess_bound(&concurrent, Some(&concurrent.scope), now)
+            .unwrap();
+        assert_eq!(
+            agreement.observe_after(&ambiguous, &regression).unwrap(),
+            EvidenceState::Stale
+        );
+        let state = agreement.observe(&regression, None).unwrap();
+        let EvidenceState::RegressionObserved {
+            ref remediation, ..
+        } = state
+        else {
+            panic!("expected regression")
+        };
+        assert_eq!(
+            agreement.observe_after(&regression, &regression).unwrap(),
+            state
+        );
+        assert_eq!(
+            agreement.observe_after(&before, &regression).unwrap(),
+            EvidenceState::Stale
+        );
+        assert_eq!(
+            agreement.observe_after(&after, &regression).unwrap(),
+            EvidenceState::Restored {
+                evidence: after.evidence().clone(),
+                remediation: remediation.clone(),
+            }
+        );
+        assert!(agreement.observe_after(&after, &before).is_err());
+        let missing = last.assess_bound(&next, None, now).unwrap();
+        assert_eq!(
+            agreement.observe_after(&missing, &regression).unwrap(),
+            EvidenceState::Unknown
+        );
+        let mut changed = next.scope.clone();
+        changed.dependencies = hash("config:2");
+        let stale = last.assess_bound(&next, Some(&changed), now).unwrap();
+        assert_eq!(
+            agreement.observe_after(&stale, &regression).unwrap(),
+            EvidenceState::Stale
+        );
+        next.scope.target = hash("other-target");
+        let foreign = last.assess_bound(&next, Some(&next.scope), now).unwrap();
+        assert!(agreement.observe_after(&foreign, &regression).is_err());
+        next.scope.target = prior.scope.target.clone();
+        next.scope.agreement = hash("superseding agreement");
+        let superseded = last.assess_bound(&next, Some(&next.scope), now).unwrap();
+        assert!(agreement.observe_after(&superseded, &regression).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn checker_requires_preexisting_unchanged_evidence_and_applicable_owner_context() {
         use psyche_core::digest::{Sha256Digest, digest as commitment};
         use psyche_runtime::automation::checker::{Finding, Registration, Scope, reopen};
@@ -2372,18 +2505,16 @@ mod unix {
                         .unwrap(),
                     EvidenceState::Stale
                 );
-                let earlier_regression = EvidenceState::RegressionObserved {
-                    evidence: hash("older evidence"),
+                // Summary digests do not prove the order of two observations.
+                let unordered_regression = EvidenceState::RegressionObserved {
+                    evidence: hash("different evidence"),
                     remediation: remediation.clone(),
                 };
                 assert_eq!(
                     agreement
-                        .observe(&assessment, Some(&earlier_regression))
+                        .observe(&assessment, Some(&unordered_regression))
                         .unwrap(),
-                    EvidenceState::Restored {
-                        evidence: assessment.evidence().clone(),
-                        remediation,
-                    }
+                    EvidenceState::Stale
                 );
             } else {
                 assert!(matches!(state, EvidenceState::RegressionObserved { .. }));

@@ -81,6 +81,9 @@ pub enum Finding {
 /// Authenticated finding bound to the exact owner registration and current scope.
 /// Fields stay private so another crate cannot manufacture an accepted assessment.
 pub struct Assessment {
+    interval: (OffsetDateTime, OffsetDateTime),
+    execution: String,
+    receipt: String,
     finding: Finding,
     evidence: Sha256Digest,
     registered: Scope,
@@ -160,6 +163,9 @@ impl Historical {
         now: OffsetDateTime,
     ) -> Result<Assessment, Error> {
         Ok(Assessment {
+            interval: self.interval,
+            execution: self.execution.clone(),
+            receipt: self.receipt.clone(),
             finding: self.finding(registered, current, now)?,
             evidence: self.result.clone(),
             registered: registered.scope.clone(),
@@ -203,6 +209,15 @@ impl Historical {
 }
 
 impl Assessment {
+    /// Signed decision and settlement bound the observation. A tie cannot prove order.
+    pub(crate) fn follows(&self, prior: &Self) -> bool {
+        self.interval.0 > prior.interval.1
+            && self.execution != prior.execution
+            && self.receipt != prior.receipt
+            && self.registered.packet != prior.registered.packet
+            && self.evidence != prior.evidence
+    }
+
     /// Checked terminal evidence commitment.
     pub fn evidence(&self) -> &Sha256Digest {
         &self.evidence
