@@ -241,6 +241,10 @@ Accurate but incomplete:
 
 - `docs/TESTING.md`, raw-status paragraph: of the tests that cover all seven statuses, only `c_s9_cancellation_acknowledgement` is tracked.
 
+## Disposable rehearsal
+
+[Read-only transformations and comparison](REHEARSAL.md) live in `crates/psyche-runtime/src/rehearsal/worker.rs` and `crates/psyche-runtime/src/rehearsal.rs`. The executable tests are in `crates/psyche-cli/tests/rehearsal.rs`. The signed comparison test in `crates/psyche-cli/tests/automation.rs` uses the existing finite agreement and checker.
+
 ## Authenticated automation restart
 
 `crates/psyche-coven/src/automation/` verifies Coven's invocation, execution binding and terminal receipt with the owner-provisioned Ed25519 pin and five embedded producer schemas. `crates/psyche-store/src/automation.rs` owns reservations, terminal evidence and the independent host observation ledger. `crates/psyche-runtime/src/automation.rs` composes those boundaries and performs the one read-only digest. The normal operator entry point is `psyche automation`. The shared immutable vector, source provenance, pin provisioning, crash controls and exact test commands are in the [operator profile](../profiles/authenticated-automation/README.md).

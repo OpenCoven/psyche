@@ -2263,20 +2263,29 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn restoration_requires_a_later_authenticated_match_on_the_same_target() {
+    fn installed_check(
+        expected_text: &'static str,
+    ) -> impl Fn(
+        u32,
+        &str,
+        Option<Value>,
+    ) -> (
+        psyche_runtime::finite::Agreement,
+        psyche_runtime::automation::checker::Historical,
+        psyche_runtime::automation::checker::Registration,
+        Value,
+    ) {
         use psyche_core::digest::{Sha256Digest, digest as commitment};
         use psyche_runtime::automation::checker::{Registration, Scope, reopen};
-        use psyche_runtime::finite::EvidenceState;
 
         let familiar = Case::new().receipt["packet"]["executionBinding"]["familiar"].clone();
         let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
-        let check = |id: u32, text: &str, decision: Option<Value>| {
+        move |id: u32, text: &str, decision: Option<Value>| {
             let mut c = Case::new();
             let (digest_path, verifier_path) = installed_workers();
             let enrollment = enroll(&c, OUTCOME_KEY, digest_path, verifier_path);
             fs::write(c.dir.path().join("psyche-input.txt"), text).unwrap();
-            let expected = text_digest("account=optional\n");
+            let expected = text_digest(expected_text);
             let mut packet = outcome_packet(&c, &enrollment, text, &expected);
             let binding = &mut packet["executionBinding"];
             binding["familiar"] = familiar.clone();
@@ -2329,7 +2338,187 @@ mod unix {
                 registration,
                 terminal["baseReceipt"]["producedAt"].clone(),
             )
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rehearsal_requires_distinct_owner_bound_checks_and_preserved_inputs() {
+        use psyche_core::digest::Sha256Digest;
+        use psyche_runtime::finite::{Control, Snapshot};
+        use psyche_runtime::rehearsal::{Attempt, Conditions, Measurements, Verdict, compare};
+
+        let hash = Sha256Digest::from_raw_bytes;
+        let input = r#"{"version":1,"name":"field-notes","account":{"required":true}}"#;
+        let original = input.as_bytes();
+        let expected = r#"{"mode":"local","name":"field-notes","version":2}"#;
+        let check = installed_check(expected);
+        let transform = |strategy: &str| {
+            let body = json!({"profile":"psyche.rehearsal.read-only.v1","scenario":"startup",
+                "strategy":strategy,"attempt":hash(strategy.as_bytes()),"input":input,"inputDigest":hash(original)});
+            let output =
+                assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("psyche-rehearsal-worker"))
+                    .env_clear()
+                    .write_stdin(format!("{body}\n"))
+                    .assert()
+                    .success();
+            let out: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+            assert_eq!(out["attempt"], body["attempt"]);
+            out["artifact"].as_str().unwrap().to_owned()
         };
+        let first = transform("direct");
+        let second = transform("staged");
+        let proposed = expected.as_bytes();
+        let (agreement, a, ra, _) = check(11, &first, None);
+        let (_, b, rb, _) = check(12, &second, None);
+        let (_, invalid, bad, _) = check(13, input, None);
+        let conditions = Conditions {
+            original: hash(original),
+            inputs: hash(b"snapshot"),
+            runtime: hash(b"disposable-read-only-v1"),
+            policy: hash(b"staging-only"),
+            elapsed_limit_ms: 1000,
+            memory_limit_bytes: 65536,
+        };
+        let snapshot = Snapshot {
+            revision: agreement.key(),
+            now: OffsetDateTime::now_utc(),
+            control: Control::Active,
+            checks: 2,
+            repairs: 0,
+        };
+        // Supervisor measurements below are controlled inputs. The worker
+        // outputs and the two signed checker settlements are independent.
+        let measured = Measurements {
+            elapsed_ms: 80,
+            peak_bytes: 4096,
+            interrupted: hash(b"partial"),
+            recovered: hash(proposed),
+            recovery_receipt: hash(b"interruption-a"),
+        };
+        let mut direct = Attempt {
+            retained: None,
+            conditions: &conditions,
+            implementation: hash(b"direct"),
+            measurement: measured.clone(),
+            history: &a,
+            registration: &ra,
+            current: Some(&ra.scope),
+            bytes: first.as_bytes(),
+        };
+        let mut staged = Attempt {
+            bytes: second.as_bytes(),
+            implementation: hash(b"staged"),
+            measurement: Measurements {
+                interrupted: hash(original),
+                recovery_receipt: hash(b"interruption-b"),
+                ..measured
+            },
+            history: &b,
+            registration: &rb,
+            current: Some(&rb.scope),
+            ..direct.clone()
+        };
+        direct.retained = Some(direct.fingerprint().unwrap());
+        assert!(compare(&agreement, &snapshot, [&direct, &staged]).is_err());
+        staged.retained = Some(staged.fingerprint().unwrap());
+        let report = compare(&agreement, &snapshot, [&direct, &staged]).unwrap();
+        assert_eq!(
+            report.verdicts(),
+            [Verdict::OriginalChanged, Verdict::Passed]
+        );
+        let selected = report.proposal().unwrap();
+        assert_eq!(selected.bytes(), proposed);
+        assert_eq!(
+            selected.key(),
+            compare(&agreement, &snapshot, [&staged, &direct])
+                .unwrap()
+                .proposal()
+                .unwrap()
+                .key()
+        );
+        assert!(compare(&agreement, &snapshot, [&staged, &staged]).is_err());
+        let mut changed = staged.clone();
+        changed.measurement = direct.measurement.clone();
+        changed.measurement.recovery_receipt = hash(b"unregistered");
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        changed = staged.clone();
+        changed.measurement.recovered = hash(b"wrong");
+        changed.retained = Some(changed.fingerprint().unwrap());
+        let lost = compare(&agreement, &snapshot, [&direct, &changed]).unwrap();
+        assert_eq!(lost.verdicts()[1], Verdict::RecoveryMismatch);
+        assert!(lost.proposal().is_none());
+        let mut tie = direct.clone();
+        tie.measurement.interrupted = hash(original);
+        tie.retained = Some(tie.fingerprint().unwrap());
+        let tied = compare(&agreement, &snapshot, [&tie, &staged]).unwrap();
+        assert_eq!(tied.verdicts(), [Verdict::Passed; 2]);
+        assert!(tied.proposal().is_none());
+        changed = staged.clone();
+        changed.bytes = original;
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        changed = staged.clone();
+        changed.current = None;
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        let mut drift = rb.scope.clone();
+        drift.dependencies = hash(b"later");
+        changed.current = Some(&drift);
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        let mut foreign = conditions.clone();
+        foreign.inputs = hash(b"other");
+        changed = staged.clone();
+        changed.conditions = &foreign;
+        changed.retained = Some(changed.fingerprint().unwrap());
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        changed = staged.clone();
+        changed.implementation = direct.implementation.clone();
+        changed.retained = Some(changed.fingerprint().unwrap());
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        changed = staged.clone();
+        changed.measurement.peak_bytes = 65537;
+        assert!(compare(&agreement, &snapshot, [&direct, &changed]).is_err());
+        changed.retained = Some(changed.fingerprint().unwrap());
+        let over = compare(&agreement, &snapshot, [&direct, &changed]).unwrap();
+        assert_eq!(over.verdicts()[1], Verdict::OverBudget);
+        assert!(over.proposal().is_none());
+        let mut mismatch = Attempt {
+            history: &invalid,
+            registration: &bad,
+            current: Some(&bad.scope),
+            bytes: original,
+            ..staged.clone()
+        };
+        mismatch.retained = Some(mismatch.fingerprint().unwrap());
+        assert_eq!(
+            compare(&agreement, &snapshot, [&direct, &mismatch])
+                .unwrap()
+                .verdicts()[1],
+            Verdict::Mismatch
+        );
+        let exhausted = Snapshot {
+            repairs: 1,
+            ..snapshot
+        };
+        assert!(
+            compare(&agreement, &exhausted, [&direct, &staged])
+                .unwrap()
+                .proposal()
+                .is_none()
+        );
+        let paused = Snapshot {
+            control: Control::Paused,
+            ..snapshot
+        };
+        assert!(compare(&agreement, &paused, [&direct, &staged]).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restoration_requires_a_later_authenticated_match_on_the_same_target() {
+        use psyche_core::digest::Sha256Digest;
+        use psyche_runtime::finite::EvidenceState;
+        let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
+        let check = installed_check("account=optional\n");
 
         let (_, first, initial, _) = check(1, "account=optional\n", None);
         let (agreement, failed, prior, settled) = check(2, "account=required\n", None);
