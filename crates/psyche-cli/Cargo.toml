@@ -44,6 +44,10 @@ path = "src/bin/psyche-implementer-worker.rs"
 name = "psyche-reviewer-worker"
 path = "src/bin/psyche-reviewer-worker.rs"
 
+[[bin]]
+name = "psyche-rehearsal-worker"
+path = "src/bin/psyche-rehearsal-worker.rs"
+
 [dependencies]
 psyche-config = { workspace = true }
 psyche-runtime = { workspace = true }
