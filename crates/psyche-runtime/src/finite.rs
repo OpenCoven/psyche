@@ -276,7 +276,8 @@ impl Agreement {
 
     /// Interpret one authenticated checker assessment without admitting work.
     /// Missing current scope remains unknown. Changed or expired scope is stale,
-    /// never a demonstrated regression. Restoration requires different fresh evidence.
+    /// never a demonstrated regression. A summary cannot prove observation order.
+    /// Use [Self::observe_after] with the retained assessment to establish restoration.
     pub fn observe(
         &self,
         assessment: &Assessment,
@@ -288,13 +289,6 @@ impl Agreement {
         let evidence = assessment.evidence().clone();
         match assessment.finding() {
             Finding::Match => match previous {
-                Some(EvidenceState::RegressionObserved {
-                    evidence: old,
-                    remediation,
-                }) if old != &evidence => Ok(EvidenceState::Restored {
-                    evidence,
-                    remediation: remediation.clone(),
-                }),
                 Some(EvidenceState::RegressionObserved { .. }) => Ok(EvidenceState::Stale),
                 _ => Ok(EvidenceState::Current { evidence }),
             },
@@ -304,6 +298,43 @@ impl Agreement {
             }),
             Finding::Inapplicable if assessment.current().is_none() => Ok(EvidenceState::Unknown),
             Finding::Inapplicable | Finding::OutsideWindow => Ok(EvidenceState::Stale),
+        }
+    }
+
+    /// Compare a fresh owner assessment with a retained, previously applicable regression.
+    /// The signed decision must follow settlement of the regression. The owner still
+    /// supplies the current scope and enforces admission and any protected operation.
+    pub fn observe_after(
+        &self,
+        assessment: &Assessment,
+        regression: &Assessment,
+    ) -> Result<EvidenceState, Unavailable> {
+        let EvidenceState::RegressionObserved { remediation, .. } =
+            self.observe(regression, None)?
+        else {
+            return Err(Unavailable);
+        };
+        let state = self.observe(assessment, None)?;
+        if matches!(state, EvidenceState::Unknown | EvidenceState::Stale) {
+            return Ok(state);
+        }
+        let prior = regression.registered();
+        let current = assessment.registered();
+        if current.target != prior.target || current.expected != prior.expected {
+            return Err(Unavailable);
+        }
+        if current == prior && assessment.evidence() == regression.evidence() {
+            return Ok(state);
+        }
+        if !assessment.follows(regression) {
+            return Ok(EvidenceState::Stale);
+        }
+        match state {
+            EvidenceState::Current { evidence } => Ok(EvidenceState::Restored {
+                evidence,
+                remediation,
+            }),
+            other => Ok(other),
         }
     }
 
