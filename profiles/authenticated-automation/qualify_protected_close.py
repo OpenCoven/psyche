@@ -518,6 +518,7 @@ def check_predecessors(home, workers, previous_coven, previous_psyche):
         fixture.write_private(path, json.dumps(receipt))
         initial = home.operator("verify", "--receipt", path)
         assert initial["status"] == "verified" and home.count() == 1
+    pre_opt_in = protected.stored_digests(home)
     backup = home.root.with_name("pre-opt-in")
     shutil.copytree(home.root, backup)
     check_case(home, workers, "withdrawal", baseline)
@@ -534,17 +535,14 @@ def check_predecessors(home, workers, previous_coven, previous_psyche):
         assert old_worker["status"] == "storage_unavailable"
         assert protected.stored_digests(home) == before
     with copied_home(home, backup):
-        fixture.write_config(prior.cfg, prior.data, prior.sock, prior.public_pin, allow_fresh=False)
-        fixture.write_private(prior.bridge / "integration.json", json.dumps({
-            "executable": str(previous_psyche), "executableSha256": fixture.digest(previous_psyche),
-        }))
-        with prior.running():
-            assert prior.action(prior.lookup)["receipt"] == receipt
-            assert prior.operator("verify", "--receipt", path) == initial and prior.count() == 1
+        refusal = protected.check_current_copy(home, previous_coven, pre_opt_in)
+    assert protected.stored_digests(home) == before
+    historical = protected.matched_history(previous_coven, previous_psyche)
     with home.running():
         assert home.action(home.lookup)["receipt"] == receipt
         assert home.operator("verify", "--receipt", path) == initial and home.count() == 1
-    protected.report("matched-pre-opt-in-predecessors", receipt=initial["receiptId"], historicalHostEntries=1,
+    protected.report("protected-close-rollback", receipt=initial["receiptId"], preOptInStores=pre_opt_in,
+                     preOptInRefusal=refusal, matchedHistory=historical,
                      previousIssuer=fixture.digest(previous_coven), previousConsumer=fixture.digest(previous_psyche),
                      preservedDatabases=sorted(before))
 
