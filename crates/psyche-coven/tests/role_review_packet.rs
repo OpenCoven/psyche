@@ -561,3 +561,107 @@ fn an_implementer_result_never_settles_without_the_matching_review() {
         Err(Error::Conflict)
     ));
 }
+
+fn placed_packet(selected: &str, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    packet(|p| {
+        let profile = "coven.psyche.role-catalog.v3";
+        p["request"]["profile"] = json!(profile);
+        let mut d = descriptor(&enrollment());
+        d["profile"] = json!(profile);
+        let runtime = &mut p["executionBinding"]["runtime"];
+        runtime["descriptorVersion"] = json!("role-catalog.3");
+        runtime["descriptorDigest"]["value"] =
+            json!(hex(&Sha256::digest(canonical_bytes(&d).unwrap())));
+        let i = &mut p["invocation"];
+        i["profile"] = json!(profile);
+        let choices=[("implementer","builder","implementer",selected),("reviewer","examiner","critic","a")].map(|(role,order,specialty,id)|{
+            let roles=["a","b"].map(|key|json!({"id":key,"orderRole":specialty,"roleSkillDigest":wire_digest(&json!(key)),"active":true,"restriction":"unrestricted"}));
+            let snapshot=json!({"producerInstance":i["producerInstance"],"authorityKeyId":i["authentication"]["keyId"],"familiarId":order,"order":order,"roles":roles,"identityDigest":wire_digest(&json!(order))});
+            json!({"choice":{"role":role,"enrollment":format!("worker-{role}"),"roleId":id,"snapshotDigest":wire_digest(&snapshot)},"snapshot":snapshot,"familiarOrder":{"order":order,"orderRole":specialty,"vocabulary":"opencoven.familiar_orders.v1"}})
+        });
+        i["familiarSelections"] = json!(choices);
+        edit(i);
+    })
+}
+
+#[test]
+fn two_signed_choices_commit_different_admissions_and_results() {
+    let a = verify(&placed_packet("a", |_| {})).unwrap();
+    let b = verify(&placed_packet("b", |_| {})).unwrap();
+    let left = a.role_review().unwrap();
+    let right = b.role_review().unwrap();
+    assert_eq!(left.enrollment, right.enrollment);
+    assert_eq!(
+        left.assignments.canonical_bytes().unwrap(),
+        include_bytes!("../../../profiles/authenticated-automation/placement/a.json").as_slice()
+    );
+    assert_eq!(
+        right.assignments.canonical_bytes().unwrap(),
+        include_bytes!("../../../profiles/authenticated-automation/placement/b.json").as_slice()
+    );
+    assert_eq!(left.assignments.assignments, right.assignments.assignments);
+    assert_ne!(
+        left.assignments.canonical_bytes().unwrap(),
+        right.assignments.canonical_bytes().unwrap()
+    );
+    let (mut imp, mut rev, _) =
+        lanes(&serde_json::from_slice(&placed_packet("a", |_| {})).unwrap());
+    imp["assignmentDigest"] = json!(
+        a.review_assignment_digest(EXECUTION, "implementer", None)
+            .unwrap()
+    );
+    rev["assignmentDigest"] = json!(
+        a.review_assignment_digest(EXECUTION, "reviewer", Some(&wire_digest(&imp)))
+            .unwrap()
+    );
+    let result = a.review_result(EXECUTION, &imp, &rev).unwrap();
+    a.check_result(EXECUTION, &result).unwrap();
+    assert!(b.check_result(EXECUTION, &result).is_err());
+}
+
+#[test]
+fn signed_supreme_self_review_and_invalid_placements_never_admit() {
+    for role in ["architect", "orchestrator"] {
+        for index in 0..2 {
+            let bytes = placed_packet("a", |i| {
+                let v = &mut i["familiarSelections"][index];
+                v["snapshot"]["order"] = json!("supreme");
+                v["snapshot"]["familiarId"] = json!("supreme");
+                for member in v["snapshot"]["roles"].as_array_mut().unwrap() {
+                    member["orderRole"] = json!(role);
+                }
+                v["choice"]["snapshotDigest"] = json!(wire_digest(&v["snapshot"]));
+                v["familiarOrder"]["order"] = json!("supreme");
+                v["familiarOrder"]["orderRole"] = json!(role);
+            });
+            assert!(matches!(verify(&bytes), Err(Error::Grant)));
+        }
+    }
+    let cases: Vec<Edit> = vec![
+        Box::new(|s| *s = json!([])),
+        Box::new(|s| s[1] = s[0].clone()),
+        Box::new(|s| s.as_array_mut().unwrap().push(json!({}))),
+        Box::new(|s| s[0]["choice"]["enrollment"] = json!("worker-reviewer")),
+        Box::new(|s| s[0]["choice"]["roleId"] = json!("absent")),
+        Box::new(|s| s[0]["familiarOrder"]["vocabulary"] = json!("unknown")),
+        Box::new(|s| s[0]["familiarOrder"]["orderRole"] = json!("critic")),
+        Box::new(|s| s[0]["snapshot"]["roles"][0]["active"] = json!(false)),
+        Box::new(|s| s[0]["snapshot"]["roles"][1]["id"] = json!("a")),
+        Box::new(|s| s[0]["snapshot"]["authorityKeyId"] = json!("other-key")),
+        Box::new(|s| s[0]["snapshot"]["producerInstance"] = json!("other")),
+        Box::new(|s| s[0]["snapshot"]["familiarId"] = json!("examiner")),
+    ];
+    for edit in cases {
+        let bytes = placed_packet("a", |i| {
+            let s = &mut i["familiarSelections"];
+            edit(s);
+            if let Some(first) = s.get_mut(0) {
+                first["choice"]["snapshotDigest"] = json!(wire_digest(&first["snapshot"]));
+            }
+        });
+        assert!(matches!(verify(&bytes), Err(Error::Grant)));
+    }
+    let mut tampered: Value = serde_json::from_slice(&placed_packet("a", |_| {})).unwrap();
+    tampered["invocation"]["familiarSelections"][0]["choice"]["roleId"] = json!("b");
+    assert!(verify(&serde_json::to_vec(&tampered).unwrap()).is_err());
+}

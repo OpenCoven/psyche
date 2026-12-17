@@ -126,7 +126,14 @@ pub fn run(
         .map_err(|_| Error::Trust)?
         .map(review::Configuration::enrolled)
         .transpose()?;
+    let placement = config
+        .extensions
+        .get::<review::Configuration>("psyche.automation.role-catalog.v3")
+        .map_err(|_| Error::Trust)?
+        .map(review::Configuration::enrolled)
+        .transpose()?;
     let pairs = Pairs {
+        placement,
         original: enrolled(pair::CONFIG_KEY)?,
         outcome: enrolled(pair::OUTCOME_CONFIG_KEY)?,
         role_catalog,
@@ -141,6 +148,7 @@ struct Pairs {
     outcome: Option<pair::Configuration>,
     role_catalog: Option<pair::RoleCatalog>,
     role_review: Option<review::Enrolled>,
+    placement: Option<review::Enrolled>,
 }
 
 impl Pairs {
@@ -163,11 +171,14 @@ impl Pairs {
         }
         // The working roles run only under their own key, and only that exact enrollment.
         if let Some(admitted) = packet.role_review() {
-            return self
-                .role_review
-                .as_ref()
-                .filter(|enrolled| enrolled.enrollment == admitted.enrollment)
-                .map(|enrolled| &enrolled.lanes);
+            return if admitted.assignments.familiar_selections.is_some() {
+                &self.placement
+            } else {
+                &self.role_review
+            }
+            .as_ref()
+            .filter(|enrolled| enrolled.enrollment == admitted.enrollment)
+            .map(|enrolled| &enrolled.lanes);
         }
         packet
             .pair_profile()
@@ -279,8 +290,16 @@ fn dispatch(
                 "counts": counts
             }))
         }
-        Operation::PairHostCount(Some(wire::role_review::PROFILE)) => {
-            let enrolled = pairs.role_review.as_ref().ok_or(Error::Trust)?;
+        Operation::PairHostCount(Some(
+            profile @ (wire::role_review::PROFILE | wire::role_review::PLACEMENT),
+        )) => {
+            let enrolled = if profile == wire::role_review::PLACEMENT {
+                &pairs.placement
+            } else {
+                &pairs.role_review
+            }
+            .as_ref()
+            .ok_or(Error::Trust)?;
             let _prepared = enrolled.lanes.prepare()?;
             // Physical entries of each lane, in implementer and reviewer order.
             let counts = [
@@ -289,7 +308,7 @@ fn dispatch(
             ];
             let catalogs = wire::role_review::supported_catalogs();
             Ok(json!({
-                "status": "observed", "profile": wire::role_review::PROFILE,
+                "status": "observed", "profile": profile,
                 "audience": wire::AUDIENCE, "freshAdmission": wire::LIVE_PROFILE,
                 "workerEnrollment": enrolled.enrollment,
                 "workerAdmission": wire::WORKER_PROFILE,

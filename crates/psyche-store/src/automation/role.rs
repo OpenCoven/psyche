@@ -20,7 +20,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use psyche_core::contracts::role::ResolvedCatalog;
-use psyche_core::contracts::role::assignment::{ADMISSION_SCHEMA_VERSION, AdmittedAssignments};
+use psyche_core::contracts::role::assignment::{
+    ADMISSION_SCHEMA_VERSION, AdmittedAssignments, PLACED_SCHEMA,
+};
 use psyche_core::digest::Sha256Digest;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -103,7 +105,13 @@ fn prepare<'a>(
     catalog: &'a ResolvedCatalog,
 ) -> Result<Prepared<'a>> {
     if !is_execution(execution)
-        || admitted.schema_version != ADMISSION_SCHEMA_VERSION
+        || match &admitted.familiar_selections {
+            None => admitted.schema_version != ADMISSION_SCHEMA_VERSION,
+            Some(placement) => {
+                admitted.schema_version != PLACED_SCHEMA
+                    || !placement.consistent(&admitted.assignments)
+            }
+        }
         || &admitted.catalog_digest != catalog.catalog_digest()
         || admitted.assignments.is_empty()
     {

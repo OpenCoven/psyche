@@ -495,3 +495,23 @@ python3 -B profiles/authenticated-automation/qualify_review.py --case readback \
 The previous pair settles one `coven.psyche.role-catalog.v1` receipt, and the stopped home is copied as the matched backup. On a copy, the current Psyche, which also enrolls the working roles, verifies that receipt offline with fresh admission disabled, and its output must equal the previous Psyche's byte for byte. The current pair then serves the receipt with no new attempt, unchanged catalog v1 entry counts and no working-role entry, also after a restart. The backup's stores must be unchanged, and the previous pair must still serve the receipt from a fresh copy of it.
 
 There is no kill between a lane's terminal commit and its read-back, for the [reason given for the role-catalog pair](#qualify-the-role-catalog-pair-on-the-installed-pair): this runner has no way to hold that point with unmodified binaries. `lost-ack` is the recovery case for a committed result. An owner stop between the two lanes is covered at the producer by Coven's test `a_stop_between_the_working_lanes_withholds_the_reviewer`, not on the installed pair.
+
+## Placed review pair
+
+The experimental `coven.psyche.role-catalog.v3` request reuses catalog v2 and the same operation. Enable it only in a disposable home under the separate `psyche.automation.role-catalog.v3` extension. The descriptor version is `role-catalog.3`. Neither earlier extension authorizes v3. The signed invocation retains the exact owner enrollment and adds two `familiarSelections` in implementer then reviewer order. Each choice commits its position, worker ID, exact role ID and canonical snapshot digest. A snapshot binds producer instance, stable familiar ID, identity digest, Order and a bounded membership list including role/skill digests. The selected active entry must agree with the declared specialization, restriction and pinned vocabulary. The producer vouches for the supplied snapshot. Psyche never opens local identity files.
+
+The admitted schema `psyche.experimental.role_assignment.v2` adds `familiar_selections` to the old assignment fields. The durable role store retains the complete bytes. Both lane digests and `psyche.automation.role-catalog-result.v3` commit the new admitted digest. Replay checks the original signed selection. Changes to current policy can stop fresh entry and cannot replace historical roles. The existing grant intersection, attempt fence, proposal dependency and revocation rules remain in effect.
+
+Run the working-role command above with `--placement a` or `--placement b` and case `approve`, `reject` or `lost-ack`. The runner checks the durable bytes against its independent reconstruction, then disables new submissions and changes current membership before restart. Generate the two deterministic cross-repository byte vectors with `python3 placement/generate.py` from this directory. The only independent difference is the first role ID. Changes of attempt, instance or enrollment are unnecessary.
+
+| Route | Required behavior for isolated qualification |
+|---|---|
+| Fresh owner dispatch, scheduled or definition-driven execution | Require the exact authorized request, automation revision, enrollment and selection at signing. No generic override or fallback. |
+| Host reservation and both worker challenges | Recheck the owner projection and existing live authority before fresh entry. |
+| Direct adapter input | Require the signed binding, producer pin, exact enrollment, independently valid selections and live permits. No caller-provided generic flag. |
+| Replay, lost acknowledgement and historical verification | Use original admitted bytes and execution. Do not reacquire a different choice or enter twice. |
+| Rollback | Keep the owner reservation disabled, disable fresh admission and retain the signed packets, original verifier and matched stores for reconciliation. |
+
+Before broader enforcement, the owner must confirm route coverage across all installations and legacy producers. Disable any fresh familiar route lacking trustworthy classification. Ordinary legacy workloads keep their existing reader and profile. This qualification exercises deterministic workers only.
+
+The producer label `local-authority` can repeat across installations. Each membership projection therefore pins the trusted dispatch key ID as `authorityKeyId`. Signing compares it against the binding, admission against the verified pin, and historical checking against the original authentication. Rotate the owner projection before new work under a replacement key. Key rotation never creates a distinct familiar for separation.

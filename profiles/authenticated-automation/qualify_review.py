@@ -30,6 +30,7 @@ import tempfile
 import qualify_installed as fixture
 import qualify_pair as pair
 import qualify_role as role
+import placement_fixture
 
 PROFILE = "coven.psyche.role-catalog.v2"
 EXTENSION = "psyche.automation.role-catalog.v2"
@@ -53,15 +54,18 @@ def sha(text):
 
 class ReviewLane:
     profile = PROFILE
+    extension = EXTENSION
+    result_profile = RESULT
+    selection = None
 
     def __init__(self, text):
         self.text = text
 
     def command(self, op, **fields):
-        return {"action": f"coven.automations.psyche.{op}.v1", "profile": PROFILE, **fields}
+        return {"action": f"coven.automations.psyche.{op}.v1", "profile": self.profile, **fields}
 
     def request(self):
-        return {"profile": PROFILE, "operation": "propose-then-review", "text": self.text,
+        return {"profile": self.profile, "operation": "propose-then-review", "text": self.text,
                 "catalogDigest": CATALOG}
 
     def enrollment(self, workers, change=None):
@@ -73,12 +77,12 @@ class ReviewLane:
         return entries
 
     def lines(self, workers, change=None):
-        out = [f'[extensions."{EXTENSION}"]']
+        out = [f'[extensions."{self.extension}"]']
         for name, path in workers.items():
             out.append(f"{name}Executable = {json.dumps(str(path))}")
-        out += [f'[extensions."{EXTENSION}".enrollment]', f'catalogDigest = "{CATALOG}"']
+        out += [f'[extensions."{self.extension}".enrollment]', f'catalogDigest = "{CATALOG}"']
         for entry in self.enrollment(workers, change):
-            out.append(f'[[extensions."{EXTENSION}".enrollment.workers]]')
+            out.append(f'[[extensions."{self.extension}".enrollment.workers]]')
             out += [f"{key} = {json.dumps(value)}" for key, value in entry.items()]
         return out
 
@@ -87,7 +91,7 @@ class ReviewLane:
         fixture.write_private(target, target.read_text() + "\n".join(self.lines(workers, change)) + "\n")
 
     def advertised(self, home, config=None):
-        return home.operator("pair-host-count", "--profile", PROFILE, config=config)
+        return home.operator("pair-host-count", "--profile", self.profile, config=config)
 
     def verify(self, packet, result):
         """Recompute the whole aggregate from the signed packet and Psyche's pins."""
@@ -103,7 +107,7 @@ class ReviewLane:
             and enrolled["implementer"]["executableDigest"] != enrolled["reviewer"]["executableDigest"],
             "the reviewer is not a different enrolled worker")
         grants = {"implementer": (["analysis.read"], "signed_input_read"), "reviewer": ([], "none")}
-        admitted = pair.digest_json({
+        admission = {
             "schema_version": "psyche.experimental.role_assignment.v1",
             "catalog_digest": CATALOG,
             "assignments": [
@@ -112,7 +116,14 @@ class ReviewLane:
                  "effective_grant": {"capabilities": grants[name][0], "scope": grants[name][1]}}
                 for name in ROLES
             ],
-        })
+        }
+        if self.selection:
+            fixture.require(invocation["familiarSelections"] == self.expected,
+                            "selected membership differs from the owner projection")
+            admission.update(schema_version="psyche.experimental.role_assignment.v2",
+                             familiar_selections=self.expected)
+            placement_fixture.verify(self.data, result, admission)
+        admitted = pair.digest_json(admission)
         read_scope = {"kind": "filesystem", "root": "project", "path": "psyche-input.txt",
                       "access": "read", "recursive": False}
         scopes = {"implementer": [read_scope], "reviewer": []}
@@ -143,7 +154,7 @@ class ReviewLane:
                     "entryDigest": retained[1].get("entryDigest")}
         expected = {key: invocation[key] for key in (
             "producerInstance", "invocationKey", "attemptId", "requestDigest")}
-        expected.update(profile=RESULT, executionId=result["executionId"], outputDigest=proposal,
+        expected.update(profile=self.result_profile, executionId=result["executionId"], outputDigest=proposal,
                         catalogDigest=CATALOG, admittedDigest=admitted, outcome=reviewer["outcome"])
         if rejected:
             reviewer["failure"] = {"code": "review_rejected", "proposalDigest": proposal}
@@ -199,6 +210,9 @@ def prepare(home, workers, lane):
     fixture.write_private(home.project / "psyche-input.txt", lane.text)
     define(home, lane)
     lane.configure(home, home.cfg, home.data, workers, True)
+    if lane.selection:
+        lane.data = home.data
+        lane.expected = placement_fixture.provision(home, lane, workers, lane.selection)
     advertised = lane.advertised(home)
     fixture.require(advertised["counts"] == [0, 0], "lane ledger already has entries")
     fixture.require(CATALOG in advertised.get("supportedCatalogs", []),
@@ -226,7 +240,7 @@ def run(home, workers, lane, advertised):
     dispatch = lane.command("dispatch", automationId="pair", expectedRevision=1, adoptionKey=pair.KEY)
     accepted = home.action(dispatch)
     packet, result = accepted["packet"], accepted["result"]
-    fixture.require(packet["invocation"]["profile"] == PROFILE, "the packet names another profile")
+    fixture.require(packet["invocation"]["profile"] == lane.profile, "the packet names another profile")
     expected = lane.verify(packet, result)
     fixture.require(lane.advertised(home)["counts"] == [1, 1] and pair.count_attempts(home) == 1,
                     "expected one entry for each lane and one producer attempt")
@@ -270,6 +284,8 @@ def run(home, workers, lane, advertised):
                 attempt=packet["invocation"]["attemptId"], execution=result["executionId"],
                 receipt=verified["receiptId"], receiptOutcome=receipt["baseReceipt"]["outcome"],
                 workerAdmission=advertised.get("workerAdmission"), result=result)
+    if lane.selection:
+        placement_fixture.rollback(home)
     lane.configure(home, home.cfg, home.data, workers, False)
     home.daemon("restart")
     reopened = home.action(lane.command("reconcile", adoptionKey=pair.KEY))
@@ -289,6 +305,8 @@ def lost_ack(home, workers, lane):
     fixture.require(pair.count_attempts(home) == 1 and lane.advertised(home)["counts"] == [1, 1],
                     "the lost acknowledgement changed the attempt or lane counts")
     before = ledger(home.data)
+    if lane.selection:
+        placement_fixture.rollback(home)
     lane.configure(home, home.cfg, home.data, workers, False)
     home.daemon("restart")
     pending = home.action(lane.command("reconcile", adoptionKey=pair.KEY))
@@ -517,9 +535,17 @@ def main():
         cli.add_argument(f"--{name}", type=binary, help="readback only")
     cli.add_argument("--case", required=True,
                      choices=("approve", "reject", "refuse", "lost-ack", "readback"))
+    cli.add_argument("--placement", choices=("a", "b"), help="v3 exact Builder role")
     args = cli.parse_args()
     lane = ReviewLane("" if args.case == "reject" else fixture.TEXT)
-    pair.report("binary-identities", case=args.case, profile=PROFILE,
+    if args.placement:
+        if args.case not in ("approve", "reject", "lost-ack"):
+            cli.error("placement supports approve, reject and lost-ack")
+        lane.selection = args.placement
+        lane.profile = "coven.psyche.role-catalog.v3"
+        lane.extension = "psyche.automation.role-catalog.v3"
+        lane.result_profile = "psyche.automation.role-catalog-result.v3"
+    pair.report("binary-identities", case=args.case, profile=lane.profile,
                 sha256={key: fixture.digest(value) for key, value in vars(args).items()
                         if isinstance(value, Path)})
     workers = {"implementer": args.implementer, "reviewer": args.reviewer}
