@@ -58,6 +58,29 @@ pub struct Store {
 static INITIALIZATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 impl Store {
+    /// Inspect an existing database in one read-only snapshot, without migration.
+    /// A missing database yields `None`. The callback cannot retain the connection.
+    pub fn inspect_existing<T>(
+        path: &Path,
+        read: impl FnOnce(&Self) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        let Some(connection) = connection::open_existing_reader(path)? else {
+            return Ok(None);
+        };
+        let store = Self { connection };
+        // The connection is fresh, so no transaction can already be active.
+        // Borrow it immutably to allow ordinary Store::load calls inside the snapshot.
+        let tx = store.connection.unchecked_transaction()?;
+        let found = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        if found > CURRENT_DATABASE_VERSION {
+            return Err(StoreError::UnsupportedDatabaseVersion { found });
+        }
+        migrations::validate_schema_at(&tx, found)?;
+        let result = read(&store);
+        tx.commit()?;
+        Ok(Some(result))
+    }
+
     /// Opens a store and atomically applies every missing known migration.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let initialization_lock = INITIALIZATION_LOCK.get_or_init(|| Mutex::new(()));
