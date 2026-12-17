@@ -245,6 +245,10 @@ Accurate but incomplete:
 
 [Read-only transformations and comparison](REHEARSAL.md) live in `crates/psyche-runtime/src/rehearsal/worker.rs` and `crates/psyche-runtime/src/rehearsal.rs`. The executable tests are in `crates/psyche-cli/tests/rehearsal.rs`. The signed comparison test in `crates/psyche-cli/tests/automation.rs` uses the existing finite agreement and checker.
 
+## Repeated finite checks
+
+`crates/psyche-runtime/src/finite/subject.rs` verifies the optional owner mapping in [protocol ownership](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). The authenticated fields come from `crates/psyche-coven/src/automation/terminal.rs`. See `crates/psyche-runtime/tests/finite.rs` for intent correlation and `crates/psyche-cli/tests/automation.rs` for fresh embodiments and ordered restoration.
+
 ## Authenticated automation restart
 
 `crates/psyche-coven/src/automation/` verifies Coven's invocation, execution binding and terminal receipt with the owner-provisioned Ed25519 pin and five embedded producer schemas. `crates/psyche-store/src/automation.rs` owns reservations, terminal evidence and the independent host observation ledger. `crates/psyche-runtime/src/automation.rs` composes those boundaries and performs the one read-only digest. The normal operator entry point is `psyche automation`. The shared immutable vector, source provenance, pin provisioning, crash controls and exact test commands are in the [operator profile](../profiles/authenticated-automation/README.md).

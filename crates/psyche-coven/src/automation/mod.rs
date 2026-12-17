@@ -19,7 +19,7 @@ pub use admission::{
     Assignment, Challenge, LIVE_PROFILE, Permit, STOP_PROFILE, WORKER_PROFILE, WorkerPermit,
     WorkerStop,
 };
-pub use terminal::Terminal;
+pub use terminal::{DispatchIdentity, Terminal};
 
 /// Producer-owned signed invocation profile.
 pub const PROFILE: &str = "coven.psyche.invocation.v1";
