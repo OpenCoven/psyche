@@ -2,6 +2,67 @@
 use super::*;
 use psyche_core::digest::{Sha256Digest, digest};
 
+/// Stable fields of the authenticated invocation. This omits attempt-specific
+/// evidence and must never substitute for the complete packet or subject.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchIdentity {
+    /// Authenticated principal.
+    pub principal: String,
+    /// Exact proof reference, including grant revision.
+    pub proof: String,
+    /// Signed destination.
+    pub audience: String,
+    /// Active automation.
+    pub automation: String,
+    /// Exact definition revision.
+    pub revision: u64,
+    /// Exact definition bytes.
+    pub definition: Sha256Digest,
+    /// Familiar ledger root.
+    pub root: String,
+    /// Active identity revision.
+    pub identity: String,
+    /// Accepted declaration.
+    pub declaration: Sha256Digest,
+    /// Policy applied at each dispatch.
+    pub policy: String,
+    /// Maximum age of the embodiment check.
+    pub ceiling: u32,
+}
+
+impl Terminal {
+    /// Read only from the original authenticated bytes, even if a caller has
+    /// replaced the public packet handle.
+    pub fn dispatch_identity(&self) -> Result<DispatchIdentity> {
+        let packet = &self.value["packet"];
+        let binding = &packet["executionBinding"];
+        let principal = &binding["principal"];
+        let base = &binding["base"];
+        let familiar = &binding["familiar"];
+        let sha = |v: &Value| {
+            Sha256Digest::parse(&format!("sha256:{}", text(v, "value")?))
+                .map_err(|_| Error::Invalid)
+        };
+        Ok(DispatchIdentity {
+            principal: text(principal, "principalId")?.to_owned(),
+            proof: text(principal, "authorizationProofRef")?.to_owned(),
+            audience: text(&packet["invocation"], "audience")?.to_owned(),
+            automation: text(base, "automationId")?.to_owned(),
+            revision: base["automationRevision"].as_u64().ok_or(Error::Invalid)?,
+            definition: sha(&base["definitionDigest"])?,
+            root: text(familiar, "familiarRootId")?.to_owned(),
+            identity: text(familiar, "identityRevisionId")?.to_owned(),
+            declaration: sha(&familiar["declarationDigest"])?,
+            policy: text(familiar, "freshnessPolicyVersion")?.to_owned(),
+            ceiling: familiar["freshnessBoundSeconds"]
+                .as_u64()
+                .and_then(|v| v.try_into().ok())
+                .ok_or(Error::Invalid)?,
+        })
+    }
+}
+
 /// Validated terminal packet still requiring a match with the original local host result.
 #[derive(Debug)]
 pub struct Terminal {
@@ -163,5 +224,11 @@ impl Terminal {
     /// Canonical complete evidence for offline recovery.
     pub fn bytes(&self) -> Result<Vec<u8>> {
         canonical(&self.value)
+    }
+}
+
+impl std::fmt::Debug for DispatchIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DispatchIdentity").finish_non_exhaustive()
     }
 }

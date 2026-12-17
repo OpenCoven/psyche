@@ -53,6 +53,7 @@ pub struct Registration {
 
 /// Reopened evidence. This remains historical even after a dependency changes.
 pub struct Historical {
+    pub(crate) identity: wire::DispatchIdentity,
     packet: Sha256Digest,
     receipt: String,
     execution: String,
@@ -81,6 +82,7 @@ pub enum Finding {
 /// Authenticated finding bound to the exact owner registration and current scope.
 /// Fields stay private so another crate cannot manufacture an accepted assessment.
 pub struct Assessment {
+    pub(crate) subject: Option<Sha256Digest>,
     interval: (OffsetDateTime, OffsetDateTime),
     execution: String,
     receipt: String,
@@ -116,6 +118,7 @@ pub fn reopen(config: &Config, bytes: &[u8]) -> Result<Historical, Error> {
     let packet = &terminal.packet;
     let (principal, familiar) = terminal.subject()?;
     Ok(Historical {
+        identity: terminal.dispatch_identity()?,
         packet: Sha256Digest::from_raw_bytes(&packet.bytes()?),
         receipt: terminal.receipt_id()?.to_owned(),
         execution: terminal.execution_id()?.to_owned(),
@@ -163,6 +166,7 @@ impl Historical {
         now: OffsetDateTime,
     ) -> Result<Assessment, Error> {
         Ok(Assessment {
+            subject: None,
             interval: self.interval,
             execution: self.execution.clone(),
             receipt: self.receipt.clone(),
