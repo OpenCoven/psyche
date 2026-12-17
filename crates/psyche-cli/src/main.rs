@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod automation;
+mod finite;
 mod verification;
 
 use clap::{Parser, Subcommand};
@@ -57,6 +58,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Inspect historical finite terms against ordered fingerprints from stdin.
+    FiniteInspect,
     /// Adopt or verify one owner-local authenticated Coven automation.
     Automation {
         #[command(subcommand)]
@@ -174,6 +177,7 @@ async fn main() -> ExitCode {
 
     let config = match psyche_config::load_path(&path) {
         Ok(c) => c,
+        Err(_) if matches!(command, Command::FiniteInspect) => return finite::unavailable(),
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(EXIT_CONFIG);
@@ -186,6 +190,7 @@ async fn main() -> ExitCode {
     tracing::debug!(path = %path.display(), "configuration loaded");
 
     match command {
+        Command::FiniteInspect => finite::run(&config),
         Command::Automation { command } => automation::run(&config, command),
         Command::Verification { command } => verification::run(&config, command),
         // Returned by the match above, which is the only way `command` is

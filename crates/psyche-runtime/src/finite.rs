@@ -3,7 +3,9 @@
 //! Only the trusted owner may supply the accepted content digest and the current
 //! revision. Matching bytes prove correlation, never acceptance or dispatch authority.
 //! The existing intent wire format is unchanged. This module has no scheduler.
+pub mod readback;
 mod subject;
+
 use crate::automation::checker::{Assessment, Finding, Scope};
 use psyche_core::{
     contracts::{CanonicalDocument, IdentitySnapshot, Intent, SchemaKind},

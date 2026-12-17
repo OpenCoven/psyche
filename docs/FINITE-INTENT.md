@@ -1,5 +1,15 @@
 # Finite intent readback
 
+## Inspect retained revisions locally
+
+Run `psyche --config psyche.toml finite-inspect < chain.json` with a private request file. Send one JSON object and close stdin. The exact fields are `profile` set to `psyche.finite-readback.v1` and `chain` containing 1 through 32 objects in ascending order beginning with revision one. Each object has exactly two strings, `intent` for the canonical intent ID and `fingerprint` for the independently retained SHA-256 commitment. The entire request including whitespace must fit within 16 KiB. Longer histories cannot be truncated at the beginning or joined from separate inspections.
+
+The command validates all links in one read-only snapshot of the configured `psyche.sqlite3`. Success returns `profile`, `status` set to `historical`, and the last requested `fingerprint` and `terms`. Even a superseded or expired prefix can match. The counts are original ceilings. Obtain current acceptance, control state and remaining budgets separately from Coven before making a decision. Keep the result local because it contains correlatable IDs and commitments.
+
+Malformed requests, missing or unsupported stores, absent records and conflicting links return `{"status":"unavailable"}` with a failing exit code. Discard any output on process failure. The command never initializes or migrates the store. SQLite can maintain reader metadata in shared memory. Run `cargo test --locked -p psyche-cli --test finite_readback` for subprocess, privacy and concurrent writer checks.
+
+## Agreement binding
+
 The experimental Rust consumer in `psyche_runtime::finite` uses the existing immutable intent record. It reads an opt-in constraint named `psyche.finite-outcome.v1`. The terms name the original intent, revision, predecessor commitment, accepted principal and familiar bindings, criteria, scope, trigger set, checker policy, freshness, independent ceilings, response limit and finite time window. Principal, familiar snapshot, requested outcome, project and evidence requirements also remain part of the exact intent.
 
 A trusted owner must derive the accepted principal, familiar, scope, criteria and checker commitments from the canonical execution binding and actual accepted revisions. Include targets and platforms in the scope. Include approved implementation revisions in the checker policy. The trigger commitment names the accepted dependency policy; moving dependency identities and revisions remain current owner state. A digest without its trusted source records cannot establish applicability. Construct all constraints before issuing the immutable intent. Supply the exact historical identity snapshot to `fingerprint`. It commits to the full canonical intent and snapshot, including other constraints, identity provenance and role skill digest. The snapshot must name the same principal, match the referenced ID and have been resolved by the time the intent was created. The intent's embedded digest alone cannot serve as acceptance.
