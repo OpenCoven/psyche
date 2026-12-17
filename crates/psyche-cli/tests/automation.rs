@@ -2206,6 +2206,7 @@ mod unix {
     fn finite_agreement(
         c: &Case,
         scope: &mut psyche_runtime::automation::checker::Scope,
+        owner: Option<&psyche_runtime::finite::OwnerSubject>,
     ) -> psyche_runtime::finite::Agreement {
         use psyche_core::{
             contracts::{CanonicalDocument, IdentitySnapshot, Intent},
@@ -2228,13 +2229,21 @@ mod unix {
         ))
         .unwrap();
         identity.snapshot_id = intent.familiar_snapshot_id.clone();
+        if let Some(subject) = owner {
+            intent.principal_id = subject.dispatch.principal.clone();
+            identity.familiar_id = subject.dispatch.root.clone();
+            identity.declaration_digest = subject.dispatch.declaration.clone();
+            intent
+                .constraints
+                .insert(psyche_runtime::finite::SUBJECT.into(), json!(subject));
+        }
         identity.principal_id = intent.principal_id.clone();
         let terms = Terms {
             root: intent.intent_id.clone(),
             revision: 1.try_into().unwrap(),
             previous: None,
             principal: scope.principal.clone(),
-            familiar: scope.familiar.clone(),
+            familiar: owner.map_or_else(|| scope.familiar.clone(), |s| s.pin().unwrap()),
             criteria: scope.criteria.clone(),
             scope: scope.boundaries.clone(),
             triggers: Sha256Digest::from_raw_bytes(b"compatibility premise"),
@@ -2265,6 +2274,7 @@ mod unix {
     #[cfg(target_os = "macos")]
     fn installed_check(
         expected_text: &'static str,
+        owner: Option<psyche_runtime::finite::OwnerSubject>,
     ) -> impl Fn(
         u32,
         &str,
@@ -2288,6 +2298,11 @@ mod unix {
             let expected = text_digest(expected_text);
             let mut packet = outcome_packet(&c, &enrollment, text, &expected);
             let binding = &mut packet["executionBinding"];
+            let mut familiar = familiar.clone();
+            if owner.is_some() {
+                familiar["embodimentBindingId"] = json!(format!("embodiment:check-{id}"));
+                familiar["embodimentDigest"]["value"] = json!(digest(&id.to_be_bytes()));
+            }
             binding["familiar"] = familiar.clone();
             binding["decisionTimestamp"] =
                 decision.unwrap_or_else(|| json!(timestamp(OffsetDateTime::now_utc())));
@@ -2316,7 +2331,7 @@ mod unix {
                 workers: commitment(&enrollment).unwrap(),
                 max_age_seconds: 600.try_into().unwrap(),
             };
-            let agreement = finite_agreement(&c, &mut scope);
+            let agreement = finite_agreement(&c, &mut scope, owner.as_ref());
             c.receipt["packet"] = packet.clone();
             let adopted = c.call("adopt", Some(&c.file("check.json", &packet)));
             assert_eq!(adopted["status"], "result_available", "{adopted}");
@@ -2352,7 +2367,7 @@ mod unix {
         let input = r#"{"version":1,"name":"field-notes","account":{"required":true}}"#;
         let original = input.as_bytes();
         let expected = r#"{"mode":"local","name":"field-notes","version":2}"#;
-        let check = installed_check(expected);
+        let check = installed_check(expected, None);
         let transform = |strategy: &str| {
             let body = json!({"profile":"psyche.rehearsal.read-only.v1","scenario":"startup",
                 "strategy":strategy,"attempt":hash(strategy.as_bytes()),"input":input,"inputDigest":hash(original)});
@@ -2514,11 +2529,97 @@ mod unix {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn repeated_subject_requires_a_fresh_owner_mapping_for_each_embodiment() {
+        use psyche_core::digest::Sha256Digest;
+        use psyche_runtime::finite::{DispatchIdentity, EvidenceState, Mapping, OwnerSubject};
+        let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
+        let owner = OwnerSubject {
+            dispatch: DispatchIdentity {
+                principal: "principal:val".into(),
+                proof: "proof:principal-session-1".into(),
+                audience: "psyche.automation.v1".into(),
+                automation: "daily-notes".into(),
+                revision: 4,
+                definition: Sha256Digest::parse(&format!("sha256:{}", "1".repeat(64))).unwrap(),
+                root: "familiar:charm".into(),
+                identity: "revision:charm-42".into(),
+                declaration: Sha256Digest::parse(&format!("sha256:{}", "5".repeat(64))).unwrap(),
+                policy: "familiar-freshness:1".into(),
+                ceiling: 300,
+            },
+            generation: 5.try_into().unwrap(),
+            bundle: hash("bundle"),
+            restrictions: hash("restrictions"),
+        };
+        let check = installed_check("account=optional\n", Some(owner.clone()));
+        let (agreement, failed, prior, _) = check(1, "account=required\n", None);
+        let (again, last, next, _) = check(2, "account=optional\n", None);
+        assert_eq!(agreement.key(), again.key());
+        assert_ne!(prior.scope.familiar, next.scope.familiar);
+        let mapping = |s: &psyche_runtime::automation::checker::Scope| Mapping {
+            packet: s.packet.clone(),
+            embodiment: s.familiar.clone(),
+            owner: owner.clone(),
+        };
+        let old = mapping(&prior.scope);
+        let active = mapping(&next.scope);
+        let now = OffsetDateTime::now_utc();
+        let regression = failed
+            .assess_subject(&prior, &old, Some((&prior.scope, &old)), now)
+            .unwrap();
+        let current = Some((&next.scope, &active));
+        let after = last.assess_subject(&next, &active, current, now).unwrap();
+        assert!(matches!(
+            agreement.observe_after(&after, &regression),
+            Ok(EvidenceState::Restored { .. })
+        ));
+        let unknown = last.assess_subject(&next, &active, None, now).unwrap();
+        assert_eq!(
+            agreement.observe(&unknown, None),
+            Ok(EvidenceState::Unknown)
+        );
+        let exact = last.assess_bound(&next, Some(&next.scope), now).unwrap();
+        assert!(agreement.observe(&exact, None).is_err());
+        assert!(last.assess_subject(&next, &old, current, now).is_err());
+        let mut substituted = active.clone();
+        substituted.embodiment = old.embodiment.clone();
+        assert!(
+            last.assess_subject(&next, &substituted, current, now)
+                .is_err()
+        );
+        let mut changed = active.clone();
+        changed.owner.restrictions = hash("other");
+        assert!(
+            last.assess_subject(&next, &active, Some((&next.scope, &changed)), now)
+                .is_err()
+        );
+        let foreign = last
+            .assess_subject(&next, &changed, Some((&next.scope, &changed)), now)
+            .unwrap();
+        assert!(agreement.observe(&foreign, None).is_err());
+        for change in [
+            |s: &mut DispatchIdentity| s.proof.push('x'),
+            |s: &mut DispatchIdentity| s.audience.push('x'),
+            |s: &mut DispatchIdentity| s.identity.push('x'),
+            |s: &mut DispatchIdentity| s.revision += 1,
+            |s: &mut DispatchIdentity| s.ceiling -= 1,
+        ] {
+            let mut forged = active.clone();
+            change(&mut forged.owner.dispatch);
+            assert!(
+                last.assess_subject(&next, &forged, Some((&next.scope, &forged)), now)
+                    .is_err()
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn restoration_requires_a_later_authenticated_match_on_the_same_target() {
         use psyche_core::digest::Sha256Digest;
         use psyche_runtime::finite::EvidenceState;
         let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
-        let check = installed_check("account=optional\n");
+        let check = installed_check("account=optional\n", None);
 
         let (_, first, initial, _) = check(1, "account=optional\n", None);
         let (agreement, failed, prior, settled) = check(2, "account=required\n", None);
@@ -2615,7 +2716,7 @@ mod unix {
                 workers: commitment(&enrollment).unwrap(),
                 max_age_seconds: 600.try_into().unwrap(),
             };
-            let agreement = finite_agreement(&c, &mut scope);
+            let agreement = finite_agreement(&c, &mut scope, None);
             c.receipt["packet"] = packet.clone();
             let packet_file = c.file("checker.json", &packet);
             let config = psyche_config::load_path(&c.config).unwrap();

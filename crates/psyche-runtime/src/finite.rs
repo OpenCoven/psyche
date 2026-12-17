@@ -4,6 +4,7 @@
 //! revision. Matching bytes prove correlation, never acceptance or dispatch authority.
 //! The existing intent wire format is unchanged. This module has no scheduler.
 pub mod readback;
+mod subject;
 
 use crate::automation::checker::{Assessment, Finding, Scope};
 use psyche_core::{
@@ -13,6 +14,7 @@ use psyche_core::{
 };
 use psyche_store::Store;
 use std::num::{NonZeroU32, NonZeroU64};
+pub use subject::{DispatchIdentity, Mapping, OwnerSubject, SUBJECT};
 use time::OffsetDateTime;
 
 /// Maximum response ceiling. All effects still need separate, current authorization.
@@ -38,7 +40,7 @@ pub struct Terms {
     pub previous: Option<Sha256Digest>,
     /// Accepted principal together with its authorization audience.
     pub principal: Sha256Digest,
-    /// Accepted exact familiar binding and applicable restrictions.
+    /// Exact familiar binding, or [OwnerSubject::pin] only with [SUBJECT].
     pub familiar: Sha256Digest,
     /// Accepted success criteria.
     pub criteria: Sha256Digest,
@@ -188,6 +190,7 @@ pub fn fingerprint(
 ) -> Result<Sha256Digest, Unavailable> {
     intent.validate().map_err(|_| Unavailable)?;
     identity.validate().map_err(|_| Unavailable)?;
+    subject::validate(intent, identity, terms)?;
     if identity.snapshot_id != intent.familiar_snapshot_id
         || identity.principal_id != intent.principal_id
         || identity.resolved_at > intent.created_at
@@ -266,9 +269,10 @@ impl Agreement {
         &self.terms
     }
 
-    fn accepts_scope(&self, scope: &Scope) -> bool {
+    fn accepts_scope(&self, scope: &Scope, subject: Option<&Sha256Digest>) -> bool {
         scope.principal == self.terms.principal
-            && scope.familiar == self.terms.familiar
+            && self.intent.constraints.contains_key(SUBJECT) == subject.is_some()
+            && subject.unwrap_or(&scope.familiar) == &self.terms.familiar
             && scope.agreement == self.key
             && scope.boundaries == self.terms.scope
             && scope.criteria == self.terms.criteria
@@ -285,7 +289,7 @@ impl Agreement {
         assessment: &Assessment,
         previous: Option<&EvidenceState>,
     ) -> Result<EvidenceState, Unavailable> {
-        if !self.accepts_scope(assessment.registered()) {
+        if !self.accepts_scope(assessment.registered(), assessment.subject.as_ref()) {
             return Err(Unavailable);
         }
         let evidence = assessment.evidence().clone();
