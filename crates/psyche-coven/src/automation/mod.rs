@@ -273,7 +273,22 @@ impl Packet {
         } else {
             None
         };
-        let role_review = if profile == role_review::PROFILE {
+        let role_review = if profile == role_review::PLACEMENT {
+            use psyche_core::contracts::role::assignment::{PLACED_SCHEMA, Placement};
+            let mut admitted = admit(role_review::placed)?;
+            let selections: Placement = serde_json::from_value(i["familiarSelections"].clone())
+                .map_err(|_| Error::Grant)?;
+            selections
+                .validate(
+                    &pin.producer_instance,
+                    &pin.key_id,
+                    &admitted.assignments.assignments,
+                )
+                .map_err(|_| Error::Grant)?;
+            admitted.assignments.familiar_selections = Some(selections);
+            admitted.assignments.schema_version = PLACED_SCHEMA.to_owned();
+            Some(admitted)
+        } else if profile == role_review::PROFILE {
             Some(admit(role_review::admit)?)
         } else {
             None
@@ -284,6 +299,9 @@ impl Packet {
             "integrity":i["integrity"],"authentication":i["authentication"]});
         if let Some(workers) = &workers {
             expected["workerEnrollment"] = json!(workers);
+        }
+        if profile == role_review::PLACEMENT {
+            expected["familiarSelections"] = i["familiarSelections"].clone();
         }
         if role_catalog.is_some() || role_review.is_some() {
             // Admission decoded every field of the enrollment; nothing unknown remains.
@@ -421,6 +439,10 @@ fn validate_grant(
         (Some(workers), "sha256-then-verify") => (pair::DESCRIPTOR_VERSION, workers.descriptor()),
         (None, "sha256-then-verify") if profile == role_catalog::PROFILE => (
             role_catalog::DESCRIPTOR_VERSION,
+            role_catalog.ok_or(Error::Grant)?.descriptor.clone(),
+        ),
+        (None, "propose-then-review") if profile == role_review::PLACEMENT => (
+            "role-catalog.3",
             role_catalog.ok_or(Error::Grant)?.descriptor.clone(),
         ),
         (None, "propose-then-review") if profile == role_review::PROFILE => (

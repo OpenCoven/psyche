@@ -52,6 +52,26 @@ const IMPLEMENTER_V1: &[u8] =
 const REVIEWER_V1: &[u8] =
     include_bytes!("../../../../profiles/orchestration-roles/roles/reviewer.v1.json");
 
+/// Signed familiar placement over the unchanged working catalog.
+pub const PLACEMENT: &str = "coven.psyche.role-catalog.v3";
+static V3: Spec = Spec {
+    profile: PLACEMENT,
+    operation: OPERATION,
+    catalog: catalog_v2,
+};
+
+pub(super) fn placed_request(request: &Value) -> bool {
+    request_pin(&V3, request).is_ok()
+}
+
+pub(super) fn placed(
+    request: &Value,
+    enrollment: &Value,
+    granted: &[String],
+) -> std::result::Result<Admitted, Refusal> {
+    admit_under(&V3, request, enrollment, granted)
+}
+
 static V2: Spec = Spec {
     profile: PROFILE,
     operation: OPERATION,
@@ -196,7 +216,20 @@ impl Packet {
             reviewer["outputDigest"] = json!(proposal);
         }
         let mut expected = self.result(id, &proposal);
-        expected["profile"] = json!(RESULT);
+        expected["profile"] = if admitted.spec.profile == PLACEMENT {
+            let p = admitted
+                .assignments
+                .familiar_selections
+                .as_ref()
+                .ok_or(Error::Grant)?;
+            require(
+                p.consistent(&admitted.assignments.assignments),
+                Error::Grant,
+            )?;
+            json!("psyche.automation.role-catalog-result.v3")
+        } else {
+            json!(RESULT)
+        };
         expected["catalogDigest"] = json!(admitted.catalog.catalog_digest().as_str());
         expected["admittedDigest"] = json!(admitted.admitted_digest()?.as_str());
         expected["outcome"] = reviewer["outcome"].clone();
