@@ -1,6 +1,6 @@
 //! Local historical inspection, without exposing parser or storage diagnostics.
 use psyche_cli::{EXIT_OK, EXIT_UNAVAILABLE};
-use psyche_runtime::finite::readback::{MAX_BYTES, inspect};
+use psyche_runtime::finite::{Unavailable, readback::MAX_BYTES};
 use std::{
     io::{self, Read},
     process::ExitCode,
@@ -11,7 +11,9 @@ pub(super) fn unavailable() -> ExitCode {
     ExitCode::from(EXIT_UNAVAILABLE)
 }
 
-pub(super) fn run(config: &psyche_config::Config) -> ExitCode {
+pub(super) fn run(
+    inspect: impl FnOnce(&[u8]) -> Result<serde_json::Value, Unavailable>,
+) -> ExitCode {
     let mut bytes = Vec::new();
     if io::stdin()
         .lock()
@@ -21,7 +23,7 @@ pub(super) fn run(config: &psyche_config::Config) -> ExitCode {
     {
         return unavailable();
     }
-    match inspect(&config.data_dir.join("psyche.sqlite3"), &bytes) {
+    match inspect(&bytes) {
         Ok(value) => {
             println!("{value}");
             ExitCode::from(EXIT_OK)
