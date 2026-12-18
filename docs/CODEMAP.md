@@ -248,7 +248,7 @@ Accurate but incomplete:
 
 `crates/psyche-runtime/src/rehearsal.rs` also exposes `compare_subject` for an explicit [finite subject](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). Its `SubjectAttempt` ties each candidate to its retained and current owner mappings. The installed test `rehearsal_checks_both_fresh_embodiments_under_one_accepted_subject` in `crates/psyche-cli/tests/automation.rs` checks the two distinct embodiments and refusal of crossed, missing or changed evidence.
 
-The historical reader in `crates/psyche-runtime/src/rehearsal/readback.rs` reuses the ordered finite chain, the sealed observations in `rehearsal/history.rs` and the invariant pair checks. It returns a [bounded comparison](REHEARSAL.md#compare-two-saved-attempts) through `psyche rehearsal-inspect`. See `crates/psyche-cli/tests/rehearsal_readback.rs` and `crates/psyche-cli/tests/unix/rehearsal_history.rs` for process-level coverage.
+The historical reader in `crates/psyche-runtime/src/rehearsal/readback.rs` reuses the ordered finite chain, the sealed observations in `crates/psyche-runtime/src/rehearsal/history.rs` and the invariant pair checks. It returns a [bounded comparison](REHEARSAL.md#compare-two-saved-attempts) through `psyche rehearsal-inspect`. See `crates/psyche-cli/tests/rehearsal_readback.rs` and `crates/psyche-cli/tests/unix/rehearsal_history.rs` for process-level coverage.
 
 ## Repeated finite checks
 
