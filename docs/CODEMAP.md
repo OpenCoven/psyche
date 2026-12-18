@@ -246,6 +246,8 @@ Accurate but incomplete:
 
 [Read-only transformations and comparison](REHEARSAL.md) live in `crates/psyche-runtime/src/rehearsal/worker.rs` and `crates/psyche-runtime/src/rehearsal.rs`. The executable tests are in `crates/psyche-cli/tests/rehearsal.rs`. The signed comparison test in `crates/psyche-cli/tests/automation.rs` uses the existing finite agreement and checker.
 
+`crates/psyche-runtime/src/rehearsal.rs` also exposes `compare_subject` for an explicit [finite subject](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). Its `SubjectAttempt` ties each candidate to its retained and current owner mappings. The installed test `rehearsal_checks_both_fresh_embodiments_under_one_accepted_subject` in `crates/psyche-cli/tests/automation.rs` checks the two distinct embodiments and refusal of crossed, missing or changed evidence.
+
 ## Repeated finite checks
 
 `crates/psyche-runtime/src/finite/subject.rs` verifies the optional owner mapping in [protocol ownership](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). The authenticated fields come from `crates/psyche-coven/src/automation/terminal.rs`. See `crates/psyche-runtime/tests/finite.rs` for intent correlation and `crates/psyche-cli/tests/automation.rs` for fresh embodiments and ordered restoration.
