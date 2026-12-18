@@ -690,7 +690,16 @@ fn verdict_and_approval_content_gate_their_edges() {
         refused(&mut store, &node_id(11), "running", aps(52)),
         rule(TransitionDenial::EvidenceScope)
     );
+    let lanes = [node_id(11), node_id(12)];
+    assert_eq!(
+        store.waiting_approval_nodes(&lanes).unwrap(),
+        Some(vec![node_id(11)])
+    );
     advance(&mut store, &node_id(11), "running", aps(53));
+    assert_eq!(
+        store.waiting_approval_nodes(&lanes).unwrap(),
+        Some(Vec::new())
+    );
     walk(
         &mut store,
         &node_id(11),
@@ -1734,4 +1743,268 @@ fn reconciliation_uses_the_current_dispatched_attempt_and_a_resolved_observation
     );
     finish_acknowledgement(&mut store, 22, &pending);
     advance(&mut store, &task, "running", new);
+}
+
+#[test]
+fn waiting_set_tracks_retained_lane_transitions_across_snapshot_and_reopen() {
+    let (mut writer, _root, path) = seeded();
+    let lane = node_id(11);
+    let selected = std::slice::from_ref(&lane);
+    let pending = |s: &Store| s.waiting_approval_nodes(selected).unwrap().unwrap();
+    assert!(pending(&writer).is_empty());
+    dispatch_with_evidence(&mut writer, 11, 21, 31);
+    observe_adoption(&mut writer, 21, AdoptionState::Adopted);
+    advance(&mut writer, &lane, "adopted", Some(evd(31)));
+    walk(&mut writer, &lane, &["running", "waiting_approval"]);
+    drop(writer);
+    let mut writer = Store::open(&path).unwrap();
+    let initial = writer
+        .load_canonical_bytes(SchemaKind::GraphNode, &lane)
+        .unwrap();
+    assert_eq!(pending(&writer), vec![lane.clone()]);
+    Store::inspect_existing(&path, |reader| {
+        assert!(pending(reader).contains(&lane));
+        advance(&mut writer, &lane, "cancelling", None);
+        assert!(pending(&writer).is_empty());
+        assert!(pending(reader).contains(&lane));
+    })
+    .unwrap()
+    .unwrap();
+    drop(writer);
+    Store::inspect_existing(&path, |reader| {
+        assert!(pending(reader).is_empty());
+        assert_eq!(
+            reader
+                .load_canonical_bytes(SchemaKind::GraphNode, &lane)
+                .unwrap(),
+            initial
+        );
+        assert_eq!(reader.count_transitions().unwrap(), 9);
+        assert!(reader.audit_transitions().unwrap().is_empty());
+    })
+    .unwrap()
+    .unwrap();
+}
+
+#[test]
+fn waiting_set_refuses_incomplete_history_without_consulting_other_nodes() {
+    let (mut store, _root, path) = seeded();
+    let mut waiting = node(12, TASK);
+    waiting.state = NodeState::WaitingApproval;
+    put(&mut store, CanonicalDocument::GraphNode(waiting));
+    drop(store);
+    // Simulate a legacy transition that does not start at proposed.
+    write_unchecked(&path, &raw(&node_id(11), 1, None, "waiting_approval"));
+    Store::inspect_existing(&path, |reader| {
+        assert!(
+            reader
+                .waiting_approval_nodes(&[node_id(12)])
+                .unwrap()
+                .unwrap()
+                .contains(&node_id(12))
+        );
+        assert!(
+            reader
+                .waiting_approval_nodes(&[node_id(12), node_id(11)])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reader
+                .waiting_approval_nodes(&[node_id(12), node_id(99)])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reader
+                .waiting_approval_nodes(&vec![node_id(12); 129])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reader.count_transitions().unwrap(), 1);
+    })
+    .unwrap()
+    .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE transitions SET to_state='failed' WHERE record_id=?1",
+        [node_id(11).as_str()],
+    )
+    .unwrap();
+    drop(db);
+    Store::inspect_existing(&path, |reader| {
+        assert_eq!(
+            reader.waiting_approval_nodes(&[node_id(12)]).unwrap(),
+            Some(vec![node_id(12)])
+        );
+        assert!(matches!(
+            reader.waiting_approval_nodes(&[node_id(11), node_id(12)]),
+            Err(StoreError::DatabaseCorruption)
+        ));
+        assert_eq!(reader.count_transitions().unwrap(), 1);
+    })
+    .unwrap()
+    .unwrap();
+}
+
+#[test]
+fn waiting_set_refuses_aggregate_history_over_the_bound() {
+    let (mut store, _root, path) = seeded();
+    put(&mut store, CanonicalDocument::GraphNode(node(12, TASK)));
+    drop(store);
+    let mut db = Connection::open(&path).unwrap();
+    let tx = db.transaction().unwrap();
+    // Fixture rows carry the canonical digests. Use a single fixture insert
+    // transaction to avoid quadratic replay while arranging this boundary.
+    let mut last = None;
+    for version in 1..=8192 {
+        let to = match version {
+            1 => "proposed",
+            2 => "admitted",
+            v if v % 2 == 1 => "ready",
+            _ => "blocked",
+        };
+        let t = raw(&node_id(11), version, last, to);
+        tx.execute(
+            "INSERT INTO transitions (kind, record_id, from_state, to_state,
+             record_version, transition_digest, created_at, evidence_record_id)
+             VALUES ('graph_node', ?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            params![
+                t.record_id.as_str(),
+                t.from_state,
+                t.to_state,
+                t.record_version as i64,
+                t.transition_digest.as_str(),
+                t.created_at
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap()
+            ],
+        )
+        .unwrap();
+        last = Some(to);
+    }
+    tx.commit().unwrap();
+    let selected = [node_id(11), node_id(12)];
+    Store::inspect_existing(&path, |r| {
+        assert_eq!(r.count_transitions().unwrap(), 8192);
+        assert!(r.audit_transitions().unwrap().is_empty());
+        assert!(
+            r.waiting_approval_nodes(&selected)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .unwrap()
+    .unwrap();
+    write_unchecked(&path, &raw(&node_id(12), 1, None, "proposed"));
+    Store::inspect_existing(&path, |r| {
+        assert_eq!(r.count_transitions().unwrap(), 8193);
+        assert!(r.audit_transitions().unwrap().is_empty());
+        assert!(r.waiting_approval_nodes(&selected).unwrap().is_none());
+        assert!(
+            r.waiting_approval_nodes(&[node_id(12)])
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .unwrap()
+    .unwrap();
+}
+
+#[test]
+fn waiting_set_checks_all_inputs_and_returns_only_ordered_decisions() {
+    let (root, path) = database();
+    let mut store = Store::open(&path).unwrap();
+    let mut ids = Vec::new();
+    let mut expected = Vec::new();
+    for n in 1..=129 {
+        let mut record = node(11, TASK);
+        record.node_id = RecordId::parse_any(&format!("nod_{n:026}")).unwrap();
+        if n % 3 == 0 {
+            record.state = NodeState::WaitingApproval;
+            if n <= 128 {
+                expected.push(record.node_id.clone());
+            }
+        }
+        ids.push(record.node_id.clone());
+        put(&mut store, CanonicalDocument::GraphNode(record));
+    }
+    assert_eq!(expected.len(), 42);
+    let mut selected = ids[..128].to_vec();
+    selected.reverse();
+    assert_eq!(
+        store.waiting_approval_nodes(&selected).unwrap(),
+        Some(expected)
+    );
+    assert!(store.waiting_approval_nodes(&ids).unwrap().is_none());
+    assert!(
+        store
+            .waiting_approval_nodes(&[ids[10].clone(), ids[10].clone()])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .waiting_approval_nodes(&[graph_id(TASK)])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.waiting_approval_nodes(&[]).unwrap(), Some(Vec::new()));
+    assert_eq!(store.count_transitions().unwrap(), 0);
+    assert_eq!(store.total_record_count().unwrap(), 129);
+    drop(store);
+    drop(root);
+}
+
+#[test]
+fn waiting_set_refuses_v1_without_migrating_the_reader() {
+    let (_root, path) = database();
+    let dir = path.parent().unwrap();
+    psyche_store::prepare_data_dir(dir).unwrap();
+    let path = tempfile::NamedTempFile::new_in(dir)
+        .unwrap()
+        .into_temp_path();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("fixtures/v1.sql")).unwrap();
+    let mut lane = node(11, TASK);
+    lane.state = NodeState::WaitingApproval;
+    let record = CanonicalDocument::GraphNode(lane);
+    let bytes = psyche_core::digest::canonical_bytes(&record).unwrap();
+    db.execute(
+        "INSERT INTO canonical_records VALUES ('graph_node',?1,?2,?3,?4,'2026-08-05T12:00:00Z')",
+        params![
+            node_id(11).as_str(),
+            record.schema_version().to_string(),
+            digest(&record).unwrap().as_str(),
+            bytes
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    Store::inspect_existing(&path, |reader| {
+        assert_eq!(reader.schema_version().unwrap(), 1);
+        assert_eq!(
+            reader
+                .load_canonical_bytes(SchemaKind::GraphNode, &node_id(11))
+                .unwrap(),
+            Some(bytes)
+        );
+        assert!(
+            reader
+                .waiting_approval_nodes(&[node_id(11)])
+                .unwrap()
+                .is_none()
+        );
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(before, std::fs::read(&path).unwrap());
+    let migrated = Store::open(&path).unwrap();
+    assert_eq!(
+        migrated.waiting_approval_nodes(&[node_id(11)]).unwrap(),
+        Some(vec![node_id(11)])
+    );
 }

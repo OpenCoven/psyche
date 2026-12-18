@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import copy
+import ctypes
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -150,19 +152,134 @@ def check_snapshots(home, workers, pending_copy, receipt, result):
         protected.report("closed-consumer-restore", snapshot=label, status=verified["status"], workerEntries=[1, 1])
 
 
+RECOVERY_RECORD = "copied-home-recovery.json"
+
+
+class CopiedStoresNotRestored(RuntimeError):
+    """Raised when copied-store cleanup fails. ``held`` names any directory still holding originals."""
+
+    def __init__(self, message, failures, held=None):
+        super().__init__(message)
+        self.failures, self.held = failures, held
+
+
+def record_holding(held, entries, status, failures=()):
+    # Replace the record only once the new one is complete, so a failed write
+    # leaves the last usable record in place.
+    pending = held / (RECOVERY_RECORD + ".pending")
+    fixture.write_private(pending, json.dumps({
+        "status": status, "pid": os.getpid(),
+        "originals": {name: str(path) for name, path in entries},
+        "failures": [f"{name}: {type(error).__name__}: {error}" for name, error in failures],
+    }, indent=2, sort_keys=True) + "\n")
+    os.replace(pending, held / RECOVERY_RECORD)
+
+
+def rename_noreplace(source, destination):
+    """Rename atomically, raising instead of replacing anything at ``destination``.
+
+    A plain POSIX rename silently replaces an empty directory that a lingering
+    writer recreated after the last check. Where no atomic form exists, fail so
+    the caller keeps the original held.
+    """
+    if os.name == "nt":
+        os.rename(source, destination)  # Windows never replaces an existing destination.
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    paths = (os.fsencode(source), os.fsencode(destination))
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        call = libc.renamex_np
+        call.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = call(*paths, 0x4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        call = libc.renameat2
+        call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = call(-100, paths[0], -100, paths[1], 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(f"no atomic no-replace rename on {sys.platform}")
+    if result != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(source), None, str(destination))
+
+
+def put_back(moved, discard):
+    """Restore each original before deleting any working copy. Return failures and names still held."""
+    failures, still_held = [], []
+    for directory, original, identity in reversed(moved):
+        try:
+            if not os.path.samestat(original.lstat(), identity):
+                raise RuntimeError("held original was replaced")
+            # Renaming moves a link or a busy tree as it is, so a lingering writer
+            # or an unexpected replacement cannot cost the original its path.
+            if os.path.lexists(directory):
+                directory.rename(discard / directory.name)
+            if os.path.lexists(directory):
+                raise RuntimeError("working copy reappeared")
+            rename_noreplace(original, directory)
+        except Exception as error:
+            failures.append((directory.name, error))
+            still_held.append(directory.name)
+    try:
+        shutil.rmtree(discard)
+    except Exception as error:
+        # Only disposable copies remain. The caller's scratch cleanup removes them.
+        failures.append(("working copies", error))
+    return failures, still_held
+
+
 @contextmanager
 def copied_home(home, backup=None):
-    # Keep the absolute socket, project and configuration paths originally attested by the owner.
-    # Only the caller's private, stopped temporary home is replaced, then restored.
+    # Copy stopped state at its original paths. Replacing the enrolled checkout
+    # would test ProjectMismatch before we reach the store continuity check.
+    # The caller's scratch directory is home.root.parent and is deleted at exit,
+    # so originals wait beside it, never inside it.
     assert not home.sock.exists()
-    original = home.root.with_name("original")
-    home.root.rename(original)
+    scratch = home.root.parent
+    stores = (home.home, home.user, home.data)
+    discard = Path(tempfile.mkdtemp(prefix="copied-home-discard-", dir=scratch))
+    held = Path(tempfile.mkdtemp(prefix="psyche-copied-home-", dir=scratch.parent))
+    entries = [(directory.name, directory) for directory in stores]
+    moved, failure = [], None
     try:
-        shutil.copytree(backup or original, home.root)
+        record_holding(held, entries, "holding")
+        for directory in stores:
+            original = held / directory.name
+            # A rename keeps the identity, so take it first: once moved, the store is always tracked.
+            identity = directory.lstat()
+            directory.rename(original)
+            moved.append((directory, original, identity))
+            shutil.copytree(backup / directory.name if backup else original, directory)
         yield
-    finally:
-        shutil.rmtree(home.root)
-        original.rename(home.root)
+    except BaseException as error:
+        failure = error
+    failures, still_held = put_back(moved, discard)
+    keep = bool(still_held)
+    if keep:
+        try:
+            record_holding(held, [e for e in entries if e[0] in still_held], "retained", failures)
+        except Exception as error:
+            failures.append(("recovery record", error))
+    else:
+        try:
+            unexpected = sorted(set(os.listdir(held)) - {RECOVERY_RECORD})
+            if unexpected:
+                raise RuntimeError(f"unexpected entries {unexpected}")
+            (held / RECOVERY_RECORD).unlink(missing_ok=True)
+            held.rmdir()
+        except Exception as error:
+            failures.append(("holding directory", error))
+            keep = True
+            try:
+                record_holding(held, [], "retained", failures)
+            except Exception as record_error:
+                failures.append(("recovery record", record_error))
+    if failures:
+        summary = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)
+        where = f" Kept {held} for the operator, see {RECOVERY_RECORD} there." if keep else ""
+        raise CopiedStoresNotRestored(f"copied-store cleanup failed: {summary}.{where}", failures,
+                                      held if keep else None) from (failure or failures[0][1])
+    if failure is not None:
+        raise failure
 
 
 def check_case(home, workers, mode, baseline=None):
@@ -401,6 +518,7 @@ def check_predecessors(home, workers, previous_coven, previous_psyche):
         fixture.write_private(path, json.dumps(receipt))
         initial = home.operator("verify", "--receipt", path)
         assert initial["status"] == "verified" and home.count() == 1
+    pre_opt_in = protected.stored_digests(home)
     backup = home.root.with_name("pre-opt-in")
     shutil.copytree(home.root, backup)
     check_case(home, workers, "withdrawal", baseline)
@@ -417,19 +535,25 @@ def check_predecessors(home, workers, previous_coven, previous_psyche):
         assert old_worker["status"] == "storage_unavailable"
         assert protected.stored_digests(home) == before
     with copied_home(home, backup):
-        fixture.write_config(prior.cfg, prior.data, prior.sock, prior.public_pin, allow_fresh=False)
-        fixture.write_private(prior.bridge / "integration.json", json.dumps({
-            "executable": str(previous_psyche), "executableSha256": fixture.digest(previous_psyche),
-        }))
-        with prior.running():
-            assert prior.action(prior.lookup)["receipt"] == receipt
-            assert prior.operator("verify", "--receipt", path) == initial and prior.count() == 1
+        refusal = protected.check_current_copy(home, previous_coven, pre_opt_in)
+    assert protected.stored_digests(home) == before
+    historical = protected.matched_history(previous_coven, previous_psyche)
     with home.running():
         assert home.action(home.lookup)["receipt"] == receipt
         assert home.operator("verify", "--receipt", path) == initial and home.count() == 1
-    protected.report("matched-pre-opt-in-predecessors", receipt=initial["receiptId"], historicalHostEntries=1,
+    protected.report("protected-close-rollback", receipt=initial["receiptId"], preOptInStores=pre_opt_in,
+                     preOptInRefusal=refusal, matchedHistory=historical,
                      previousIssuer=fixture.digest(previous_coven), previousConsumer=fixture.digest(previous_psyche),
                      preservedDatabases=sorted(before))
+
+
+@contextmanager
+def scratch_home(coven, psyche, parent="/tmp"):
+    """Yield a fresh disposable home. The scratch directory, but no held original, is deleted at exit."""
+    with tempfile.TemporaryDirectory(prefix="p123-", dir=parent) as scratch:
+        live = Path(scratch).resolve() / "live"
+        live.mkdir(mode=0o700)
+        yield fixture.Home(live, coven, psyche)
 
 
 def main():
@@ -446,10 +570,7 @@ def main():
         parser.error("qualification requires enabled Python assertions")
     workers = {"digest": args.digest, "verifier": args.verifier}
     protected.report("binary-identities", sha256={k:fixture.digest(v) for k,v in vars(args).items() if isinstance(v,Path)})
-    with tempfile.TemporaryDirectory(prefix="p123-", dir="/tmp") as scratch:
-        live = Path(scratch).resolve() / "live"
-        live.mkdir(mode=0o700)
-        home = fixture.Home(live, args.coven, args.psyche)
+    with scratch_home(args.coven, args.psyche) as home:
         home.setup()
         if args.case == "rollback":
             check_predecessors(home, workers, args.previous_coven, args.previous_psyche)

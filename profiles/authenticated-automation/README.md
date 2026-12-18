@@ -34,6 +34,16 @@ psyche --config "$CONFIG" automation host-count
 
 The first command reports the negotiated profile, audience, live admission capability and host entry count. After Coven dispatches the attempt, a file-only adoption of the original mapping returns `result_available`, an opaque `psyche-execution:<ULID>`, the complete result and the digest of the configured pin. The caller can drop that acknowledgement and redeliver the same packet in a fresh process. Coven's independent lookup precedes its terminal settlement. Supply its complete `{packet,result,baseReceipt,receiptEvidence}` response to verification. The final lookup rechecks the retained receipt offline, returns `verified` and its receipt ID, and the host count is one. An available result without a producer receipt remains `result_available`.
 
+## Disposable checkout enrollment
+
+The installed runners create a new private checkout and query the disposable daemon’s owner-local health endpoint. When `capabilities.projectsV1` is true, the fixture runs `coven project create --name Digest --root <fixture-project>` before registering the routine. Older daemons that omit the flag or return false use the existing setup. Invalid health or failed enrollment stops qualification. Never supply a user checkout for this step.
+
+Run the fixture tests with `python3 -B profiles/authenticated-automation/test_project_enrollment.py`. `./scripts/agent-check full` and every Contributor qualification run on Linux, macOS and Windows run them too. On a Projects-capable pair, run `python3 -B profiles/authenticated-automation/qualify_project_mismatch.py --coven "$COVEN" --psyche "$PSYCHE"`. This control replaces the enrolled directory with a new directory at the same path and requires HTTP 403, `ProjectMismatch` and zero worker entries.
+
+The protected-close runner copies the stopped producer, user and consumer state while keeping the original checkout in place. Its `--case issued` control must reach the copied-store refusal (HTTP 422, `AMBIGUOUS_RETRY_FORBIDDEN`). An earlier checkout refusal would leave the store check untested.
+
+While a copied case runs, the original directories wait in a private `psyche-copied-home-*` directory beside the run's scratch directory, never inside it. That directory holds `copied-home-recovery.json`, which names each original path and the owning process. At the end the runner moves each working copy aside before deleting anything and renames each original back to its path. That rename never replaces anything a lingering process has recreated at the path. Where the platform offers no atomic no-replace rename, the original stays held. A normal run leaves no extra files. If an original cannot be restored, the runner exits nonzero with `CopiedStoresNotRestored` and names the directory it kept. That directory survives the scratch cleanup with owner-only permissions. It holds only the originals that were not restored, and its record has the status `retained`. An empty `originals` list means every store was restored and only the holding directory could not be removed. The record is replaced only once a new one is complete, so a failed update leaves the previous record in place. A record that still says `holding` belongs to a run that was interrupted or is still running. A cleanup failure is never reported as success, and the case's own failure is kept as the cause. The scratch home is deleted when the run exits, so inspect the kept stores in place, for example with read-only SQLite, or copy them into a new disposable home. Never move them over an existing directory. Once no qualification process is using them, remove the directory with `rm -rf`. It is in `/tmp`, so copy anything you need to keep before restarting the machine. A failed run's directory is never read by a later run.
+
 ## Authority and durable recovery
 
 The signed invocation binds the request, occurrence fence, run, attempt, consumed decision, familiar revision, R0 read grant, runtime descriptor and the five-minute grant. For a previously unseen attempt, Psyche emits a fresh 256-bit challenge on the private child channel. Coven rechecks the durable grant while holding its transaction and signs the challenge nonce, issuer, audience, attempt, invocation key and digest, binding digest, request digest and issuance timestamp in the distinct host-admission signature domain. Psyche authenticates that response under its independent dispatch-authority pin. A bare packet submitted to `adopt` returns `live_authorization_required` for an unseen attempt. A closed channel or mismatched proof preserves the empty mapping. The permit expires after ten seconds or earlier at the grant, familiar freshness, familiar validity or key boundary. Psyche checks freshness inside the reservation transaction and again at actual host entry. Apply an observed key revocation through the local owner configuration. A revoked pin denies both admission and a current verified verdict. An expired dispatch grant can reopen the already reserved mapping. An expired producer pin can verify evidence within its signing windows when its historical identity and public key remain configured. On nonrevoking rotation, retain the original key alongside its successor. Verification reapplies the revised old-key validity to the binding, live admission and receipt. A shortened interval that still covers all signing times preserves the verified result.
@@ -106,6 +116,22 @@ Install a producer that implements the exchange before this host. An earlier pro
 cargo build --locked -p psyche-cli --example psyche-fault-worker
 cargo test --locked -p psyche-cli --test automation admission
 ```
+
+## Stop a running worker
+
+While an admitted pair worker runs, Coven may stop it after an owner stop has committed (#99 row 15). It writes one line on the same channel, unasked. The line is a `coven.psyche.worker-stop.v1` permit, signed by the dispatch-authority key in its own signature domain, `opencoven:coven-psyche-worker-stop:v1`. The permit repeats the worker admission permit's issuer, audience, attempt, invocation key and digest, binding digest and request digest, and names the execution, role and assignment digest, the nonce of that worker's own `worker_admission_challenge` and the issuance time. It has no dependency field. It expires like the admission permit.
+
+Psyche reads the channel while the worker runs. A permit for exactly the running worker kills it, waits for its exit and commits one row in `automation-pair-host.sqlite3`: execution, role, assignment, the exit observation (the stop permit's digest, exit code and signal) and the time. Psyche then reports:
+
+```json
+{"status":"worker_terminated","executionId":"psyche-execution:<ULID>","role":"digest","assignmentDigest":"sha256:<hex>"}
+```
+
+The process exits with code 4, like `indeterminate`. A termination is never a result and never a receipt. After a digest termination the verifier is never admitted. Replay, `lookup` and `adopt` with `allowFresh = false` report the same four fields from the row and enter nothing.
+
+Any other line while the worker runs kills it as an unexpected exchange. That includes the admission permit sent again, a worker-admission signature, another role, assignment or execution, a wrong nonce and an expired permit. The execution then stays `indeterminate` with no row. Once the worker's terminal frame has been read, Psyche reads nothing more for that worker, so a result committed before the stop wins. The ledger enforces this: a result and a termination for the same worker exclude each other.
+
+The first termination moves the worker ledger from `user_version` 1 to 2 in its own transaction. It adds the `terminations` table and two exclusion triggers, `terminations_after_result` and `results_after_termination`. Ledgers that never record a termination stay at version 1. An earlier Psyche cannot open a version 2 ledger. Its `lookup`, `adopt` and `pair-host-count` exit 5 with `{"status":"storage_unavailable"}` and leave the ledger unchanged, so roll back from an isolated pre-upgrade backup. On that backup the earlier reader returns the original `indeterminate` execution. An earlier Coven does not start on a store that recorded a termination. No ID prefix, record, digest or denial code changes.
 
 ## Compatibility and rollback
 
@@ -334,7 +360,7 @@ Two incomplete restores are observed. Without the worker ledger, `verify`, `look
 
 With both previous executables, the previous Psyche still verifies the earlier receipts in the opted-in stores and refuses the outcome packet and receipt. The previous pair is then started on a copy of the opted-in home, where the outcome definition, attempt and receipt are still stored. It reopens both earlier receipts, refuses the outcome key and leaves the outcome attempt and every entry count unchanged. Last, the previous pair reopens both earlier receipts from the matched pre-opt-in backup.
 
-`qualify_interrupt.py` runs scenario 12 against unmodified binaries. It holds the verifier lane with two ordinary locks from the runner's own process: a SQLite write lock on the worker ledger, and an exclusive lock on the data directory. It grants nothing.
+`qualify_interrupt.py` runs scenario 12 against unmodified binaries with the `before-verifier-result` qualification checkpoint enabled only in the disposable profile. The runner checks that the verifier has exited, both entries exist and only the digest result is retained. For `after`, it locks the data directory before releasing the checkpoint and waits for the verifier result to commit. A missing checkpoint or an unexpected ledger state fails the run. The checkpoint grants no authority.
 
 ```sh
 for scenario in before after control; do
@@ -351,7 +377,7 @@ Add `--expectation mismatch` on a pair that implements the outcome profile to ho
 
 ## Qualify an owner stop on the installed pair
 
-`qualify_stop.py` sends the owner's `coven.automations.attempt.cancel.v1` for the exact attempt at three points of a live pair execution. It needs a pair that implements worker admission, and it is macOS only like the runners above. It holds each point from its own process with a signal or a SQLite write lock on the worker ledger. The binaries run unmodified and the runner grants nothing.
+`qualify_stop.py` sends the owner's `coven.automations.attempt.cancel.v1` for the exact attempt at three points of a live pair execution. It needs a pair that implements worker admission, and it is macOS only like the runners above. After advertising the ordinary owner enrollment, the runner adds one qualification checkpoint to that disposable profile's private configuration. The runtime records a marker in a fresh mode-0700 directory and waits for the runner's release before issuing the host challenge, after retaining the digest entry, or before retaining the verifier result. The checkpoint can only delay or fail the local consumer; it cannot grant authority, alter a protocol frame or synthesize evidence. The installed binaries run unmodified.
 
 ```sh
 for scenario in before between race; do
@@ -366,7 +392,7 @@ done
 
 `--case rollback` takes `--previous-coven` and `--previous-psyche` and sends no stop. The candidate pair settles one single-digest and one pair receipt through worker admission. The previous pair is then started on a copy of that home. It must reopen and verify both receipts with unchanged entry and attempt counts, and the candidate pair must read them again afterwards. A producer store that holds an owner stop is not covered: an earlier producer refuses that store, as the producer's contract states.
 
-A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. The `before` case fails with `missed the window before the host challenge` if the producer issued its permit first. Run it again on a new home. [Stop runner](qualify_stop.py)
+A stop that commits after a worker entered does not undo that worker. Its outcome stays pending until the original result is retained or the execution host authenticates containment. Add `--expectation mismatch` to stop the outcome profile's failing pair instead. A missing, stale, unsafe or unreleased qualification checkpoint fails closed; do not interpret that failure as stop evidence. [Stop runner](qualify_stop.py)
 
 ## Qualify a worker timeout and a lost effect reply on the installed pair
 

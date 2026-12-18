@@ -67,6 +67,14 @@ def check_case(mode, state, mutation, expected):
         vectors.mkdir(parents=True)
         for name in ("verify.py", "verify_replay.py"):
             (vectors / name).write_text("pass\n")
+        # Record each run of the profile tests outside the checkout and fail on request.
+        profile = work / "profiles" / "authenticated-automation"
+        profile.mkdir(parents=True)
+        (profile / "test_project_enrollment.py").write_text(
+            "import os, sys\n"
+            "open(os.environ['PROFILE_SENTINEL'], 'a').write('ran\\n')\n"
+            "sys.exit(7 if os.environ['MUTATION'] == 'profile-fail' else 0)\n"
+        )
         (work / "rust-toolchain.toml").write_text(
             (repo / "rust-toolchain.toml").read_text()
         )
@@ -110,6 +118,7 @@ exit 0
             PATH=str(tools) + os.pathsep + clean_env["PATH"],
             MUTATION=mutation,
             FIXTURE_RUST=rust_pin,
+            PROFILE_SENTINEL=str(base / "profile-tests-ran"),
         )
 
         def git(*args):
@@ -154,6 +163,11 @@ exit 0
         )
         if mode == "hygiene":
             assert "local branches" in result.stdout
+        profile_ran = (base / "profile-tests-ran").exists()
+        if mode == "fast":
+            assert not profile_ran, "fast unexpectedly ran the profile tests"
+        if mode == "full" and mutation in ("none", "profile-fail"):
+            assert profile_ran, "full did not run the profile tests"
         end = git("status", "--porcelain")
         assert result.returncode == expected, (
             mode,
@@ -162,7 +176,7 @@ exit 0
             result.returncode,
             result.stdout,
         )
-        if mutation in ("none", "fail", "ignored"):
+        if mutation in ("none", "fail", "ignored", "profile-fail"):
             assert start == end and git("rev-parse", "HEAD") == head
             assert git("ls-files", "--stage") == index
             assert all(path.read_bytes() == data for path, data in start_content.items())
@@ -223,4 +237,6 @@ for mode in ("fast", "full"):
     check_case(mode, "clean", "fail-write", 1)
     check_case(mode, "clean", "ignored", 0)
 
+# A failing profile test fails the full gate with its own status.
+check_case("full", "clean", "profile-fail", 7)
 check_case("hygiene", "clean", "none", 1)

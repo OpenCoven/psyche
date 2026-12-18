@@ -1,6 +1,8 @@
 //! Composition root. Owns the daemon lifecycle and the only shutdown path.
 
+pub mod finite;
 pub mod receipt_verification;
+pub mod rehearsal;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
