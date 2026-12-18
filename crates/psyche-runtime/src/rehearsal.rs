@@ -4,6 +4,7 @@
 //! reservation as each checker registration. Never construct those inputs from
 //! a guest response. The signed checker verifies the retained bytes only.
 //! This projection has no execution, enrollment, grant or application path.
+pub mod history;
 pub mod worker;
 
 use crate::{
@@ -14,7 +15,8 @@ use psyche_core::digest::{Sha256Digest, digest};
 
 /// Common immutable supervisor inputs. Identity, target revision, criteria,
 /// worker enrollment and dependency vector come from the checker scopes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Conditions {
     /// Digest of the original disposable target at the registered revision.
     pub original: Sha256Digest,
@@ -31,7 +33,8 @@ pub struct Conditions {
 }
 
 /// Trusted supervisor observations, never guest assertions.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Measurements {
     /// Elapsed milliseconds rounded up.
     pub elapsed_ms: u32,
