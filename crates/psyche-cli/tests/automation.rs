@@ -2437,7 +2437,9 @@ mod unix {
         direct.retained = Some(direct.fingerprint().unwrap());
         assert!(compare(&agreement, &snapshot, [&direct, &staged]).is_err());
         staged.retained = Some(staged.fingerprint().unwrap());
-        let report = compare(&agreement, &snapshot, [&direct, &staged]).unwrap();
+        // A proposal borrows the retained bytes, so temporary attempt
+        // wrappers can go away before the caller inspects the comparison.
+        let report = compare(&agreement, &snapshot, [&direct.clone(), &staged]).unwrap();
         assert_eq!(
             report.verdicts(),
             [Verdict::OriginalChanged, Verdict::Passed]
@@ -2528,12 +2530,11 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn repeated_subject_requires_a_fresh_owner_mapping_for_each_embodiment() {
+    fn repeated_subject() -> psyche_runtime::finite::OwnerSubject {
         use psyche_core::digest::Sha256Digest;
-        use psyche_runtime::finite::{DispatchIdentity, EvidenceState, Mapping, OwnerSubject};
+        use psyche_runtime::finite::{DispatchIdentity, OwnerSubject};
         let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
-        let owner = OwnerSubject {
+        OwnerSubject {
             dispatch: DispatchIdentity {
                 principal: "principal:val".into(),
                 proof: "proof:principal-session-1".into(),
@@ -2550,7 +2551,175 @@ mod unix {
             generation: 5.try_into().unwrap(),
             bundle: hash("bundle"),
             restrictions: hash("restrictions"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rehearsal_checks_both_fresh_embodiments_under_one_accepted_subject() {
+        use psyche_core::digest::Sha256Digest;
+        use psyche_runtime::{
+            automation::checker::Scope,
+            finite::{Control, Mapping, Snapshot},
+            rehearsal::{
+                Attempt, Conditions, Measurements, SubjectAttempt, Verdict, compare,
+                compare_subject,
+            },
         };
+
+        let hash = Sha256Digest::from_raw_bytes;
+        let owner = repeated_subject();
+        let expected = "account=optional\n";
+        let check = installed_check(expected, Some(owner.clone()));
+        let (agreement, a, ra, _) = check(21, expected, None);
+        let (again, b, rb, _) = check(22, expected, None);
+        assert_eq!(agreement.key(), again.key());
+        assert_ne!(ra.scope.familiar, rb.scope.familiar);
+        let snapshot = Snapshot {
+            revision: agreement.key(),
+            now: OffsetDateTime::now_utc(),
+            control: Control::Active,
+            checks: 2,
+            repairs: 0,
+        };
+        // The signed checker evidence is real. The supervisor and active
+        // owner reads here are controlled inputs, independent of the worker.
+        let conditions = Conditions {
+            original: hash(b"account=required\n"),
+            inputs: hash(b"snapshot"),
+            runtime: hash(b"runtime"),
+            policy: hash(b"read-only"),
+            elapsed_limit_ms: 1000,
+            memory_limit_bytes: 65536,
+        };
+        let mut direct = Attempt {
+            retained: None,
+            conditions: &conditions,
+            implementation: hash(b"direct"),
+            measurement: Measurements {
+                elapsed_ms: 80,
+                peak_bytes: 4096,
+                interrupted: hash(b"partial"),
+                recovered: hash(expected.as_bytes()),
+                recovery_receipt: hash(b"direct-interruption"),
+            },
+            history: &a,
+            registration: &ra,
+            current: Some(&ra.scope),
+            bytes: expected.as_bytes(),
+        };
+        let mut staged = Attempt {
+            implementation: hash(b"staged"),
+            history: &b,
+            registration: &rb,
+            current: Some(&rb.scope),
+            measurement: Measurements {
+                interrupted: conditions.original.clone(),
+                recovery_receipt: hash(b"staged-interruption"),
+                ..direct.measurement.clone()
+            },
+            ..direct.clone()
+        };
+        direct.retained = Some(direct.fingerprint().unwrap());
+        staged.retained = Some(staged.fingerprint().unwrap());
+        let mapping = |s: &Scope| Mapping {
+            packet: s.packet.clone(),
+            embodiment: s.familiar.clone(),
+            owner: owner.clone(),
+        };
+        let first = mapping(&ra.scope);
+        let second = mapping(&rb.scope);
+        let left = SubjectAttempt {
+            attempt: &direct,
+            registered: &first,
+            current: Some(&first),
+        };
+        let right = SubjectAttempt {
+            attempt: &staged,
+            registered: &second,
+            current: Some(&second),
+        };
+        assert!(compare(&agreement, &snapshot, [&direct, &staged]).is_err());
+        let report = compare_subject(&agreement, &snapshot, [left, right]).unwrap();
+        assert_eq!(
+            report.verdicts(),
+            [Verdict::OriginalChanged, Verdict::Passed]
+        );
+        let selected = report.proposal().unwrap();
+        assert_eq!(selected.bytes(), expected.as_bytes());
+        let reversed = compare_subject(&agreement, &snapshot, [right, left]).unwrap();
+        assert_eq!(reversed.proposal().unwrap().key(), selected.key());
+
+        let refused =
+            |other| assert!(compare_subject(&agreement, &snapshot, [left, other]).is_err());
+        refused(SubjectAttempt {
+            current: None,
+            ..right
+        });
+        refused(SubjectAttempt {
+            registered: &first,
+            ..right
+        });
+        refused(SubjectAttempt {
+            current: Some(&first),
+            ..right
+        });
+        let mut changed = second.clone();
+        changed.owner.restrictions = hash(b"other");
+        refused(SubjectAttempt {
+            current: Some(&changed),
+            ..right
+        });
+        refused(SubjectAttempt {
+            registered: &changed,
+            current: Some(&changed),
+            ..right
+        });
+        let mut drift = rb.scope.clone();
+        drift.dependencies = hash(b"later");
+        let stale = Attempt {
+            current: Some(&drift),
+            ..staged.clone()
+        };
+        refused(SubjectAttempt {
+            attempt: &stale,
+            ..right
+        });
+        let mut altered = staged.clone();
+        altered.measurement.peak_bytes += 1;
+        refused(SubjectAttempt {
+            attempt: &altered,
+            ..right
+        });
+        let paused = Snapshot {
+            control: Control::Paused,
+            ..snapshot
+        };
+        assert!(compare_subject(&agreement, &paused, [left, right]).is_err());
+        let incomplete = Snapshot {
+            checks: 1,
+            ..snapshot
+        };
+        assert!(compare_subject(&agreement, &incomplete, [left, right]).is_err());
+        let exhausted = Snapshot {
+            repairs: 1,
+            ..snapshot
+        };
+        assert!(
+            compare_subject(&agreement, &exhausted, [left, right])
+                .unwrap()
+                .proposal()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn repeated_subject_requires_a_fresh_owner_mapping_for_each_embodiment() {
+        use psyche_core::digest::Sha256Digest;
+        use psyche_runtime::finite::{DispatchIdentity, EvidenceState, Mapping};
+        let hash = |s: &str| Sha256Digest::from_raw_bytes(s.as_bytes());
+        let owner = repeated_subject();
         let check = installed_check("account=optional\n", Some(owner.clone()));
         let (agreement, failed, prior, _) = check(1, "account=required\n", None);
         let (again, last, next, _) = check(2, "account=optional\n", None);

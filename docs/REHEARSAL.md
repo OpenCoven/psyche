@@ -31,3 +31,11 @@ Use `psyche_runtime::rehearsal::compare` with a current [finite agreement](FINIT
 Missing or inconsistent evidence invalidates the comparison. A budget overrun, wrong output, exposed partial original or failed recovery disqualifies that candidate. A unique passing result can produce a proposal under applicable terms with remaining repair capacity. A tie yields no automatic choice. Invalidate the comparison on drift and obtain new evidence. The proposal carries no approval or transferable runtime identity. [Coven #2011](https://github.com/OpenCoven/coven/issues/2011) requires a separate human decision per application.
 
 To roll back, stop invoking this optional worker and comparison and retain the original supervisor records and signed terminals. Existing receipt readers and storage layouts are unchanged.
+
+## Rehearsing under a repeated finite subject
+
+An intent with the [opt-in subject constraint](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity) requires `psyche_runtime::rehearsal::compare_subject`. Give it one `SubjectAttempt` per alternative. Each wraps the retained `Attempt`, the owner's original packet-to-embodiment `Mapping` and a separately resolved current mapping. Resolve the current scopes, mappings and budget snapshot together. The two signed checks must have distinct embodiments and the owner must account for at least two checks. Each must still match its own packet, settlement and owner registration under the same accepted subject. Never derive a mapping or supervisor fingerprint from submitted output.
+
+A missing or changed mapping for either check makes the whole comparison unavailable. Preserve both histories and ask the owner to recheck current authority or obtain fresh evidence. Keep using `compare` for an agreement pinned to one exact embodiment. Neither function falls back to the other. On rollback, stop comparing subject-bound alternatives and retain the original constraint, mappings and signed receipts. A proposal grants no permission to apply it.
+
+On macOS, run `cargo test --locked -p psyche-cli --test automation rehearsal` to exercise the original and subject-bound paths. The tests run the signed checker pair and use controlled owner records and supervisor observations. Runtime enrollment and containment remain separate.
