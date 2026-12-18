@@ -277,9 +277,12 @@ fn inspect(config: &Path, bytes: Vec<u8>, ok: bool) -> Value {
 }
 
 fn pair_context() -> (Case, psyche_runtime::finite::Agreement, Observation) {
+    use std::os::unix::fs::DirBuilderExt;
+
     let (c, agreement, _, sample) = prepared();
     let data = c.dir.path().join("data");
-    fs::create_dir_all(&data).unwrap();
+    // Keep the restored store private even when the caller has a permissive umask.
+    fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
     fs::rename(
         c.dir.path().join("finite/psyche.sqlite3"),
         data.join("psyche.sqlite3"),
