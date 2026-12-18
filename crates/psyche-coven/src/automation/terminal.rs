@@ -35,32 +35,54 @@ impl Terminal {
     /// Read only from the original authenticated bytes, even if a caller has
     /// replaced the public packet handle.
     pub fn dispatch_identity(&self) -> Result<DispatchIdentity> {
-        let packet = &self.value["packet"];
-        let binding = &packet["executionBinding"];
-        let principal = &binding["principal"];
-        let base = &binding["base"];
-        let familiar = &binding["familiar"];
-        let sha = |v: &Value| {
-            Sha256Digest::parse(&format!("sha256:{}", text(v, "value")?))
-                .map_err(|_| Error::Invalid)
-        };
-        Ok(DispatchIdentity {
-            principal: text(principal, "principalId")?.to_owned(),
-            proof: text(principal, "authorizationProofRef")?.to_owned(),
-            audience: text(&packet["invocation"], "audience")?.to_owned(),
-            automation: text(base, "automationId")?.to_owned(),
-            revision: base["automationRevision"].as_u64().ok_or(Error::Invalid)?,
-            definition: sha(&base["definitionDigest"])?,
-            root: text(familiar, "familiarRootId")?.to_owned(),
-            identity: text(familiar, "identityRevisionId")?.to_owned(),
-            declaration: sha(&familiar["declarationDigest"])?,
-            policy: text(familiar, "freshnessPolicyVersion")?.to_owned(),
-            ceiling: familiar["freshnessBoundSeconds"]
-                .as_u64()
-                .and_then(|v| v.try_into().ok())
-                .ok_or(Error::Invalid)?,
-        })
+        dispatch_identity(&self.value["packet"])
     }
+}
+
+impl Packet {
+    /// Stable identity of this original signed invocation before settlement.
+    pub fn dispatch_identity(&self) -> Result<DispatchIdentity> {
+        dispatch_identity(&self.value)
+    }
+
+    /// Accepted principal and full per-attempt familiar commitments.
+    pub fn subject(&self) -> Result<(Sha256Digest, Sha256Digest)> {
+        subject(&self.value)
+    }
+}
+
+fn dispatch_identity(packet: &Value) -> Result<DispatchIdentity> {
+    let binding = &packet["executionBinding"];
+    let principal = &binding["principal"];
+    let base = &binding["base"];
+    let familiar = &binding["familiar"];
+    let sha = |v: &Value| {
+        Sha256Digest::parse(&format!("sha256:{}", text(v, "value")?)).map_err(|_| Error::Invalid)
+    };
+    Ok(DispatchIdentity {
+        principal: text(principal, "principalId")?.to_owned(),
+        proof: text(principal, "authorizationProofRef")?.to_owned(),
+        audience: text(&packet["invocation"], "audience")?.to_owned(),
+        automation: text(base, "automationId")?.to_owned(),
+        revision: base["automationRevision"].as_u64().ok_or(Error::Invalid)?,
+        definition: sha(&base["definitionDigest"])?,
+        root: text(familiar, "familiarRootId")?.to_owned(),
+        identity: text(familiar, "identityRevisionId")?.to_owned(),
+        declaration: sha(&familiar["declarationDigest"])?,
+        policy: text(familiar, "freshnessPolicyVersion")?.to_owned(),
+        ceiling: familiar["freshnessBoundSeconds"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or(Error::Invalid)?,
+    })
+}
+
+fn subject(packet: &Value) -> Result<(Sha256Digest, Sha256Digest)> {
+    let binding = &packet["executionBinding"];
+    Ok((
+        digest(&(AUDIENCE, &binding["principal"])).map_err(|_| Error::Invalid)?,
+        digest(&binding["familiar"]).map_err(|_| Error::Invalid)?,
+    ))
 }
 
 /// Validated terminal packet still requiring a match with the original local host result.
@@ -210,11 +232,7 @@ impl Terminal {
 
     /// Owner comparison keys covering the principal with audience and the full familiar binding.
     pub fn subject(&self) -> Result<(Sha256Digest, Sha256Digest)> {
-        let binding = &self.value["packet"]["executionBinding"];
-        Ok((
-            digest(&(AUDIENCE, &binding["principal"])).map_err(|_| Error::Invalid)?,
-            digest(&binding["familiar"]).map_err(|_| Error::Invalid)?,
-        ))
+        subject(&self.value["packet"])
     }
 
     /// Immutable receipt identifier for operator readback.

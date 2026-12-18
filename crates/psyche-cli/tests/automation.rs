@@ -25,6 +25,8 @@ fn unprovisioned_bridge_refuses_before_creating_storage() {
 
 #[cfg(unix)]
 mod unix {
+    #[cfg(target_os = "macos")]
+    mod rehearsal_history;
     use super::fs;
     use psyche_core::digest::canonical_bytes;
     use ring::signature::Ed25519KeyPair;
