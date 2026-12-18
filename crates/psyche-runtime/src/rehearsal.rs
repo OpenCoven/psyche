@@ -4,17 +4,19 @@
 //! reservation as each checker registration. Never construct those inputs from
 //! a guest response. The signed checker verifies the retained bytes only.
 //! This projection has no execution, enrollment, grant or application path.
+pub mod history;
 pub mod worker;
 
 use crate::{
-    automation::checker::{Historical, Registration, Scope},
-    finite::{Agreement, EvidenceState, Response, Snapshot, Unavailable},
+    automation::checker::{Assessment, Historical, Registration, Scope},
+    finite::{Agreement, EvidenceState, Mapping, Response, Snapshot, Unavailable},
 };
 use psyche_core::digest::{Sha256Digest, digest};
 
 /// Common immutable supervisor inputs. Identity, target revision, criteria,
 /// worker enrollment and dependency vector come from the checker scopes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Conditions {
     /// Digest of the original disposable target at the registered revision.
     pub original: Sha256Digest,
@@ -31,7 +33,8 @@ pub struct Conditions {
 }
 
 /// Trusted supervisor observations, never guest assertions.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Measurements {
     /// Elapsed milliseconds rounded up.
     pub elapsed_ms: u32,
@@ -153,8 +156,8 @@ impl Comparison<'_> {
 
 fn evaluate(
     agreement: &Agreement,
-    snapshot: &Snapshot<'_>,
     attempt: &Attempt<'_>,
+    assessment: &Assessment,
 ) -> Result<(Verdict, Sha256Digest), Unavailable> {
     let scope = &attempt.registration.scope;
     let measured = &attempt.measurement;
@@ -168,11 +171,7 @@ fn evaluate(
     {
         return Err(Unavailable);
     }
-    let assessment = attempt
-        .history
-        .assess_bound(attempt.registration, attempt.current, snapshot.now)
-        .map_err(|_| Unavailable)?;
-    let matched = match agreement.observe(&assessment, None)? {
+    let matched = match agreement.observe(assessment, None)? {
         EvidenceState::Current { .. } => true,
         EvidenceState::RegressionObserved { .. } => false,
         _ => return Err(Unavailable),
@@ -197,12 +196,62 @@ fn evaluate(
     Ok((verdict, key))
 }
 
-/// Compare independent alternatives in one current owner snapshot. Never
+/// A rehearsal under the opt-in finite subject. The owner independently
+/// resolves both mappings for this packet. Neither comes from the worker.
+#[derive(Debug, Clone, Copy)]
+pub struct SubjectAttempt<'a> {
+    /// Retained evidence with the exact embodiment in the checker scope.
+    pub attempt: &'a Attempt<'a>,
+    /// Correlation retained at registration.
+    pub registered: &'a Mapping,
+    /// Active owner correlation in the same current read as the attempt scope.
+    pub current: Option<&'a Mapping>,
+}
+
+/// Compare two fresh embodiments under one explicitly accepted subject.
+/// Missing or changed mappings invalidate the entire comparison. Never retry
+/// an unavailable subject comparison with a different identity or agreement.
+pub fn compare_subject<'a>(
+    agreement: &Agreement,
+    snapshot: &Snapshot<'_>,
+    [a, b]: [SubjectAttempt<'a>; 2],
+) -> Result<Comparison<'a>, Unavailable> {
+    if snapshot.checks < 2 || a.registered.embodiment == b.registered.embodiment {
+        return Err(Unavailable);
+    }
+    let checked = |item: SubjectAttempt<'a>| {
+        let attempt = item.attempt;
+        let assessment = attempt.history.assess_subject(
+            attempt.registration,
+            item.registered,
+            attempt.current.zip(item.current),
+            snapshot.now,
+        )?;
+        Ok((attempt, assessment))
+    };
+    compare_assessed(agreement, snapshot, [checked(a)?, checked(b)?])
+}
+
+/// Compare independent alternatives pinned to one exact embodiment. Never
 /// select a surviving candidate by silently dropping missing or stale evidence.
 pub fn compare<'a>(
     agreement: &Agreement,
     snapshot: &Snapshot<'_>,
     [a, b]: [&Attempt<'a>; 2],
+) -> Result<Comparison<'a>, Unavailable> {
+    let checked = |attempt: &Attempt<'_>| {
+        attempt
+            .history
+            .assess_bound(attempt.registration, attempt.current, snapshot.now)
+            .map_err(|_| Unavailable)
+    };
+    compare_assessed(agreement, snapshot, [(a, checked(a)?), (b, checked(b)?)])
+}
+
+fn compare_assessed<'a>(
+    agreement: &Agreement,
+    snapshot: &Snapshot<'_>,
+    [(a, first_check), (b, second_check)]: [(&Attempt<'a>, Assessment); 2],
 ) -> Result<Comparison<'a>, Unavailable> {
     let (_, repairs) = agreement
         .remaining(Some(snapshot))
@@ -221,8 +270,8 @@ pub fn compare<'a>(
     {
         return Err(Unavailable);
     }
-    let (first, x) = evaluate(agreement, snapshot, a)?;
-    let (second, y) = evaluate(agreement, snapshot, b)?;
+    let (first, x) = evaluate(agreement, a, &first_check)?;
+    let (second, y) = evaluate(agreement, b, &second_check)?;
     let proposal = match (first == Verdict::Passed, second == Verdict::Passed) {
         _ if repairs == 0 || agreement.terms().response == Response::Observe => None,
         (true, false) => Some((a, x, y)),
