@@ -69,6 +69,76 @@ fn terms(i: &Intent, response: Response) -> Terms {
 }
 
 #[test]
+fn owner_profile_is_explicit_and_correlated_before_acceptance() {
+    use psyche_core::digest::digest;
+    use psyche_runtime::finite::{DispatchIdentity, OwnerSubject, SUBJECT};
+    use serde_json::json;
+    let mut i = intent(202);
+    let snapshot = identity(&i);
+    let mut t = terms(&i, Response::Observe);
+    embed(&mut i, &t);
+    let legacy = fingerprint(&i, &t, &snapshot).unwrap();
+    let owner = OwnerSubject {
+        dispatch: DispatchIdentity {
+            principal: i.principal_id.clone(),
+            proof: "owner-grant:1".into(),
+            audience: "psyche.automation.v1".into(),
+            automation: "first-run".into(),
+            revision: 1,
+            definition: pin("definition"),
+            root: snapshot.familiar_id.clone(),
+            identity: "revision:1".into(),
+            declaration: snapshot.declaration_digest.clone(),
+            policy: "familiar-freshness:v1".into(),
+            ceiling: 300,
+        },
+        generation: 1.try_into().unwrap(),
+        bundle: pin("identity bundle"),
+        restrictions: pin("owner restrictions"),
+    };
+    i.constraints.insert(SUBJECT.into(), json!(owner));
+    assert!(fingerprint(&i, &t, &snapshot).is_err());
+    t.familiar = owner.pin().unwrap();
+    t.principal = digest(&(
+        "psyche.automation.v1",
+        json!({
+            "authenticationState":"authenticated",
+            "authorizationProofRef":"owner-grant:1",
+            "principalId":i.principal_id
+        }),
+    ))
+    .unwrap();
+    embed(&mut i, &t);
+    let key = fingerprint(&i, &t, &snapshot).unwrap();
+    assert_ne!(key, legacy);
+    for change in [
+        |s: &mut DispatchIdentity| s.principal.push('x'),
+        |s: &mut DispatchIdentity| s.proof.push('x'),
+        |s: &mut DispatchIdentity| s.root.push('x'),
+        |s: &mut DispatchIdentity| s.declaration = pin("other"),
+        |s: &mut DispatchIdentity| s.audience.push('x'),
+        |s: &mut DispatchIdentity| s.ceiling = 301,
+    ] {
+        let mut other = owner.clone();
+        change(&mut other.dispatch);
+        let mut altered = t.clone();
+        altered.familiar = other.pin().unwrap();
+        let mut request = i.clone();
+        request.constraints.insert(SUBJECT.into(), json!(other));
+        embed(&mut request, &altered);
+        assert!(fingerprint(&request, &altered, &snapshot).is_err());
+    }
+    let mut malformed = json!(owner);
+    malformed["extra"] = json!(true);
+    i.constraints.insert(SUBJECT.into(), malformed);
+    assert!(fingerprint(&i, &t, &snapshot).is_err());
+    i.constraints.remove(SUBJECT);
+    i.constraints
+        .insert("psyche.finite-subject.v2".into(), json!(owner));
+    assert!(fingerprint(&i, &t, &snapshot).is_err());
+}
+
+#[test]
 fn concurrent_agreements_keep_distinct_limits_and_stop_conditions_on_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private/psyche.sqlite3");

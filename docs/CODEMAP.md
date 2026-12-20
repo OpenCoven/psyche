@@ -209,7 +209,8 @@ Fixture controls: `crates/psyche-test-support/src/coven.rs` :: `CovenConformance
 - `crates/psyche-core/src/schema.rs` :: `CONFIG_SCHEMA_VERSION`, `ensure_schema_version` gates only the configuration file's `schema_version`. The record and document registry is `SchemaKind` in `crates/psyche-core/src/contracts/mod.rs`.
 - Core owns the digest primitive, not every digest. The request digest and the content digest are constructed in `crates/psyche-coven/src/port.rs`; the record, revision, transition and quarantine digests in `crates/psyche-store/src/`.
 - `crates/psyche-coven/src/port.rs` :: `raw_digest` is a second SHA-256 path outside core. `profiles/receipt-replay/run.py` :: `digest`, `compare` is a third: it recomputes the request digest in Python from the request bytes.
-- The only store-backed `TerminationPersistence` is `crates/psyche-test-support/src/coven.rs` :: `StoreTerminationPersistence`. No production crate implements `TerminationPersistence`, `CovenPort` or `SurfacePort`; the runtime and CLI call only `Store::open`, `Store::checkpoint` and `prepare_data_dir`.
+- The only store-backed `TerminationPersistence` is `crates/psyche-test-support/src/coven.rs` :: `StoreTerminationPersistence`. No production crate implements `TerminationPersistence`, `CovenPort` or `SurfacePort`.
+- [Historical finite agreement inspection](FINITE-INTENT.md) enters through `crates/psyche-cli/src/finite.rs`. The runtime in `crates/psyche-runtime/src/finite/readback.rs` uses `Store::inspect_existing` and `Agreement::reopen` to check the entire requested chain in one snapshot.
 - Two unrelated enums are both named `PortError`: `crates/psyche-coven/src/error.rs` :: `PortError` and `crates/psyche-surfaces/src/error.rs` :: `PortError`.
 - `ErrorCode` in `crates/psyche-core/src/contracts/error.rs` is the wire vocabulary. The `ErrorCode` imported in `crates/psyche-store/src/connection.rs` is SQLite's.
 - `crates/psyche-store/src/migration_test_support.rs` is production-crate source, compiled only with the `test-fault-injection` feature. It is not a migration.
@@ -240,6 +241,18 @@ Each of these contradicts the code cited above. They are listed, not fixed, beca
 Accurate but incomplete:
 
 - `docs/TESTING.md`, raw-status paragraph: of the tests that cover all seven statuses, only `c_s9_cancellation_acknowledgement` is tracked.
+
+## Disposable rehearsal
+
+[Read-only transformations and comparison](REHEARSAL.md) live in `crates/psyche-runtime/src/rehearsal/worker.rs` and `crates/psyche-runtime/src/rehearsal.rs`. The executable tests are in `crates/psyche-cli/tests/rehearsal.rs`. The signed comparison test in `crates/psyche-cli/tests/automation.rs` uses the existing finite agreement and checker.
+
+`crates/psyche-runtime/src/rehearsal.rs` also exposes `compare_subject` for an explicit [finite subject](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). Its `SubjectAttempt` ties each candidate to its retained and current owner mappings. The installed test `rehearsal_checks_both_fresh_embodiments_under_one_accepted_subject` in `crates/psyche-cli/tests/automation.rs` checks the two distinct embodiments and refusal of crossed, missing or changed evidence.
+
+The historical reader in `crates/psyche-runtime/src/rehearsal/readback.rs` reuses the ordered finite chain, the sealed observations in `crates/psyche-runtime/src/rehearsal/history.rs` and the invariant pair checks. It returns a [bounded comparison](REHEARSAL.md#compare-two-saved-attempts) through `psyche rehearsal-inspect`. See `crates/psyche-cli/tests/rehearsal_readback.rs` and `crates/psyche-cli/tests/unix/rehearsal_history.rs` for process-level coverage.
+
+## Repeated finite checks
+
+`crates/psyche-runtime/src/finite/subject.rs` verifies the optional owner mapping in [protocol ownership](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). The authenticated fields come from `crates/psyche-coven/src/automation/terminal.rs`. See `crates/psyche-runtime/tests/finite.rs` for intent correlation and `crates/psyche-cli/tests/automation.rs` for fresh embodiments and ordered restoration.
 
 ## Authenticated automation restart
 

@@ -397,4 +397,5 @@ pub mod commitments;
 pub mod lane;
 pub mod pair;
 pub mod protected;
+pub mod rehearsal;
 pub mod role;

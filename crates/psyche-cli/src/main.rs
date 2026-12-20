@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod automation;
+mod finite;
 mod verification;
 
 use clap::{Parser, Subcommand};
@@ -57,6 +58,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Inspect historical finite terms against ordered fingerprints from stdin.
+    FiniteInspect,
+    /// Compare two sealed historical rehearsal attempts pinned on stdin.
+    RehearsalInspect,
     /// Adopt or verify one owner-local authenticated Coven automation.
     Automation {
         #[command(subcommand)]
@@ -174,6 +179,9 @@ async fn main() -> ExitCode {
 
     let config = match psyche_config::load_path(&path) {
         Ok(c) => c,
+        Err(_) if matches!(command, Command::FiniteInspect | Command::RehearsalInspect) => {
+            return finite::unavailable();
+        }
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(EXIT_CONFIG);
@@ -183,9 +191,20 @@ async fn main() -> ExitCode {
     // The path is argv, not configuration content. `?config` is deliberately not
     // recorded: `Config`'s `Debug` redacts today, but this crate does not print
     // structs it does not own.
-    tracing::debug!(path = %path.display(), "configuration loaded");
+    if !matches!(command, Command::FiniteInspect | Command::RehearsalInspect) {
+        tracing::debug!(path = %path.display(), "configuration loaded");
+    }
 
     match command {
+        Command::FiniteInspect => finite::run(|input| {
+            psyche_runtime::finite::readback::inspect(
+                &config.data_dir.join("psyche.sqlite3"),
+                input,
+            )
+        }),
+        Command::RehearsalInspect => {
+            finite::run(|input| psyche_runtime::rehearsal::readback::inspect(&config, input))
+        }
         Command::Automation { command } => automation::run(&config, command),
         Command::Verification { command } => verification::run(&config, command),
         // Returned by the match above, which is the only way `command` is

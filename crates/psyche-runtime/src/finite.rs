@@ -3,6 +3,9 @@
 //! Only the trusted owner may supply the accepted content digest and the current
 //! revision. Matching bytes prove correlation, never acceptance or dispatch authority.
 //! The existing intent wire format is unchanged. This module has no scheduler.
+pub mod readback;
+mod subject;
+
 use crate::automation::checker::{Assessment, Finding, Scope};
 use psyche_core::{
     contracts::{CanonicalDocument, IdentitySnapshot, Intent, SchemaKind},
@@ -11,6 +14,7 @@ use psyche_core::{
 };
 use psyche_store::Store;
 use std::num::{NonZeroU32, NonZeroU64};
+pub use subject::{DispatchIdentity, Mapping, OwnerSubject, SUBJECT};
 use time::OffsetDateTime;
 
 /// Maximum response ceiling. All effects still need separate, current authorization.
@@ -36,7 +40,7 @@ pub struct Terms {
     pub previous: Option<Sha256Digest>,
     /// Accepted principal together with its authorization audience.
     pub principal: Sha256Digest,
-    /// Accepted exact familiar binding and applicable restrictions.
+    /// Exact familiar binding, or [OwnerSubject::pin] only with [SUBJECT].
     pub familiar: Sha256Digest,
     /// Accepted success criteria.
     pub criteria: Sha256Digest,
@@ -186,6 +190,7 @@ pub fn fingerprint(
 ) -> Result<Sha256Digest, Unavailable> {
     intent.validate().map_err(|_| Unavailable)?;
     identity.validate().map_err(|_| Unavailable)?;
+    subject::validate(intent, identity, terms)?;
     if identity.snapshot_id != intent.familiar_snapshot_id
         || identity.principal_id != intent.principal_id
         || identity.resolved_at > intent.created_at
@@ -264,9 +269,10 @@ impl Agreement {
         &self.terms
     }
 
-    fn accepts_scope(&self, scope: &Scope) -> bool {
+    fn accepts_scope(&self, scope: &Scope, subject: Option<&Sha256Digest>) -> bool {
         scope.principal == self.terms.principal
-            && scope.familiar == self.terms.familiar
+            && self.intent.constraints.contains_key(SUBJECT) == subject.is_some()
+            && subject.unwrap_or(&scope.familiar) == &self.terms.familiar
             && scope.agreement == self.key
             && scope.boundaries == self.terms.scope
             && scope.criteria == self.terms.criteria
@@ -276,25 +282,19 @@ impl Agreement {
 
     /// Interpret one authenticated checker assessment without admitting work.
     /// Missing current scope remains unknown. Changed or expired scope is stale,
-    /// never a demonstrated regression. Restoration requires different fresh evidence.
+    /// never a demonstrated regression. A summary cannot prove observation order.
+    /// Use [Self::observe_after] with the retained assessment to establish restoration.
     pub fn observe(
         &self,
         assessment: &Assessment,
         previous: Option<&EvidenceState>,
     ) -> Result<EvidenceState, Unavailable> {
-        if !self.accepts_scope(assessment.registered()) {
+        if !self.accepts_scope(assessment.registered(), assessment.subject.as_ref()) {
             return Err(Unavailable);
         }
         let evidence = assessment.evidence().clone();
         match assessment.finding() {
             Finding::Match => match previous {
-                Some(EvidenceState::RegressionObserved {
-                    evidence: old,
-                    remediation,
-                }) if old != &evidence => Ok(EvidenceState::Restored {
-                    evidence,
-                    remediation: remediation.clone(),
-                }),
                 Some(EvidenceState::RegressionObserved { .. }) => Ok(EvidenceState::Stale),
                 _ => Ok(EvidenceState::Current { evidence }),
             },
@@ -304,6 +304,43 @@ impl Agreement {
             }),
             Finding::Inapplicable if assessment.current().is_none() => Ok(EvidenceState::Unknown),
             Finding::Inapplicable | Finding::OutsideWindow => Ok(EvidenceState::Stale),
+        }
+    }
+
+    /// Compare a fresh owner assessment with a retained, previously applicable regression.
+    /// The signed decision must follow settlement of the regression. The owner still
+    /// supplies the current scope and enforces admission and any protected operation.
+    pub fn observe_after(
+        &self,
+        assessment: &Assessment,
+        regression: &Assessment,
+    ) -> Result<EvidenceState, Unavailable> {
+        let EvidenceState::RegressionObserved { remediation, .. } =
+            self.observe(regression, None)?
+        else {
+            return Err(Unavailable);
+        };
+        let state = self.observe(assessment, None)?;
+        if matches!(state, EvidenceState::Unknown | EvidenceState::Stale) {
+            return Ok(state);
+        }
+        let prior = regression.registered();
+        let current = assessment.registered();
+        if current.target != prior.target || current.expected != prior.expected {
+            return Err(Unavailable);
+        }
+        if current == prior && assessment.evidence() == regression.evidence() {
+            return Ok(state);
+        }
+        if !assessment.follows(regression) {
+            return Ok(EvidenceState::Stale);
+        }
+        match state {
+            EvidenceState::Current { evidence } => Ok(EvidenceState::Restored {
+                evidence,
+                remediation,
+            }),
+            other => Ok(other),
         }
     }
 
