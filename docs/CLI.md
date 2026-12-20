@@ -31,6 +31,8 @@ in this build.
 | `psyche stop` | **Nothing.** There is no daemon IPC in this build. Exits 4. |
 | `psyche status` | Reports that it could not observe a state, and why. |
 | `psyche doctor` | Runs local, credential-free environment checks. |
+| `psyche finite-inspect` | Reopens a pinned chain of [historical finite terms](FINITE-INTENT.md) from standard input. |
+| `psyche rehearsal-inspect` | Compares [two sealed attempts](REHEARSAL.md#compare-two-saved-attempts) using owner-local evidence and exact references from standard input. |
 | `psyche verification submit` | Registers the canonical request, independently observed Build context and operator-selected issuer policy. Prints a local verification ID. |
 | `psyche verification supply ID` | Runs the pinned experimental verifier against the registered inputs and candidate evidence. Prints the resulting decision and original receipt digest. |
 | `psyche verification show ID` | Reads the latest decision and original evidence digest from the local store in a fresh process. |
@@ -72,7 +74,7 @@ Coven socket at this gate — it only reports the configured path.
 | 1 | Unexpected. Deliberately unassigned, so it stays a signal. |
 | 2 | Usage error — unknown flag, missing argument, bad subcommand. Emitted by clap. |
 | 3 | Configuration is missing, unreadable, too large, or invalid. |
-| 4 | A daemon was needed and could not be reached. |
+| 4 | A required daemon or historical record is unavailable. The two local inspection commands also return this code for invalid input or configuration. |
 | 5 | A check ran to completion and failed. |
 
 Both binaries use the same space, so a unit file does not have to know which one

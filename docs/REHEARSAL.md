@@ -42,7 +42,7 @@ On macOS, run `cargo test --locked -p psyche-cli --test automation rehearsal` to
 
 ## Retaining a historical observation
 
-Use the internal Rust module `psyche_runtime::rehearsal::history` only with a trusted, read-only supervisor and an independently reopened subject agreement. There is no new wire action, CLI command or scheduler. Refuse a launch when the host lacks a qualified supervisor. The local test fixture exercises the APIs with synthetic measurements and a disposable signing identity.
+Use the internal Rust module `psyche_runtime::rehearsal::history` only with a trusted, read-only supervisor and an independently reopened subject agreement. Capture and sealing are host APIs. Historical inspection uses a separate read-only command. Refuse a launch when the host lacks a qualified supervisor. The local test fixture exercises the APIs with synthetic measurements and a disposable signing identity.
 
 1. Before checker dispatch, supply a fresh host attempt, exact implementation, original input and target commitments, resource limits, measurements and an interruption receipt. Keep the original host trace separately. Use `Interruption::fingerprint` for the receipt commitment and `Observation::invocation` for the adoption key. The key is `dispatch:rehearsal:` followed by the SHA-256 commitment of the versioned canonical observation and accepted agreement. Reuse it only for that same check.
 2. While its original reservation is open, call `record` with the independently resolved owner mapping, execution ID and exact sample. The store takes the parent writer lock before the observation lock so a terminal cannot close the reservation between validation and registration. This operation cannot attest to the instant of worker entry.
@@ -54,3 +54,33 @@ The opt-in `automation-rehearsal.sqlite3` file uses local schema version 1 with 
 To roll back, stop requesting observations and retain the adjunct alongside the original ledgers, canonical intent, trusted pins and independent supervisor trace. Preserve a compatible reader for saved observations. History can remain readable after a pause or budget exhaustion. It never supplies current eligibility, restoration, enrollment or an approval.
 
 Run `cargo test --locked -p psyche-store --test automation_rehearsal` and `cargo test --locked -p psyche-store --lib terminal_cannot_race_an_open_parent_observation` for storage and concurrency checks. On macOS use `cargo test --locked -p psyche-cli --test automation rehearsal_history` for signed settlement, an unregistered attempt and damaged restore controls.
+
+## Compare two saved attempts
+
+To inspect an earlier rehearsal after a restart, keep the agreement chain and both references returned at settlement. Use the same owner’s configuration and complete, consistent copies of the four stores. Send the pinned request on standard input.
+
+```sh
+psyche --config psyche.toml rehearsal-inspect < pair.json
+```
+
+The request is one strict JSON object of at most 16 KiB including whitespace. Supply exactly three fields.
+
+| Field | Value |
+| --- | --- |
+| `profile` | `psyche.rehearsal-readback.v1` |
+| `chain` | An ordered array of 1 to 32 objects with only `intent` and `fingerprint`, from the root through the requested finite revision |
+| `attempts` | Exactly two objects in display order, each containing only the original `execution` ID and the `fingerprint` returned by `history::seal` |
+
+The reader reopens the agreement, both sealed records, the original signed packets, the worker observations and the verified terminals. The attempts must share the same owner subject, inputs, dependencies, target, criteria, runtime, policy and limits. They must have distinct embodiments, implementations, attempts, interruption traces and checker records. Missing or conflicting evidence, a changed pin, a malformed request or unavailable configuration returns `{"status":"unavailable"}` and exit 4. Restore a consistent set of stores and the original trusted configuration before retrying. Never reconstruct missing pins from the current project.
+
+On success, exit 0 returns a single JSON document with `status` set to `historical`. Compare `same_output` and each artifact digest with `matches_expected`. Inspect each attempt’s `reported` fields independently. For example, two implementations can produce identical final bytes while only one keeps the original target visible through interruption.
+
+- `partial` identifies unfinished scratch output. `interrupted` identifies the visible target when the process stopped. `original_preserved` compares that target with the original.
+- `recovered` identifies the visible target after recovery. `reproduced_artifact` compares it with the uninterrupted result. `trace` and `recovery_receipt` identify the host evidence.
+- `elapsed_ms` and `peak_bytes` are observations supplied by the host. `time_exceeded` and `memory_exceeded` compare those values with the recorded limits. A reported peak cannot demonstrate enforcement of a hard memory cap.
+
+A signed checker record binds a digest comparison. The supervisor remains responsible for the truth of its measurements. The command returns no raw candidate, current eligibility, preference, proposal or authority. It performs no migration, admission, settlement or worker launch. SQLite may open or create shared-memory and empty write-ahead log files for existing WAL databases. A missing database stays missing.
+
+To roll back the reader, stop invoking it and keep the four stores, configuration and pins together. A compatible older runtime can still read each sealed record through `history::reopen`. Recheck current constraints with the owner before making a new decision.
+
+Run `cargo test --locked -p psyche-cli --test rehearsal_readback` for missing stores and malformed inputs. On macOS also run `cargo test --locked -p psyche-cli --test automation rehearsal_history` for repeated signed reads, reversed order, unavailable records, mismatched conditions and restoration.
