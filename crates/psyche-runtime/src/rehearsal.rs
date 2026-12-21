@@ -5,6 +5,7 @@
 //! a guest response. The signed checker verifies the retained bytes only.
 //! This projection has no execution, enrollment, grant or application path.
 pub mod history;
+pub mod readback;
 pub mod worker;
 
 use crate::{
@@ -248,14 +249,9 @@ pub fn compare<'a>(
     compare_assessed(agreement, snapshot, [(a, checked(a)?), (b, checked(b)?)])
 }
 
-fn compare_assessed<'a>(
-    agreement: &Agreement,
-    snapshot: &Snapshot<'_>,
-    [(a, first_check), (b, second_check)]: [(&Attempt<'a>, Assessment); 2],
-) -> Result<Comparison<'a>, Unavailable> {
-    let (_, repairs) = agreement
-        .remaining(Some(snapshot))
-        .map_err(|_| Unavailable)?;
+// Only invariant pair checks belong here. Current authority and freshness
+// are assessed independently by the live comparison paths.
+fn check_pair(a: &Attempt<'_>, b: &Attempt<'_>) -> Result<(), Unavailable> {
     let (left, right) = (a.registration, b.registration);
     if a.conditions != b.conditions
         || a.implementation == b.implementation
@@ -270,6 +266,18 @@ fn compare_assessed<'a>(
     {
         return Err(Unavailable);
     }
+    Ok(())
+}
+
+fn compare_assessed<'a>(
+    agreement: &Agreement,
+    snapshot: &Snapshot<'_>,
+    [(a, first_check), (b, second_check)]: [(&Attempt<'a>, Assessment); 2],
+) -> Result<Comparison<'a>, Unavailable> {
+    let (_, repairs) = agreement
+        .remaining(Some(snapshot))
+        .map_err(|_| Unavailable)?;
+    check_pair(a, b)?;
     let (first, x) = evaluate(agreement, a, &first_check)?;
     let (second, y) = evaluate(agreement, b, &second_check)?;
     let proposal = match (first == Verdict::Passed, second == Verdict::Passed) {
