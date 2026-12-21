@@ -17,5 +17,5 @@ A match establishes only the digest criterion for the pinned input. A mismatch s
 Run the installed-worker integration test on macOS from a clean checkout.
 
 ```sh
-cargo test --locked -p psyche-cli --test automation unix::checker_requires_preexisting_unchanged_evidence_and_applicable_owner_context -- --exact
+cargo test --locked -p psyche-cli --test automation unix::checker_finite::checker_requires_preexisting_unchanged_evidence_and_applicable_owner_context -- --exact
 ```
