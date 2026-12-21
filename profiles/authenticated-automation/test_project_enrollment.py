@@ -37,6 +37,101 @@ def scratch_layout(test):
     return outer, fixture.Home(root, Path("/fixture/coven"), Path("/fixture/psyche"))
 
 
+class HistoricalReader(unittest.TestCase):
+    def setUp(self):
+        _, self.home = scratch_layout(self)
+        self.issuer = self.home.root / "old-coven"
+        self.issuer.write_bytes(b"historic")
+        self.expected = {"coven.sqlite3": "current-generation"}
+        self.error = b"Error: unsupported ward_audit schema fingerprint\n"
+
+    def check_copy(self, status=1, stderr=None, stdout=b"", *, digests=None, failure=None):
+        reply = subprocess.CompletedProcess([], status, stdout, self.error if stderr is None else stderr)
+        with patch.object(close.protected, "stored_digests", side_effect=digests or [self.expected]*2), \
+             patch.object(subprocess, "run", return_value=reply, side_effect=failure) as run:
+            result = close.protected.check_current_copy(self.home, self.issuer, self.expected)
+            run.assert_called_once_with([self.issuer, "daemon", "serve"], env=self.home.env,
+                                        cwd=self.home.root, capture_output=True, timeout=15, check=False)
+            return result
+
+    def test_exact_ward_refusal(self):
+        self.assertEqual(self.check_copy(), "unsupported ward_audit schema fingerprint")
+
+    def test_startup_failures_are_not_schema_proof(self):
+        for code, err, out in [(0, self.error, b""), (-9, self.error, b""), (1, b"permission denied", b""),
+                               (1, b"noise\n" + self.error, b""), (1, self.error, b"unexpected"),
+                               (1, b"Error: unsupported Psyche bridge schema fingerprint\n", b"")]:
+            with self.subTest(code=code, err=err, out=out), self.assertRaises(AssertionError):
+                self.check_copy(code, err, out)
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("daemon", 15)):
+            with self.subTest(error=error), self.assertRaises(type(error)):
+                self.check_copy(failure=error)
+
+    def test_wrong_generation_and_mutation_fail_closed(self):
+        for observations in ([{"coven.sqlite3": "different"}], [self.expected, {}]):
+            with self.subTest(observations=observations), self.assertRaises(AssertionError):
+                self.check_copy(digests=observations)
+
+    def exercise_profile(self, digest):
+        # A current-origin copy must reach the foreground probe, never daemon start.
+        home = self.home
+        current = home.coven
+        consumer = self.issuer.with_name("previous-psyche")
+        consumer.write_bytes(b"reader")
+        profile = close.protected
+        receipt = {"receiptId": "one"}
+        bridge = subprocess.CompletedProcess([], 1, b"", b"Error: unsupported Psyche bridge schema fingerprint\n")
+
+        @contextmanager
+        def running(instance):
+            self.assertEqual(instance.coven, current, "historical issuer started on current state")
+            yield
+
+        def operator(instance, verb, *args, **kwargs):
+            if instance.psyche == consumer:
+                return {"status": "storage_unavailable"}
+            if verb == "protected-count":
+                return {"status": "observed", "profile": profile.PROFILE, "count": 1, "freshAdmission": False}
+            return {"status": "verified", **receipt}
+
+        with ExitStack() as stack:
+            def stub(obj, name, **kwargs):
+                return stack.enter_context(patch.object(obj, name, **kwargs))
+
+            stub(fixture.Home, "running", new=running)
+            stub(fixture.Home, "setup")
+            stub(fixture.Home, "public_pin", create=True, new={})
+            stub(fixture.Home, "provision", return_value={})
+            stub(fixture.Home, "count", return_value=1)
+            stub(fixture.Home, "operator", new=operator)
+            stub(fixture.Home, "action", side_effect=[{"result": {}}, receipt] + [{"receipt": receipt}]*3)
+            stub(fixture, "write_config")
+            stub(profile, "report")
+            stub(profile, "stored_digests", return_value=self.expected)
+            stub(profile, "evidence_counts", return_value={})
+            stub(profile, "operator", return_value={"status": "applied"})
+            stub(profile, "read_db").return_value.execute.return_value.fetchone.return_value = ("{}",)
+            for name in ("configure", "check_protected", "qualify_restored_pair"):
+                stub(profile, name)
+            stub(close, "check_case")
+            stub(subprocess, "run", return_value=bridge)
+            probe = stub(profile, "check_current_copy", create=True, return_value="ward refusal")
+            control = stub(profile, "matched_history", create=True, return_value={})
+            if digest:
+                profile.check_digest_rollback(current, home.psyche, self.issuer, consumer, {}, parent=home.root.parent)
+            else:
+                close.check_predecessors(home, {}, self.issuer, consumer)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1:], (self.issuer, self.expected))
+            control.assert_called_once_with(self.issuer, consumer)
+
+    def test_digest_rollback_separates_generations(self):
+        self.exercise_profile(True)
+
+    def test_close_rollback_separates_generations(self):
+        self.exercise_profile(False)
+
+
 class ProjectEnrollment(unittest.TestCase):
     def setUp(self):
         _, self.home = scratch_layout(self)

@@ -34,12 +34,20 @@ run_full() {
   cargo test --locked -p psyche-store --features test-fault-injection --test crash
   cargo clippy --locked -p psyche-store --all-targets --features test-fault-injection -- -D warnings
 
+  python3 scripts/check-agent-guide.py
   python3 scripts/check-g2-evidence-test.py
   python3 scripts/check-g2-attestation-scope-test.py
   python3 -IB scripts/test-task-worktree.py
+  python3 scripts/test-delivery-lane.py
+  python3 scripts/test-delivery-controller.py
+  python3 scripts/test-delivery-readiness.py
   python3 conformance/automation-adoption/verify.py
   python3 conformance/automation-adoption/verify_replay.py
   python3 -B profiles/authenticated-automation/test_project_enrollment.py
+  if python3 -c "import fcntl" 2>/dev/null; then
+    python3 -B profiles/authenticated-automation/test_role_stop.py
+    python3 -B -m unittest discover -s profiles/authenticated-automation -p 'test_terminal_write.py'
+  fi
   npm --prefix packages/psyche-npm test
   npm pack ./packages/psyche-npm --dry-run >/dev/null
 
