@@ -28,6 +28,7 @@ pub(super) struct Configuration {
     enrollment: Value,
     implementer_executable: PathBuf,
     reviewer_executable: PathBuf,
+    qualification_gate: Option<super::qualification_gate::Gate>,
 }
 
 /// An owner enrollment of the working roles, ready to install.
@@ -78,6 +79,7 @@ impl Configuration {
                 slots,
                 self.implementer_executable,
                 self.reviewer_executable,
+                self.qualification_gate,
             ),
         })
     }
@@ -143,6 +145,7 @@ pub(super) fn launch(
         text: text.to_owned(),
         predecessor_digest: None,
     };
+    installation.checkpoint("before-implementer-permit")?;
     let admission = pair::admit(
         exchange,
         packet,
@@ -166,6 +169,7 @@ pub(super) fn launch(
         None,
         fresh,
     )?;
+    installation.checkpoint("after-implementer-claim")?;
     let proposal = run_worker(
         implementer,
         Role::Implementer,
@@ -191,6 +195,7 @@ pub(super) fn launch(
     };
     // The implementer's admission ended with its retained proposal. The reviewer needs
     // its own, bound to that exact proposal.
+    installation.checkpoint("before-reviewer-permit")?;
     let admission = pair::admit(
         exchange,
         packet,

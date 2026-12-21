@@ -104,7 +104,13 @@ fn private(_metadata: &fs::Metadata) -> bool {
 fn known(point: &str) -> bool {
     matches!(
         point,
-        BEFORE_HOST_CHALLENGE | DIGEST_ENTERED | VERIFIER_ENTERED | BEFORE_VERIFIER_RESULT
+        "before-implementer-permit"
+            | "before-reviewer-permit"
+            | "after-implementer-claim"
+            | BEFORE_HOST_CHALLENGE
+            | DIGEST_ENTERED
+            | VERIFIER_ENTERED
+            | BEFORE_VERIFIER_RESULT
     )
 }
 

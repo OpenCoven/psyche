@@ -1,14 +1,54 @@
 """Owner projections for the disposable familiar placement qualification only."""
 
+import hashlib
 import json
+import os
+import tempfile
 import sqlite3
 from contextlib import closing
 
-from qualify_installed import require, write_private
+from qualify_installed import require
 from qualify_pair import digest_json, report
 
 
-def provision(home, lane, workers, selected):
+def publish(directory, name, content, *, replace=False):
+    """Install one complete owner file. Never replace a committed generation."""
+    with tempfile.NamedTemporaryFile(dir=directory.parent, delete=False) as tmp:
+        tmp.write(content)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        if replace:
+            os.replace(tmp.name, directory / name)
+        else:
+            os.link(tmp.name, directory / name)
+            os.unlink(tmp.name)
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def authorize(home, policy):
+    """Single owner writer in a disposable home. Reserve before publishing any choice."""
+    journal = home.home / "psyche-placement-v3.owner"
+    raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+    if not journal.exists():
+        journal.mkdir(mode=0o700)
+        publish(journal, "reservation", raw)
+    generation = 1 + max((int(p.name) for p in journal.iterdir() if p.name != "reservation"), default=0)
+    require(generation <= 65536, "qualification journal full")
+    publish(journal, str(generation), hashlib.sha256(raw).hexdigest().encode())
+    pin = hashlib.sha256((journal / "reservation").read_bytes()).hexdigest()
+    publish(home.home, "psyche-placement-v3.head", f"{pin}:{generation}".encode(), replace=True)
+    publish(home.home, "psyche-placement-v3.json", raw, replace=True)
+
+
+def projection(home, lane, workers, selected):
     identities, choices, expected = [], [], []
     entries = lane.enrollment(workers)
     for worker, order, specialty, local_id in zip(
@@ -28,7 +68,12 @@ def provision(home, lane, workers, selected):
     policy = dict(enabled=True, automationId="pair", automationRevision=1,
                   requestDigest=digest_json(lane.request()), identities=identities, choices=choices,
                   enrollment=dict(catalogDigest=lane.request()["catalogDigest"], workers=entries))
-    write_private(home.home / "psyche-placement-v3.json", json.dumps(policy))
+    return policy, expected
+
+
+def provision(home, lane, workers, selected):
+    policy, expected = projection(home, lane, workers, selected)
+    authorize(home, policy)
     return expected
 
 
@@ -37,7 +82,7 @@ def rollback(home):
     policy = json.loads(path.read_bytes())
     policy["enabled"] = False
     policy["identities"][0]["roles"][0]["active"] = False
-    write_private(path, json.dumps(policy))
+    authorize(home, policy)
     report("new-placement-disabled", changedMembership=True)
 
 

@@ -504,6 +504,8 @@ The admitted schema `psyche.experimental.role_assignment.v2` adds `familiar_sele
 
 Run the working-role command above with `--placement a` or `--placement b` and case `approve`, `reject` or `lost-ack`. The runner checks the durable bytes against its independent reconstruction, then disables new submissions and changes current membership before restart. Generate the two deterministic cross-repository byte vectors with `python3 placement/generate.py` from this directory. The only independent difference is the first role ID. Changes of attempt, instance or enrollment are unnecessary.
 
+For the integrated lifecycle qualification, place the exact candidate `coven`, `psyche`, `psyche-implementer-worker` and `psyche-reviewer-worker` binaries in one private directory. Run `python3 -B profiles/authenticated-automation/qualify_placement.py "$BINARIES" CASE`, where `CASE` is `switch`, `host`, `first`, `between`, `claimed`, `crash`, `definition`, `worker`, `executable` or `unrelated`. `switch` retains one disposable installation while it moves A to B, revokes A, verifies B, rejects stale A, restores A, loses one acknowledgement and inspects every historical receipt. The interrupt cases hold the named admission boundary, change the current owner authorization or kill the adopter, and prove the original attempt remains correlated and cannot be redispatched. The reservation cases cover active, disabled and missing selection files while preserving a disjoint generic workload.
+
 | Route | Required behavior for isolated qualification |
 |---|---|
 | Fresh owner dispatch, scheduled or definition-driven execution | Require the exact authorized request, automation revision, enrollment and selection at signing. No generic override or fallback. |
