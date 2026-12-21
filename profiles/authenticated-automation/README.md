@@ -360,7 +360,7 @@ Two incomplete restores are observed. Without the worker ledger, `verify`, `look
 
 With both previous executables, the previous Psyche still verifies the earlier receipts in the opted-in stores and refuses the outcome packet and receipt. The previous pair is then started on a copy of the opted-in home, where the outcome definition, attempt and receipt are still stored. It reopens both earlier receipts, refuses the outcome key and leaves the outcome attempt and every entry count unchanged. Last, the previous pair reopens both earlier receipts from the matched pre-opt-in backup.
 
-`qualify_interrupt.py` runs scenario 12 against unmodified binaries. It holds the verifier lane with two ordinary locks from the runner's own process: a SQLite write lock on the worker ledger, and an exclusive lock on the data directory. It grants nothing.
+`qualify_interrupt.py` runs scenario 12 against unmodified binaries with the `before-verifier-result` qualification checkpoint enabled only in the disposable profile. The runner checks that the verifier has exited, both entries exist and only the digest result is retained. For `after`, it locks the data directory before releasing the checkpoint and waits for the verifier result to commit. A missing checkpoint or an unexpected ledger state fails the run. The checkpoint grants no authority.
 
 ```sh
 for scenario in before after control; do

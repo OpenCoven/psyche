@@ -1,9 +1,8 @@
 """Interrupt the installed Psyche at the active worker lane's terminal write (scenario 12).
 
-The verifier lane is held with two ordinary locks from this process, so the installed
-binaries run unmodified. Nothing here grants authority. A SQLite write lock on the pair
-ledger holds a commit, and an exclusive lock on the data directory holds the read that
-follows the last commit.
+The disposable profile holds Psyche after verifier exit and before the result commit.
+An exclusive directory lock holds the following read for the after case. The installed
+binaries run unmodified. The checkpoint grants no authority.
 
   before   kill Psyche while it waits to commit the verifier's terminal result
   after    kill Psyche after that commit and before it reads the result back
@@ -100,6 +99,42 @@ def descendants(root):
     return found
 
 
+class QualificationGate:
+    """One private checkpoint selected for this disposable profile."""
+
+    def __init__(self, home, point):
+        self.point = point
+        self.directory = home.root / "qualification-gate"
+        self.directory.mkdir(mode=0o700)
+        self.released = False
+
+    def install(self, home, lane):
+        extension = getattr(
+            lane,
+            "extension",
+            outcome.EXTENSION if lane.expectation else pair.EXTENSION,
+        )
+        lines = [f'[extensions."{extension}".qualificationGate]',
+                 f'directory = {json.dumps(str(self.directory))}',
+                 f'point = {json.dumps(self.point)}']
+        fixture.write_private(home.cfg, home.cfg.read_text() + "\n".join(lines) + "\n")
+
+    def marker(self, state):
+        return self.directory / f"{self.point}.{state}"
+
+    def wait(self):
+        wait_for(self.marker("reached").is_file,
+                 f"Psyche never reached {self.point}", seconds=20, pause=0.001)
+
+    def release(self):
+        if self.released:
+            return
+        path = self.marker("release")
+        if not path.exists():
+            path.touch(mode=0o600)
+        self.released = True
+
+
 class Gate:
     """This process's write lock on the pair ledger. Readers are unaffected."""
 
@@ -177,6 +212,16 @@ def prepare(home, workers, lane):
     return advertised
 
 
+def check_terminal_boundary(data, psyche, committed):
+    expected = {"claims.digest", "entries.digest", "results.digest", "claims.verifier", "entries.verifier"}
+    if committed:
+        expected.add("results.verifier")
+    rows, attempts = ledger(data)
+    fixture.require(set(rows) == expected and len(attempts) == 1,
+                    f"unexpected rows at the verifier terminal write: {sorted(rows)}")
+    fixture.require(not descendants(psyche), "worker still alive at terminal write")
+
+
 def interrupt(home, daemon, case, lane):
     """Hold the verifier lane at its terminal write and apply the selected interruption."""
     dispatch = lane.command("dispatch", automationId="pair", expectedRevision=1, adoptionKey=pair.KEY)
@@ -188,57 +233,35 @@ def interrupt(home, daemon, case, lane):
         except RuntimeError as failure:
             reply["error"] = str(failure)
 
-    path = home.data / LEDGER
+    checkpoint = QualificationGate(home, "before-verifier-result")
+    checkpoint.install(home, lane)
     caller = threading.Thread(target=send)
-    caller.start()
-    wait_for(path.is_file, "the pair ledger was never created", seconds=20, pause=0.001)
-    gate = Gate(path)
     directory = os.open(home.data, os.O_RDONLY)
     try:
-        # The digest lane runs freely. Hold the verifier between its claim and its entry
-        # commit, where the worker is alive and waiting for input.
-        wait_for(lambda: gate.present("claims", "verifier"), "the verifier lane was never claimed", seconds=20)
-        gate.close()
-        fixture.require(not gate.present("entries", "verifier"),
-                        "missed the window before the verifier entry commit")
-        psyche = wait_for(
-            lambda: [pid for pid, text in descendants(daemon) if " automation adopt " in text],
-            "no Psyche adoption process under the producer", pause=0.01)
-        fixture.require(len(psyche) == 1, "expected one Psyche adoption process")
-        psyche = psyche[0]
-        worker = wait_for(
-            lambda: [pid for pid, text in descendants(psyche) if "/verifier " in text],
-            "no verifier worker under Psyche", pause=0.01)
-        fixture.require(len(worker) == 1, "expected one verifier worker")
-        worker = worker[0]
-        os.kill(worker, signal.SIGSTOP)
-
-        # Let the entry commit. The stopped worker cannot answer, so the lane stays active.
-        gate.open()
-        wait_for(lambda: gate.present("entries", "verifier"), "the verifier entry never committed")
-        fixture.require(not gate.present("results", "verifier"), "a stopped worker produced a result")
+        caller.start()
+        checkpoint.wait()
+        hosts = [pid for pid, command in descendants(daemon) if " automation adopt " in command]
+        fixture.require(len(hosts) == 1, "expected one Psyche adoption process")
+        psyche = hosts[0]
+        check_terminal_boundary(home.data, psyche, False)
         if case == "after":
+            # Hold the read following the commit. Only a retained result can advance us.
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        else:
-            gate.close()
-        os.kill(worker, signal.SIGCONT)
-        wait_for(lambda: not alive(worker), "the verifier worker did not exit", pause=0.002)
-
-        if case == "after":
-            wait_for(lambda: gate.present("results", "verifier"), "the terminal result never committed")
-        time.sleep(0.4)
-        committed = gate.present("results", "verifier")
+            checkpoint.release()
+            wait_for(lambda: "results.verifier" in ledger(home.data)[0],
+                     "the terminal result never committed")
+            check_terminal_boundary(home.data, psyche, True)
         fixture.require(alive(psyche), "Psyche exited before the interruption point")
-        fixture.require(committed == (case == "after"), "the terminal write was not where it was held")
-        pair.report("held-at-terminal-write", case=case, profile=lane.profile, terminalResultCommitted=committed,
-                    workerExited=True, psycheAlive=True)
+        pair.report("held-at-terminal-write", case=case, profile=lane.profile,
+                    terminalResultCommitted=case == "after", workerExited=True, psycheAlive=True)
         if case != "control":
             os.kill(psyche, signal.SIGKILL)
             wait_for(lambda: not alive(psyche), "Psyche survived the kill", pause=0.002)
     finally:
-        gate.shut()
         os.close(directory)
-    caller.join(60)
+        checkpoint.release()
+        if caller.ident is not None:
+            caller.join(60)
     fixture.require(not caller.is_alive(), "the producer never answered the dispatch")
     return dispatch, reply
 
