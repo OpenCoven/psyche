@@ -309,9 +309,22 @@ fn insert(
     Ok(())
 }
 
-/// The parent reservation must be the original, still open one.
-fn open_parent(dir: &Path, execution: &str, association: &Association<'_>) -> Result<()> {
-    let parent = super::lookup(dir, association)?.ok_or(Error::Conflict)?;
+/// Take the parent writer lock before the lane lock, as receipt retention and
+/// protected continuation do. A WAL read snapshot alone cannot exclude closure.
+fn with_open_parent<T>(
+    dir: &Path,
+    execution: &str,
+    association: &Association<'_>,
+    claim: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let path = dir.join("automation.sqlite3");
+    // Refusing a missing reservation must not initialize a parent database.
+    if reader(&path, super::LEDGER)?.is_none() {
+        return Err(Error::Conflict);
+    }
+    let mut db = writer(&path, super::LEDGER)?;
+    let guard = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let parent = super::find(&guard, association)?.ok_or(Error::Conflict)?;
     if parent.execution != execution
         || parent.receipt.is_some()
         || parent.continuation.is_some()
@@ -319,14 +332,16 @@ fn open_parent(dir: &Path, execution: &str, association: &Association<'_>) -> Re
     {
         return Err(Error::Conflict);
     }
-    Ok(())
+    // No parent changes. Drop the guard only after the lane commit or rollback.
+    claim()
 }
 
 /// Reserves one lane under the original reservation, the original binding and a live grant.
 ///
 /// `admission` must hold the set bound to `execution` in the role host store. A role that
 /// depends on another also needs `predecessor`, the exact retained result of that role. The caller verifies enrollment and result
-/// authenticity before using this interface.
+/// authenticity before using this interface. The freshness check runs under both
+/// writer locks and must not reenter the store. Worker I/O runs after both unlock.
 pub fn reserve(
     dir: &Path,
     execution: &str,
@@ -339,16 +354,17 @@ pub fn reserve(
     if !bounded(lane.enrollment) {
         return Err(Error::Conflict);
     }
-    open_parent(dir, execution, association)?;
-    let plan = plan(dir, execution, lane, admission)?;
-    let mut db = writer(&dir.join(DB), SCHEMA)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    insert(&tx, execution, association, lane, &plan, predecessor, fresh)?;
-    tx.commit()?;
-    Ok(Claim {
-        db,
-        execution: execution.to_owned(),
-        role: lane.role.to_owned(),
+    with_open_parent(dir, execution, association, || {
+        let plan = plan(dir, execution, lane, admission)?;
+        let mut db = writer(&dir.join(DB), SCHEMA)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        insert(&tx, execution, association, lane, &plan, predecessor, fresh)?;
+        tx.commit()?;
+        Ok(Claim {
+            db,
+            execution: execution.to_owned(),
+            role: lane.role.to_owned(),
+        })
     })
 }
 
@@ -413,16 +429,17 @@ pub(crate) fn reserve_with_fault(
     admission: Admission<'_>,
     commit: bool,
 ) -> Result<()> {
-    open_parent(dir, execution, association)?;
-    let plan = plan(dir, execution, lane, admission)?;
-    let mut db = writer(&dir.join(DB), SCHEMA)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    insert(&tx, execution, association, lane, &plan, None, || true)?;
-    if commit {
-        tx.commit()?;
-        eprintln!("fault-ready:exit-after-lane-claim-commit");
-    } else {
-        eprintln!("fault-ready:exit-after-lane-claim-before-commit");
-    }
-    std::process::abort()
+    with_open_parent(dir, execution, association, || {
+        let plan = plan(dir, execution, lane, admission)?;
+        let mut db = writer(&dir.join(DB), SCHEMA)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        insert(&tx, execution, association, lane, &plan, None, || true)?;
+        if commit {
+            tx.commit()?;
+            eprintln!("fault-ready:exit-after-lane-claim-commit");
+        } else {
+            eprintln!("fault-ready:exit-after-lane-claim-before-commit");
+        }
+        std::process::abort()
+    })
 }

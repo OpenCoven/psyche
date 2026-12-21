@@ -1,8 +1,12 @@
 //! Installed opt-in pair with worker process evidence separate from receipt storage.
 use super::pair_worker::{self as io_wire, Entry, Input, Outcome, Output, Role};
-use super::{Association, Error, LiveExchange, Packet, canonical_bytes};
+use super::{
+    Association, Error, Listen, LiveExchange, Packet, canonical_bytes, qualification_gate,
+};
 use psyche_core::digest::digest;
-use psyche_coven::automation::{Assignment, Challenge, WorkerPermit, pair::Workers, role_catalog};
+use psyche_coven::automation::{
+    Assignment, Challenge, WorkerPermit, WorkerStop, pair::Workers, role_catalog,
+};
 use psyche_store::automation::pair::{self as db, Worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +46,8 @@ pub(super) struct Configuration {
     pub(super) enrollment: Workers,
     digest_executable: PathBuf,
     verifier_executable: PathBuf,
+    #[serde(default)]
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 /// The owner's role-catalog enrollment: the exact enrollment the producer must sign, and
@@ -52,6 +58,8 @@ pub(super) struct RoleCatalogConfiguration {
     enrollment: Value,
     digest_executable: PathBuf,
     verifier_executable: PathBuf,
+    #[serde(default)]
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 /// An owner role-catalog enrollment, ready for the two-lane executor.
@@ -95,6 +103,7 @@ impl RoleCatalogConfiguration {
                 enrollment,
                 digest_executable: self.digest_executable,
                 verifier_executable: self.verifier_executable,
+                qualification_gate: self.qualification_gate,
             },
         })
     }
@@ -104,6 +113,7 @@ pub(super) struct Installation {
     _snapshot: tempfile::TempDir,
     digest: PathBuf,
     verifier: PathBuf,
+    qualification_gate: Option<qualification_gate::Gate>,
 }
 
 impl Installation {
@@ -120,6 +130,14 @@ impl Configuration {
             enrollment,
             digest_executable: first,
             verifier_executable: second,
+            qualification_gate: None,
+        }
+    }
+
+    pub(super) fn checkpoint(&self, point: &str) -> std::io::Result<()> {
+        match &self.qualification_gate {
+            Some(gate) => gate.checkpoint(point),
+            None => Ok(()),
         }
     }
 
@@ -163,6 +181,7 @@ impl Configuration {
             _snapshot: snapshot,
             digest,
             verifier,
+            qualification_gate: self.qualification_gate.clone(),
         })
     }
 }
@@ -172,6 +191,19 @@ enum Frame {
     Terminal(Value),
     Eof,
 }
+
+/// How one worker conversation ended.
+enum Conversation<T> {
+    /// The worker sent its terminal frame and exited cleanly.
+    Completed(T, Value),
+    /// A verified producer stop arrived first. The worker was killed and reaped; the bytes are
+    /// the canonical exit observation.
+    Terminated(T, Vec<u8>),
+}
+
+/// Polls the live producer while a worker runs. `Ok(Some(stop))` is a verified stop for this
+/// worker; any other line is an error that leaves the worker indeterminate.
+type Watch<'a> = &'a mut dyn FnMut() -> Result<Option<Vec<u8>>, Error>;
 
 /// Runs one installed worker in its sandbox, from its entry frame to a clean exit.
 ///
@@ -184,6 +216,22 @@ pub(super) fn converse<T>(
     entered: impl FnOnce(Value, &str) -> Result<T, Error>,
     fresh: impl FnOnce() -> bool,
 ) -> Result<(T, Value), Error> {
+    match conduct(binary, input, entered, fresh, None)? {
+        Conversation::Completed(state, terminal) => Ok((state, terminal)),
+        Conversation::Terminated(..) => Err(Error::Host),
+    }
+}
+
+/// [`converse`], also listening for a producer stop while the entered worker runs (#99 row
+/// 15). Once the terminal frame has been read the worker's result wins and nothing else is
+/// read from the producer.
+fn conduct<T>(
+    binary: &Path,
+    input: &impl serde::Serialize,
+    entered: impl FnOnce(Value, &str) -> Result<T, Error>,
+    fresh: impl FnOnce() -> bool,
+    mut watch: Option<Watch<'_>>,
+) -> Result<Conversation<T>, Error> {
     let challenge = Challenge::new()?;
     let challenge = &challenge.nonce()[..32];
     let mut argument = std::ffi::OsString::from("WORKER=");
@@ -247,8 +295,34 @@ pub(super) fn converse<T>(
                 stdin.write_all(&bytes)
             };
         });
-        let Frame::Terminal(terminal) = read()? else {
-            return Err(Error::Host);
+        let terminal = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait = match watch {
+                Some(_) => remaining.min(Duration::from_millis(25)),
+                None => remaining,
+            };
+            match receive.recv_timeout(wait) {
+                Ok(Frame::Terminal(terminal)) => break terminal,
+                Ok(_) => return Err(Error::Host),
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {
+                    let Some(watch) = watch.as_mut() else {
+                        continue;
+                    };
+                    let Some(stop) = watch()? else {
+                        continue;
+                    };
+                    child.kill().map_err(|_| Error::Host)?;
+                    let status = child.wait().map_err(|_| Error::Host)?;
+                    let observation = canonical_bytes(&json!({
+                        "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(&stop).as_str(),
+                        "exitCode": status.code(),
+                        "signal": signal(status),
+                    }))
+                    .map_err(|_| Error::Host)?;
+                    return Ok(Conversation::Terminated(state, observation));
+                }
+                Err(_) => return Err(Error::Host),
+            }
         };
         if !matches!(read()?, Frame::Eof) {
             return Err(Error::Host);
@@ -265,7 +339,7 @@ pub(super) fn converse<T>(
             }
             thread::sleep(Duration::from_millis(5));
         }
-        Ok((state, terminal))
+        Ok(Conversation::Completed(state, terminal))
     })();
     if attempt.is_err() {
         let _ = child.kill();
@@ -274,14 +348,38 @@ pub(super) fn converse<T>(
     attempt
 }
 
+/// The live producer and the admitted worker it may stop.
+struct Stop<'a> {
+    exchange: LiveExchange,
+    packet: &'a Packet,
+    nonce: String,
+    assignment: Assignment<'a>,
+}
+
+/// Runs one admitted worker. `None` means a verified producer stop terminated it and the
+/// termination was committed in place of a result.
 fn run_worker(
     binary: &Path,
     role: Role,
     input: &Input,
     claim: db::Claim,
     fresh: impl FnOnce() -> bool,
-) -> Result<Value, Error> {
-    let ((entered, entry), terminal) = converse(
+    stop: &Stop<'_>,
+    gate: Option<&qualification_gate::Gate>,
+) -> Result<Option<Value>, Error> {
+    let mut listen = || match (stop.exchange.listen)() {
+        Listen::Quiet | Listen::Closed => Ok(None),
+        Listen::Line(raw) => WorkerStop::verify(
+            stop.packet,
+            &raw,
+            &stop.nonce,
+            &stop.assignment,
+            OffsetDateTime::now_utc(),
+        )
+        .map(|verified| Some(verified.bytes().to_vec()))
+        .map_err(|_| Error::Host),
+    };
+    let conversation = conduct(
         binary,
         input,
         |frame, challenge| {
@@ -290,10 +388,28 @@ fn run_worker(
                 return Err(Error::Host);
             }
             let entry_bytes = canonical_bytes(&entry).map_err(|_| Error::Host)?;
-            Ok((claim.observe_entry(&entry_bytes)?, entry))
+            let entered = claim.observe_entry(&entry_bytes)?;
+            if let Some(gate) = gate {
+                gate.checkpoint(match role {
+                    Role::Digest => qualification_gate::DIGEST_ENTERED,
+                    Role::Verifier => qualification_gate::VERIFIER_ENTERED,
+                })
+                .map_err(|_| Error::Host)?;
+            }
+            Ok((entered, entry))
         },
         fresh,
+        Some(&mut listen),
     )?;
+    let ((entered, entry), terminal) = match conversation {
+        Conversation::Completed(state, terminal) => (state, terminal),
+        Conversation::Terminated((entered, _), observation) => {
+            let at = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+            let at = i64::try_from(at).map_err(|_| Error::Host)?;
+            entered.terminate(&input.assignment_digest, &observation, at)?;
+            return Ok(None);
+        }
+    };
     // Either protocol retains only the frame the runtime recomputed from the signed
     // input. A reported failure the input does not imply is an incomplete observation.
     let mut result = if input.outcome_profile.is_some() {
@@ -308,8 +424,14 @@ fn run_worker(
     .map_err(|_| Error::Host)?;
     result["entryDigest"] = json!(digest(&entry).map_err(|_| Error::Host)?);
     let bytes = canonical_bytes(&result).map_err(|_| Error::Host)?;
+    if role == Role::Verifier
+        && let Some(gate) = gate
+    {
+        gate.checkpoint(qualification_gate::BEFORE_VERIFIER_RESULT)
+            .map_err(|_| Error::Host)?;
+    }
     entered.retain(&bytes)?;
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn worker(role: Role, enrollment: &[u8]) -> Worker<'_> {
@@ -345,9 +467,20 @@ pub(super) fn admit(
     packet: &Packet,
     assignment: &Assignment<'_>,
 ) -> Result<WorkerPermit, Error> {
+    admit_live(exchange, packet, assignment).map(|(permit, _)| permit)
+}
+
+/// [`admit`], also returning the admission challenge nonce a later stop of this worker names.
+fn admit_live(
+    exchange: LiveExchange,
+    packet: &Packet,
+    assignment: &Assignment<'_>,
+) -> Result<(WorkerPermit, String), Error> {
     let challenge = Challenge::new()?;
-    let raw = exchange(&challenge.worker_frame(assignment))?;
-    Ok(challenge.answer_worker(packet, &raw, assignment, OffsetDateTime::now_utc())?)
+    let nonce = challenge.nonce().to_owned();
+    let raw = (exchange.ask)(&challenge.worker_frame(assignment))?;
+    let permit = challenge.answer_worker(packet, &raw, assignment, OffsetDateTime::now_utc())?;
+    Ok((permit, nonce))
 }
 
 pub(super) fn launch(
@@ -370,16 +503,13 @@ pub(super) fn launch(
         outcome_profile: outcome_profile.clone(),
         expected_digest: None,
     };
-    let admission = admit(
-        exchange,
-        packet,
-        &Assignment {
-            execution,
-            role: "digest",
-            digest: &digest_input.assignment_digest,
-            dependency: None,
-        },
-    )?;
+    let assignment = Assignment {
+        execution,
+        role: "digest",
+        digest: &digest_input.assignment_digest,
+        dependency: None,
+    };
+    let (admission, nonce) = admit_live(exchange, packet, &assignment)?;
     let fresh = || admission.fresh(packet, OffsetDateTime::now_utc());
     let claim = db::reserve(
         dir,
@@ -389,13 +519,25 @@ pub(super) fn launch(
         None,
         fresh,
     )?;
-    let first = run_worker(
+    let stop = Stop {
+        exchange,
+        packet,
+        nonce,
+        assignment,
+    };
+    // A terminated first lane ends the execution: the verifier is never admitted.
+    let Some(first) = run_worker(
         &installation.digest,
         Role::Digest,
         &digest_input,
         claim,
         fresh,
-    )?;
+        &stop,
+        installation.qualification_gate.as_ref(),
+    )?
+    else {
+        return Ok(());
+    };
     let first_bytes = canonical_bytes(&first).map_err(|_| Error::Host)?;
     let first_digest = digest(&first).map_err(|_| Error::Host)?.to_string();
     let verifier_input = Input {
@@ -412,16 +554,13 @@ pub(super) fn launch(
     };
     // The digest lane's admission ended with its retained result. The verifier needs its
     // own, bound to that exact result.
-    let admission = admit(
-        exchange,
-        packet,
-        &Assignment {
-            execution,
-            role: "verifier",
-            digest: &verifier_input.assignment_digest,
-            dependency: Some(&first_digest),
-        },
-    )?;
+    let assignment = Assignment {
+        execution,
+        role: "verifier",
+        digest: &verifier_input.assignment_digest,
+        dependency: Some(&first_digest),
+    };
+    let (admission, nonce) = admit_live(exchange, packet, &assignment)?;
     let fresh = || admission.fresh(packet, OffsetDateTime::now_utc());
     let claim = db::reserve(
         dir,
@@ -431,14 +570,54 @@ pub(super) fn launch(
         Some(&first_bytes),
         fresh,
     )?;
+    let stop = Stop {
+        exchange,
+        packet,
+        nonce,
+        assignment,
+    };
     run_worker(
         &installation.verifier,
         Role::Verifier,
         &verifier_input,
         claim,
         fresh,
+        &stop,
+        installation.qualification_gate.as_ref(),
     )?;
     Ok(())
+}
+
+/// The committed termination of either lane, as the host reports it on every later read. A
+/// termination is never a result: the execution has no receipt.
+pub(super) fn terminated(
+    dir: &Path,
+    execution: &str,
+    association: &Association<'_>,
+    packet: &Packet,
+) -> Result<Option<Value>, Error> {
+    let [digest_worker, verifier_worker] = enrollments(packet)?;
+    for (role, enrolled) in [
+        (Role::Digest, &digest_worker),
+        (Role::Verifier, &verifier_worker),
+    ] {
+        let Some(evidence) = db::lookup(dir, execution, association, worker(role, enrolled))?
+        else {
+            continue;
+        };
+        if let Some(termination) = evidence.termination {
+            return Ok(Some(json!({
+                "status": "worker_terminated",
+                "executionId": execution,
+                "role": match role {
+                    Role::Digest => "digest",
+                    Role::Verifier => "verifier",
+                },
+                "assignmentDigest": termination.assignment,
+            })));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn result(
@@ -472,4 +651,17 @@ pub(super) fn result(
         }
         _ => Ok(None),
     }
+}
+
+/// The signal that ended a reaped worker, where the platform reports one.
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+/// The signal that ended a reaped worker, where the platform reports one.
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
 }

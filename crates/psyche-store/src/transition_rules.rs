@@ -535,7 +535,10 @@ fn claimed_by_another_lane(
 ) -> Result<bool, StoreError> {
     // append_transition holds the immediate writer transaction for this query
     // and the subsequent insert. Concurrent writers cannot claim the same attempt.
-    let mut stmt = connection.prepare("SELECT DISTINCT record_id FROM transitions WHERE kind = ?1 AND record_id <> ?2 AND evidence_record_id IS NOT NULL")?;
+    // Uncited lanes are authenticated too: a removed citation must not hide a lane.
+    let mut stmt = connection.prepare(
+        "SELECT DISTINCT record_id FROM transitions WHERE kind = ?1 AND record_id <> ?2",
+    )?;
     let owners = stmt.query_map(
         params![records::kind_key(SchemaKind::GraphNode), lane.as_str()],
         |row| row.get::<_, String>(0),
@@ -705,5 +708,102 @@ impl Store {
             }
         }
         Ok(findings)
+    }
+}
+
+/// Identify waiting decisions only among the caller's already visible nodes.
+/// A missing node, excessive history or unsupported legacy history yields no
+/// result. The caller holds a snapshot for both the history bound and replay.
+fn waiting_in_snapshot(
+    connection: &Connection,
+    nodes: &[RecordId],
+) -> Result<Option<Vec<RecordId>>, StoreError> {
+    use psyche_core::contracts::graph::NodeState;
+
+    if nodes.len() > 128 {
+        return Ok(None);
+    }
+    let mut seen = HashSet::new();
+    if nodes
+        .iter()
+        .any(|id| id.kind() != psyche_core::contracts::RecordKind::GraphNode || !seen.insert(id))
+    {
+        return Ok(None);
+    }
+    // A read-only inspection can open v1 without migrating it. Migration 2
+    // adds the evidence column required by authenticated_history.
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 2 {
+        return Ok(None);
+    }
+    let mut remaining = 8192usize;
+    let mut waiting = Vec::new();
+    for id in nodes {
+        // Probe before decoding. Keep the probe and the authenticated read in
+        // the same snapshot so a concurrent append cannot evade the bound.
+        let too_many: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM transitions
+                WHERE kind = ?1 AND record_id = ?2
+                ORDER BY record_version ASC LIMIT 1 OFFSET ?3)",
+            params![
+                records::kind_key(SchemaKind::GraphNode),
+                id.as_str(),
+                remaining as i64
+            ],
+            |row| row.get(0),
+        )?;
+        if too_many {
+            return Ok(None);
+        }
+        let history = authenticated_history(connection, SchemaKind::GraphNode, id)?;
+        remaining -= history.len();
+        for (index, entry) in history.iter().enumerate() {
+            let previous = index.checked_sub(1).map(|p| &history[p]);
+            if check_structure(connection, entry, previous)?.is_err() {
+                return Ok(None);
+            }
+        }
+        // Versioned documents are immutable. An admitted transition, when
+        // present, supersedes the initial status for this read only.
+        let pending = if let Some(last) = history.last() {
+            last.to_state == "waiting_approval"
+        } else {
+            let Some(CanonicalDocument::GraphNode(node)) =
+                records::load_document(connection, SchemaKind::GraphNode, id)?
+            else {
+                return Ok(None);
+            };
+            node.state == NodeState::WaitingApproval
+        };
+        if pending {
+            waiting.push(id.clone());
+        }
+    }
+    waiting.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(Some(waiting))
+}
+
+impl Store {
+    /// Read the waiting subset in canonical ID order in one snapshot. The
+    /// caller authorizes the selected lanes before calling. The result
+    /// describes retained status only and grants no work.
+    ///
+    /// Supply at most 128 distinct node IDs covering at most 8,192 stored
+    /// transitions in total. A missing node, invalid selection, excessive
+    /// history, v1 store or incompatible legacy transition returns `None`.
+    /// Storage and integrity errors propagate. No partial result is returned.
+    /// Validation covers the selected records, digests and transition structure.
+    /// It does not follow citations or reconstruct dispatch authority.
+    pub fn waiting_approval_nodes(
+        &self,
+        visible: &[RecordId],
+    ) -> Result<Option<Vec<RecordId>>, StoreError> {
+        if !self.connection.is_autocommit() {
+            return waiting_in_snapshot(&self.connection, visible);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let pending = waiting_in_snapshot(&tx, visible)?;
+        tx.commit()?;
+        Ok(pending)
     }
 }

@@ -60,13 +60,40 @@ def check_case(mode, state, mutation, expected):
         for name in ("agent-check", "agent-bootstrap", "task-worktree.py"):
             content = (repo / "scripts" / name).read_text()
             write_executable(helpers / name, content)
+        (helpers / "check-agent-guide.py").write_text(
+            "import os, sys\n"
+            "open(os.environ['GUIDE_SENTINEL'], 'a').write('ran\\n')\n"
+            "sys.exit(8 if os.environ['MUTATION'] == 'guide-fail' else 0)\n"
+        )
         (helpers / "test-task-worktree.py").write_text("pass\n")
         (helpers / "check-g2-evidence-test.py").write_text("pass\n")
         (helpers / "check-g2-attestation-scope-test.py").write_text("pass\n")
+        (helpers / "test-delivery-lane.py").write_text("pass\n")
+        (helpers / "test-delivery-controller.py").write_text("pass\n")
+        (helpers / "test-delivery-readiness.py").write_text(
+            "import os, sys\n"
+            "open(os.environ['DELIVERY_SENTINEL'], 'a').write('ran\\n')\n"
+            "sys.exit(6 if os.environ['MUTATION'] == 'delivery-fail' else 0)\n"
+        )
         vectors = work / "conformance" / "automation-adoption"
         vectors.mkdir(parents=True)
         for name in ("verify.py", "verify_replay.py"):
             (vectors / name).write_text("pass\n")
+        # Record each run of the profile tests outside the checkout and fail on request.
+        profile = work / "profiles" / "authenticated-automation"
+        profile.mkdir(parents=True)
+        (profile / "test_project_enrollment.py").write_text(
+            "import os, sys\n"
+            "open(os.environ['PROFILE_SENTINEL'], 'a').write('ran\\n')\n"
+            "sys.exit(7 if os.environ['MUTATION'] == 'profile-fail' else 0)\n"
+        )
+        (profile / "test_role_stop.py").write_text("pass\n")
+        (profile / "test_terminal_write.py").write_text(
+            "import unittest\n"
+            "class Smoke(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertTrue(True)\n"
+        )
         (work / "rust-toolchain.toml").write_text(
             (repo / "rust-toolchain.toml").read_text()
         )
@@ -110,6 +137,9 @@ exit 0
             PATH=str(tools) + os.pathsep + clean_env["PATH"],
             MUTATION=mutation,
             FIXTURE_RUST=rust_pin,
+            PROFILE_SENTINEL=str(base / "profile-tests-ran"),
+            GUIDE_SENTINEL=str(base / "guide-check-ran"),
+            DELIVERY_SENTINEL=str(base / "delivery-tests-ran"),
         )
 
         def git(*args):
@@ -154,6 +184,19 @@ exit 0
         )
         if mode == "hygiene":
             assert "local branches" in result.stdout
+        profile_ran = (base / "profile-tests-ran").exists()
+        guide_ran = (base / "guide-check-ran").exists()
+        delivery_ran = (base / "delivery-tests-ran").exists()
+        if mode == "fast":
+            assert not profile_ran, "fast unexpectedly ran the profile tests"
+            assert not guide_ran, "fast unexpectedly ran the guide checker"
+            assert not delivery_ran, "fast unexpectedly ran the delivery tests"
+        if mode == "full" and mutation in ("none", "profile-fail"):
+            assert profile_ran, "full did not run the profile tests"
+        if mode == "full" and mutation in ("none", "guide-fail"):
+            assert guide_ran, "full did not run the guide checker"
+        if mode == "full" and mutation in ("none", "delivery-fail"):
+            assert delivery_ran, "full did not run the delivery tests"
         end = git("status", "--porcelain")
         assert result.returncode == expected, (
             mode,
@@ -162,7 +205,7 @@ exit 0
             result.returncode,
             result.stdout,
         )
-        if mutation in ("none", "fail", "ignored"):
+        if mutation in ("none", "fail", "ignored", "profile-fail", "guide-fail", "delivery-fail"):
             assert start == end and git("rev-parse", "HEAD") == head
             assert git("ls-files", "--stage") == index
             assert all(path.read_bytes() == data for path, data in start_content.items())
@@ -223,4 +266,8 @@ for mode in ("fast", "full"):
     check_case(mode, "clean", "fail-write", 1)
     check_case(mode, "clean", "ignored", 0)
 
+# Failing guide, delivery and profile checks each fail the full gate with their own status.
+check_case("full", "clean", "guide-fail", 8)
+check_case("full", "clean", "delivery-fail", 6)
+check_case("full", "clean", "profile-fail", 7)
 check_case("hygiene", "clean", "none", 1)

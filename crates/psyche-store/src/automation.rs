@@ -56,6 +56,7 @@ fn validate(db: &Connection, ddl: &[&str]) -> Result<()> {
     let expected = match version {
         1 => ddl,
         2 if ddl == LEDGER => LEDGER_V2,
+        2 if ddl == pair::SCHEMA => pair::SCHEMA_V2,
         3 if ddl == LEDGER => LEDGER_V3,
         _ => return Err(Error::Storage),
     };
@@ -65,7 +66,13 @@ fn validate(db: &Connection, ddl: &[&str]) -> Result<()> {
     Ok(())
 }
 fn reader(path: &Path, ddl: &[&str]) -> Result<Option<Connection>> {
-    let maximum = if ddl == LEDGER { 3 } else { 1 };
+    let maximum = if ddl == LEDGER {
+        3
+    } else if ddl == pair::SCHEMA {
+        2
+    } else {
+        1
+    };
     let Some(mut db) = connection::open_versioned_reader(path, maximum)? else {
         return Ok(None);
     };
@@ -390,4 +397,5 @@ pub mod commitments;
 pub mod lane;
 pub mod pair;
 pub mod protected;
+pub mod rehearsal;
 pub mod role;
