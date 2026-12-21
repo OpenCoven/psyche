@@ -214,3 +214,9 @@ The decision grants conformance scope only. Decoding, rendering or verifying a r
 - consume-once, stale-authority, widened-scope, expiry and duplicate-reply canaries;
 - the reconnect and physical-device evidence row 17 requires;
 - a separate owner decision.
+
+### Opt-in familiar placement (#204)
+
+[Ordered roles v1](https://github.com/OpenCoven/familiar-contract/blob/9fdb90e7fa32d3a3c1eea6d1b5b2459c35335750/schemas/ordered-role.v1.schema.json) owns the closed vocabulary. Coven resolves and signs an owner-authorized choice separately from each stable enrollment. Psyche independently validates the signed membership projection and refuses both Supreme roles and self-review before dispatch. The implementation uses catalog v2 under a new invocation profile, with no changes to IdentitySnapshot v1. A role label cannot expand authority. Production activation and broader Order eligibility remain outside this experiment.
+
+The [placement qualification](../profiles/authenticated-automation/README.md#placed-review-pair) covers the deterministic implementer and reviewer. A real identity provider must attest to canonical IDs, content and revocation. The isolated owner fixture does not enable delegated selection or establish real-world reviewer independence.

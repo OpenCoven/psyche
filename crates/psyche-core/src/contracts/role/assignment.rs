@@ -20,6 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+mod placement;
+pub use placement::{PLACED_SCHEMA, Placement, PlacementError};
+
 use super::{
     GrantCeiling, MAX_CAPABILITIES, ResolvedCatalog, RuntimeBehavior, ScopePolicy, is_capability,
     is_role_key, strictly_ascending,
@@ -144,7 +147,10 @@ pub struct AdmittedAssignment {
 /// Every assignment of one admitted proposal, ascending by role then enrollment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdmittedAssignments {
-    /// Exactly [`ADMISSION_SCHEMA_VERSION`].
+    /// Exact placement evidence for the authenticated worker pair only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub familiar_selections: Option<Placement>,
+    /// Original admission or its placed successor.
     pub schema_version: String,
     /// The catalog the assignments were admitted against.
     pub catalog_digest: Sha256Digest,
@@ -478,6 +484,7 @@ pub fn admit(
     }
     admitted.sort_by(|a, b| (&a.role, &a.enrollment).cmp(&(&b.role, &b.enrollment)));
     Ok(AdmittedAssignments {
+        familiar_selections: None,
         schema_version: ADMISSION_SCHEMA_VERSION.to_owned(),
         catalog_digest: catalog.catalog_digest().clone(),
         assignments: admitted,

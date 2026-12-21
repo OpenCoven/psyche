@@ -117,6 +117,13 @@ pub(super) struct Installation {
 }
 
 impl Installation {
+    pub(super) fn checkpoint(&self, point: &str) -> Result<(), Error> {
+        if let Some(gate) = &self.qualification_gate {
+            gate.checkpoint(point).map_err(|_| Error::Host)?;
+        }
+        Ok(())
+    }
+
     /// The installed executables in lane order.
     pub(super) fn executables(&self) -> [&Path; 2] {
         [&self.digest, &self.verifier]
@@ -125,12 +132,17 @@ impl Installation {
 
 impl Configuration {
     /// Two enrolled lanes in execution order, for a profile that names them itself.
-    pub(super) fn ordered(enrollment: Workers, first: PathBuf, second: PathBuf) -> Self {
+    pub(super) fn ordered(
+        enrollment: Workers,
+        first: PathBuf,
+        second: PathBuf,
+        qualification_gate: Option<qualification_gate::Gate>,
+    ) -> Self {
         Self {
             enrollment,
             digest_executable: first,
             verifier_executable: second,
-            qualification_gate: None,
+            qualification_gate,
         }
     }
 

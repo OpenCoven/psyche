@@ -126,6 +126,9 @@ pub(super) fn request_profile(request: &Value) -> Result<&'static str> {
     } else if request.get("profile") == Some(&json!(role_catalog::PROFILE)) {
         require(role_catalog::is_request(request), Error::Invalid)?;
         Ok(role_catalog::PROFILE)
+    } else if request.get("profile") == Some(&json!(role_review::PLACEMENT)) {
+        require(role_review::placed_request(request), Error::Invalid)?;
+        Ok(role_review::PLACEMENT)
     } else if request.get("profile") == Some(&json!(role_review::PROFILE)) {
         require(role_review::is_request(request), Error::Invalid)?;
         Ok(role_review::PROFILE)
