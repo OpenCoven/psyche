@@ -254,6 +254,10 @@ The historical reader in `crates/psyche-runtime/src/rehearsal/readback.rs` reuse
 
 `crates/psyche-runtime/src/finite/subject.rs` verifies the optional owner mapping in [protocol ownership](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). The authenticated fields come from `crates/psyche-coven/src/automation/terminal.rs`. See `crates/psyche-runtime/tests/finite.rs` for intent correlation and `crates/psyche-cli/tests/unix/checker_finite.rs` for fresh embodiments and ordered restoration.
 
+## Declared dependency impact
+
+[Rechecking visible orchestration work](DECLARED-IMPACT.md) lives in `crates/psyche-runtime/src/impact.rs` :: `declared_impact`, `captured_root`, `Manifest`, `Revision`, `InputPin`, `Impact`, `Affected`, `Priority`, `Unavailable`. It reads only owner-selected `Graph`, `GraphNode` and `Evidence` records from `Store` with hard limits of 128 visible nodes and 8,192 permitted edges. Tests live in `crates/psyche-runtime/tests/impact.rs` :: `recheck_only_visible_declared_dependents_after_reopen`, `captured_copy_extends_declared_coverage_without_guessing_missing_lineage`, `hidden_and_absent_intermediates_produce_identical_projections_and_refusals`, `hard_limits_accept_exact_bounds_and_refuse_excess_and_malformed_inputs`, `independent_shortest_path_oracle_matches_declared_impact_across_random_graphs`, `separate_scopes_and_captured_root_controls_fail_closed_without_mutating_store`.
+
 ## Authenticated automation restart
 
 `crates/psyche-coven/src/automation/` verifies Coven's invocation, execution binding and terminal receipt with the owner-provisioned Ed25519 pin and five embedded producer schemas. `crates/psyche-store/src/automation.rs` owns reservations, terminal evidence and the independent host observation ledger. `crates/psyche-runtime/src/automation.rs` composes those boundaries and performs the one read-only digest. The normal operator entry point is `psyche automation`. The shared immutable vector, source provenance, pin provisioning, crash controls and exact test commands are in the [operator profile](../profiles/authenticated-automation/README.md).
