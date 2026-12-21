@@ -7,7 +7,7 @@
 ```sh
 cargo test --locked -p psyche-cli --test rehearsal
 # On macOS with the existing signed digest worker prerequisites
-cargo test --locked -p psyche-cli --test automation unix::rehearsal_requires_distinct_owner_bound_checks_and_preserved_inputs -- --exact
+cargo test --locked -p psyche-cli --test automation unix::checker_finite::rehearsal_requires_distinct_owner_bound_checks_and_preserved_inputs -- --exact
 ```
 
 The first command runs both strategies for three controlled inputs and rejects malformed or widened requests. The second checks the independent startup outputs using installed digest and verifier workers, signed settlements and a reopened intent. Its supervisor measurements are controlled test data. Neither command proves isolation, resource enforcement or production acceptance.

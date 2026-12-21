@@ -535,7 +535,10 @@ fn claimed_by_another_lane(
 ) -> Result<bool, StoreError> {
     // append_transition holds the immediate writer transaction for this query
     // and the subsequent insert. Concurrent writers cannot claim the same attempt.
-    let mut stmt = connection.prepare("SELECT DISTINCT record_id FROM transitions WHERE kind = ?1 AND record_id <> ?2 AND evidence_record_id IS NOT NULL")?;
+    // Uncited lanes are authenticated too: a removed citation must not hide a lane.
+    let mut stmt = connection.prepare(
+        "SELECT DISTINCT record_id FROM transitions WHERE kind = ?1 AND record_id <> ?2",
+    )?;
     let owners = stmt.query_map(
         params![records::kind_key(SchemaKind::GraphNode), lane.as_str()],
         |row| row.get::<_, String>(0),
