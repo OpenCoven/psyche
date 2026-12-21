@@ -13,7 +13,7 @@ from qualify_pair import digest_json, report
 
 def publish(directory, name, content, *, replace=False):
     """Install one complete owner file. Never replace a committed generation."""
-    with tempfile.NamedTemporaryFile(dir=directory.parent, delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
         tmp.write(content)
         tmp.flush()
         os.fsync(tmp.fileno())
@@ -39,6 +39,11 @@ def authorize(home, policy):
     raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
     if not journal.exists():
         journal.mkdir(mode=0o700)
+        fd = os.open(home.home, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         publish(journal, "reservation", raw)
     generation = 1 + max((int(p.name) for p in journal.iterdir() if p.name != "reservation"), default=0)
     require(generation <= 65536, "qualification journal full")
