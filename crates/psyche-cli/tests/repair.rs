@@ -23,3 +23,21 @@ fn no_profile_no_authority() {
         assert!(!dir.path().join("data").exists());
     }
 }
+
+#[test]
+fn independent_oracles_and_signed_recovery() {
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/repair/qualify.mjs");
+    let run = std::process::Command::new("node")
+        .arg(script)
+        .arg(assert_cmd::cargo::cargo_bin!("psyche"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let output = String::from_utf8(run.stdout).unwrap();
+    assert!(output.contains("\"checks\""));
+}

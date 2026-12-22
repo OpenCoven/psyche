@@ -282,6 +282,38 @@ struct History {
 }
 
 impl History {
+    fn stage(&self) -> &'static str {
+        if let Some(reason) = self.stopped {
+            return reason;
+        }
+        if self.acknowledged {
+            return "acknowledged";
+        }
+        if self.receipt.is_some() {
+            return "receipt_observed";
+        }
+        let Some(r) = self.revisions.last() else {
+            return "awaiting_proposal";
+        };
+        if r.approval.is_some() {
+            return "owner_accepted";
+        }
+        match r.decision {
+            Some(Decision::Revise) => "revision_requested",
+            Some(Decision::Reject) => "review_rejected",
+            Some(Decision::Approve)
+                if r.report.as_ref().is_some_and(|report| report.failures > 0) =>
+            {
+                "verification_failed"
+            }
+            Some(Decision::Approve) => "review_approved",
+            None if r.admission.is_some() => "awaiting_review",
+            None if r.report.is_some() => "measured",
+            None if r.reservation.is_some() => "verification_pending",
+            None => "proposal_retained",
+        }
+    }
+
     fn advance(&mut self, terms: &Subject, body: Body, link: &Hash) -> Result<()> {
         if self.stopped.is_some() || self.acknowledged {
             return Err(Refusal::Closed);
@@ -522,7 +554,7 @@ pub fn evaluate(
         "indeterminate"
     };
     let view = json!({
-        "profile": PROFILE, "subject":pin, "tip":tip, "status":status,
+        "profile": PROFILE, "subject":pin, "tip":tip, "status":status,"stage":history.stage(),
         "mission":terms.mission, "task":terms.task, "graph":terms.graph,"delegation":terms.delegation,
         "lanes":terms.lanes,"attempt":terms.attempt,"execution":terms.execution,
         "placement":terms.placement,"objective":terms.objective,"base":terms.base,

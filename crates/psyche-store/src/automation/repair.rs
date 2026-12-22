@@ -14,8 +14,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TRIGGER observations_update BEFORE UPDATE ON observations BEGIN SELECT RAISE(ABORT,'immutable observation'); END",
 ];
 
-fn receipt(raw: &[u8]) -> Result<Option<Hash>> {
-    let entry = psyche_core::contracts::strict_json(raw).map_err(|_| Error::Storage)?;
+fn receipt(entry: &serde_json::Value) -> Result<Option<Hash>> {
     if entry["body"]["kind"] == "receipt" {
         return Hash::parse(entry["body"]["receipt"].as_str().ok_or(Error::Storage)?)
             .map(Some)
@@ -50,7 +49,7 @@ fn read(db: &Connection, pin: &Hash) -> Result<Vec<Vec<u8>>> {
         let (execution, attempt) = association.as_ref().ok_or(Error::Storage)?;
         if execution.as_str() != Some(row.get_ref(2)?.as_str().map_err(|_| Error::Storage)?)
             || attempt.as_str() != Some(row.get_ref(3)?.as_str().map_err(|_| Error::Storage)?)
-            || receipt(value)?.as_ref().map(Hash::as_str)
+            || receipt(&parsed)?.as_ref().map(Hash::as_str)
                 != row.get::<_, Option<String>>(4)?.as_deref()
         {
             return Err(Error::Storage);
@@ -84,7 +83,7 @@ pub fn append(dir: &Path, pin: &Hash, records: &[Vec<u8>], checked: &Checked) ->
     if current != prefix {
         return Err(Error::Conflict);
     }
-    let id = receipt(body)?;
+    let id = receipt(&psyche_core::contracts::strict_json(body).map_err(|_| Error::Storage)?)?;
     let changed = tx.execute(
         "INSERT INTO observations(subject,position,execution,attempt,receipt,body)
          VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
@@ -100,6 +99,103 @@ pub fn append(dir: &Path, pin: &Hash, records: &[Vec<u8>], checked: &Checked) ->
     if changed != 1 {
         return Err(Error::Conflict);
     }
+    #[cfg(test)]
+    tests::fault("before");
     tx.commit()?;
+    #[cfg(test)]
+    tests::fault("after");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psyche_core::{contracts::RecordKind, digest::canonical_bytes, id::RecordId};
+    use serde_json::json;
+    use std::{env, process::Command};
+
+    const STEPS: [&str; 14] = [
+        "open",
+        "propose",
+        "reserve",
+        "measure",
+        "admit_review",
+        "review",
+        "propose",
+        "reserve",
+        "measure",
+        "admit_review",
+        "review",
+        "accept",
+        "receipt",
+        "acknowledge",
+    ];
+
+    pub(super) fn fault(boundary: &str) {
+        if env::var("PSYCHE_TEST_REPAIR_EXIT").as_deref() == Ok(boundary) {
+            std::process::exit(71);
+        }
+    }
+
+    // The cache stores opaque evidence. Actor and state validation run in
+    // the separate signed CLI suite. Exercise both sides of its only commit.
+    fn sample(end: usize) -> (Hash, Vec<Vec<u8>>, Checked) {
+        let pin = Hash::from_raw_bytes(b"subject");
+        let execution = Hash::from_raw_bytes(b"execution");
+        let attempt =
+            RecordId::parse(RecordKind::Attempt, "att_00000000000000000000000001").unwrap();
+        let rows: Vec<_> = STEPS[..end]
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let mut body = json!({"kind":kind,"position":index});
+                if index == 0 {
+                    body["terms"] = json!({"execution":execution,"attempt":attempt});
+                }
+                if *kind == "receipt" {
+                    body["receipt"] = json!(Hash::from_raw_bytes(b"receipt"));
+                }
+                canonical_bytes(&json!({"body":body})).unwrap()
+            })
+            .collect();
+        let tip = Hash::from_raw_bytes(rows.last().unwrap());
+        (
+            pin,
+            rows,
+            Checked {
+                execution,
+                attempt,
+                tip,
+                view: json!(null),
+            },
+        )
+    }
+
+    #[test]
+    fn every_observation_is_atomic_across_process_exit() {
+        if let Some(dir) = env::var_os("PSYCHE_TEST_REPAIR_DIR") {
+            let n = env::var("PSYCHE_TEST_REPAIR_ROW").unwrap().parse().unwrap();
+            let (pin, rows, checked) = sample(n);
+            append(Path::new(&dir), &pin, &rows, &checked).unwrap();
+            panic!("fault was not reached");
+        }
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("data");
+        for n in 1..=STEPS.len() {
+            let (pin, rows, checked) = sample(n);
+            for boundary in ["before", "after"] {
+                let status=Command::new(env::current_exe().unwrap())
+                    .args(["--exact","automation::repair::tests::every_observation_is_atomic_across_process_exit"])
+                    .env("PSYCHE_TEST_REPAIR_DIR",&dir)
+                    .env("PSYCHE_TEST_REPAIR_ROW",n.to_string())
+                    .env("PSYCHE_TEST_REPAIR_EXIT",boundary)
+                    .status().unwrap();
+                assert_eq!(status.code(), Some(71), "{boundary} {n}");
+                let len = if boundary == "before" { n - 1 } else { n };
+                assert_eq!(snapshot(&dir, &pin).unwrap(), rows[..len]);
+            }
+            append(&dir, &pin, &rows, &checked).unwrap();
+            assert_eq!(snapshot(&dir, &pin).unwrap(), rows);
+        }
+    }
 }
