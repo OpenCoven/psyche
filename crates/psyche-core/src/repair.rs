@@ -411,7 +411,7 @@ impl History {
                 }
                 if elapsed_ms == 0
                     || elapsed_ms > terms.timeout_ms
-                    || report != terms.objective.reproduce(&artifact)?
+                    || report != terms.objective.reproduce(&artifact, &reservation)?
                 {
                     return Err(Refusal::VerificationMismatch);
                 }

@@ -47,7 +47,7 @@ impl Objective {
         Ok(())
     }
 
-    pub(super) fn reproduce(self, artifact: &Hash) -> Result<Report> {
+    pub(super) fn reproduce(self, artifact: &Hash, reservation: &Hash) -> Result<Report> {
         self.candidate(artifact)?;
         let flawed = artifact == &self.sources()[1];
         let mut run = Run::default();
@@ -66,7 +66,7 @@ impl Objective {
         Ok(Report {
             comparisons: run.trace.len(),
             failures: run.failures,
-            trace: digest(&run.trace).map_err(|_| Refusal::Malformed)?,
+            trace: digest(&(reservation, artifact, &run.trace)).map_err(|_| Refusal::Malformed)?,
         })
     }
 }

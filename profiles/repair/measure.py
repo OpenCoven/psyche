@@ -30,14 +30,27 @@ def cases(target):
                 yield (x, width), next(i for i in range(-20, 21) if i * width <= x < (i + 1) * width)
 
 
-def collect():
+def collect(selection=None):
     reports = {}
     for target, function in (("interval", "covered"), ("lower", "locate"), ("floor", "bucket")):
         reports[target] = {}
         for variant in ("base", "wrong", "fixed"):
+            if selection and selection[:2] != [target, variant]:
+                continue
             path = ROOT / target / (variant + ".py")
             started = perf_counter_ns()
+            source = path.read_bytes()
             program = runpy.run_path(str(path))[function]
+            if path.read_bytes() != source:
+                raise RuntimeError("control changed during measurement")
+            if variant == "wrong":
+                example, result = {
+                    "interval": (([(0, 2), (1, 3)],), 3),
+                    "lower": (([1, 3, 4], 3), 1),
+                    "floor": ((7, 3), 2),
+                }[target]
+                if program(*example) != result:
+                    raise RuntimeError("control must pass the example")
             trace, failures = [], 0
             for args, expected in cases(target):
                 try:
@@ -48,9 +61,12 @@ def collect():
                 trace.append(observed)
             if (failures == 0) != (variant == "fixed"):
                 raise RuntimeError("oracle control failed")
+            comparisons = len(trace)
+            if selection:
+                trace = [selection[2], pin(source), trace]
             reports[target][variant] = dict(
-                artifact=pin(path.read_bytes()), elapsed_ms=(perf_counter_ns()-started)//1_000_000+1,
-                failures=failures, comparisons=len(trace),
+                artifact=pin(source), elapsed_ms=(perf_counter_ns()-started)//1_000_000+1,
+                failures=failures, comparisons=comparisons,
                 trace=pin(json.dumps(trace, separators=(",", ":")).encode()))
     environment = [pin(Path(sys.executable).read_bytes()), sys.version, sys.platform, "-I -B -S"]
     return dict(verifier=pin(Path(__file__).read_bytes()), reports=reports,
@@ -58,4 +74,6 @@ def collect():
 
 
 if __name__ == "__main__":
-    print(json.dumps(collect(), sort_keys=True))
+    if len(sys.argv) not in (1, 4):
+        raise SystemExit(2)
+    print(json.dumps(collect(sys.argv[1:] or None), sort_keys=True))

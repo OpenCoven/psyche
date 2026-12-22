@@ -209,7 +209,25 @@ record = ${record}
     });
   }
   measurement(variant = this.variant) {
-    const { artifact, elapsed_ms, ...report } = this.reports[variant];
+    const objective = this.terms.objective;
+    this.measured ??= new Map();
+    const key = this.reservation + variant;
+    if (!this.measured.has(key)) {
+      const measured = JSON.parse(
+        execFileSync(
+          "python3",
+          ["-I", "-B", "-S", measure, objective, variant, this.reservation],
+          { timeout: this.terms.timeout_ms },
+        ),
+      );
+      assert.equal(measured.environment, this.terms.environment);
+      assert.equal(measured.verifier, this.terms.verifier);
+      const result = measured.reports[objective][variant];
+      for (const field of ["artifact", "failures", "comparisons"])
+        assert.equal(result[field], this.reports[variant][field]);
+      this.measured.set(key, result);
+    }
+    const { artifact, elapsed_ms, ...report } = this.measured.get(key);
     return { reservation: this.reservation, artifact, elapsed_ms, report };
   }
   measure() {
@@ -275,10 +293,15 @@ function revision(objective) {
     "correlation",
   );
   assert(t.view.history.revisions[0].report.failures > 0);
+  const earlierReport = t.measurement().report;
   const oldTip = t.tip;
   cpSync(join(t.dir, "data"), join(t.dir, "prefix"), { recursive: true });
   t.propose("fixed");
   t.reserve();
+  t.refuse(
+    t.packet("measure", { ...t.measurement(), report: earlierReport }),
+    "verification_mismatch",
+  );
   t.measure();
   t.admit();
   t.review("approve");
@@ -400,6 +423,26 @@ function denials() {
     "verification_failed",
   );
   t.finish("failed");
+
+  const otherRun = new Trial();
+  otherRun.open();
+  otherRun.propose("wrong");
+  otherRun.reserve();
+  otherRun.refuse(
+    otherRun.packet("measure", {
+      ...otherRun.measurement(),
+      report: actual.report,
+    }),
+    "verification_mismatch",
+  );
+  otherRun.measure();
+  otherRun.admit();
+  otherRun.refuse(
+    t.packets.find((p) => p.body.kind === "review"),
+    "correlation",
+  );
+  otherRun.review("reject");
+  otherRun.finish("failed");
 
   const rejected = new Trial("lower");
   rejected.open();
