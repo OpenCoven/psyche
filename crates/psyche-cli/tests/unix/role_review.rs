@@ -509,6 +509,22 @@ fn each_working_lane_needs_its_own_admission() {
         c.lanes.set(answers);
         let first = c.call("adopt", Some(&p));
         assert_eq!(first["status"], "indeterminate", "{name}: {first}");
+        let view = inspect_review(
+            &c,
+            &p,
+            first["executionId"].as_str().unwrap(),
+            &text_digest("public proposal"),
+            4,
+        );
+        assert_eq!(view["status"], "indeterminate");
+        assert_eq!(view.get("proposalDigest").is_some(), expected == [1, 0]);
+        if expected == [1, 0] {
+            assert_eq!(view["proposalDigest"], text_digest("public proposal"));
+            assert!(view["implementerAssignment"].is_string());
+        }
+        for field in ["reviewerAssignment", "reviewOutcome", "receiptId"] {
+            assert!(view.get(field).is_none());
+        }
         let counts = |c: &Case| pair_count(c, Some(REVIEW_PROFILE))["counts"].clone();
         assert_eq!(counts(&c), json!(expected), "{name}");
         let data = c.dir.path().join("data");
@@ -751,4 +767,84 @@ fn working_role_recovery_reads_only_the_original_binding_and_lanes() {
     assert_eq!(c.call("adopt", Some(&p)), first);
     assert_eq!(c.call("verify", Some(&terminal))["status"], "verified");
     assert_eq!(c.call("lookup", Some(&p))["status"], "verified");
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_review(c: &Case, packet: &Path, execution: &str, proposal: &str, code: i32) -> Value {
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("psyche"))
+        .arg("--config")
+        .arg(&c.config)
+        .args(["automation", "review-inspect", "--packet"])
+        .arg(packet)
+        .args(["--execution-id", execution, "--proposal-digest", proposal])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn review_inspection_requires_the_original_execution_and_proposal() {
+    for text in ["wrong but nonempty repair", ""] {
+        let mut c = Case::new();
+        let (_, reviewer) = review_workers();
+        let (mut config, _, packet) = configured_review(&c, reviewer, text);
+        fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+        c.receipt["packet"] = packet.clone();
+        let path = c.file("packet.json", &packet);
+        let proposal = text_digest(text);
+        assert_eq!(
+            inspect_review(&c, &path, "missing", &proposal, 5)["status"],
+            "not_found"
+        );
+        let first = c.call("adopt", Some(&path));
+        let id = first["executionId"].as_str().unwrap();
+        let pending = inspect_review(&c, &path, id, &proposal, 0);
+        assert_eq!(pending["status"], "result_available");
+        assert!(pending.get("receiptId").is_none());
+        assert_eq!(pending["attemptId"], packet["invocation"]["attemptId"]);
+        assert_eq!(pending["executionId"], id);
+        assert_eq!(pending["proposalDigest"], proposal);
+        assert_eq!(
+            pending["reviewOutcome"],
+            if text.is_empty() {
+                "failed"
+            } else {
+                "succeeded"
+            }
+        );
+        assert_eq!(
+            pending["reviewerAssignment"],
+            first["result"]["workers"][1]["assignmentDigest"]
+        );
+        assert!(!pending.to_string().contains("wrong but nonempty"));
+        let rejection = text.is_empty().then(rejected_outcome);
+        let receipt = c.file(
+            "receipt.json",
+            &c.settle_with(&first["result"], rejection.as_ref()),
+        );
+        let verified = c.call("verify", Some(&receipt));
+        assert_eq!(verified["status"], "verified", "{verified}");
+        config["extensions"]["psyche.automation.v1"]["allowFresh"] = json!(false);
+        fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+        let settled = inspect_review(&c, &path, id, &proposal, 0);
+        assert_eq!(settled["status"], "verified");
+        assert_eq!(settled["reviewOutcome"], pending["reviewOutcome"]);
+        assert_eq!(settled["receiptId"], verified["receiptId"]);
+        for (execution, digest) in [
+            ("different", proposal.clone()),
+            (id, text_digest("revision")),
+        ] {
+            assert_eq!(
+                inspect_review(&c, &path, execution, &digest, 5),
+                json!({"status":"correlation_conflict"})
+            );
+        }
+        assert_eq!(inspect_review(&c, &path, id, &proposal, 0), settled);
+        assert_eq!(
+            pair_count(&c, Some(REVIEW_PROFILE))["counts"],
+            json!([1, 1])
+        );
+    }
 }

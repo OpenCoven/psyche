@@ -218,6 +218,12 @@ pub(super) fn launch(
     Ok(())
 }
 
+pub(super) enum Observation {
+    Incomplete,
+    Proposal(Value),
+    Reviewed(Value),
+}
+
 /// The aggregate of the two retained lane frames. Absent until both are retained: a
 /// retained proposal alone is not a result.
 pub(super) fn result(
@@ -225,7 +231,7 @@ pub(super) fn result(
     execution: &str,
     association: &Association<'_>,
     packet: &Packet,
-) -> Result<Option<Value>, Error> {
+) -> Result<Observation, Error> {
     let admitted = packet.role_review().ok_or(Error::Trust)?;
     let retained = |role: Role| -> Result<Option<Value>, Error> {
         let key = lane_key(admitted, role)?;
@@ -247,9 +253,44 @@ pub(super) fn result(
         Ok(Some(result))
     };
     match (retained(Role::Implementer)?, retained(Role::Reviewer)?) {
-        (Some(proposal), Some(review)) => {
-            Ok(Some(packet.review_result(execution, &proposal, &review)?))
-        }
-        _ => Ok(None),
+        (Some(proposal), Some(review)) => Ok(Observation::Reviewed(
+            packet.review_result(execution, &proposal, &review)?,
+        )),
+        (Some(proposal), None) => Ok(Observation::Proposal(proposal)),
+        _ => Ok(Observation::Incomplete),
     }
+}
+
+/// Project only authenticated lookup evidence. The signed input can be known even
+/// when neither worker entered. Never infer an observed proposal from that input.
+pub(super) fn inspection(packet: &Packet, observed: &Value) -> Result<Value, Error> {
+    let mut view = json!({
+        "profile": "psyche.automation.review-inspection.v1",
+        "status": observed["status"],
+        "executionId": observed["executionId"],
+        "attemptId": packet.identity()?.2,
+        "requestDigest": packet.request_digest()?,
+        "reviewRule": "nonempty_signed_text",
+    });
+    match observed["status"].as_str() {
+        Some("indeterminate") => {
+            if let Some(proposal) = observed.get("proposal") {
+                view["proposalDigest"] = proposal["outputDigest"].clone();
+                view["implementerAssignment"] = proposal["assignmentDigest"].clone();
+            }
+            return Ok(view);
+        }
+        Some("verified") => view["receiptId"] = observed["receiptId"].clone(),
+        Some("result_available") => (),
+        _ => return Err(Error::Host),
+    }
+    // Lookup checked both retained frames, their dependency and any receipt.
+    let result = &observed["result"];
+    view["resultProfile"] = result["profile"].clone();
+    view["admittedDigest"] = result["admittedDigest"].clone();
+    view["proposalDigest"] = result["workers"][0]["outputDigest"].clone();
+    view["implementerAssignment"] = result["workers"][0]["assignmentDigest"].clone();
+    view["reviewerAssignment"] = result["workers"][1]["assignmentDigest"].clone();
+    view["reviewOutcome"] = result["workers"][1]["outcome"].clone();
+    Ok(view)
 }

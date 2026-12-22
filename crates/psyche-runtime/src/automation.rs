@@ -23,6 +23,15 @@ pub enum Operation<'a> {
     Adopt(&'a Path),
     /// Inspect only the original association, host observation and any retained receipt.
     Lookup(&'a Path),
+    /// Reopen a deterministic review without authorizing, launching or retaining anything.
+    ReviewInspect {
+        /// Signed invocation to authenticate against the original reservation.
+        packet: &'a Path,
+        /// Independent execution reference from the caller.
+        execution_id: &'a str,
+        /// SHA-256 of the exact expected UTF-8 proposal.
+        proposal_digest: &'a str,
+    },
     /// Verify and retain a terminal receipt with its exact host result.
     Verify(&'a Path),
     /// Inspect a bounded event page for the existing authenticated execution.
@@ -204,6 +213,7 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
 enum Action<'a> {
     Adopt(Option<LiveExchange>),
     Lookup,
+    InspectReview,
     // The protected command already owns the directory view lock.
     ProtectedParent,
     Verify(&'a Terminal),
@@ -239,6 +249,27 @@ fn dispatch(
                 _ => Action::Lookup,
             };
             process(dir, trust, pairs.of(&packet), &packet, action)
+        }
+        Operation::ReviewInspect {
+            packet: raw,
+            execution_id,
+            proposal_digest,
+        } => {
+            let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            if packet.role_review().is_none() || packet.proposal_digest()? != proposal_digest {
+                return Err(wire::Error::Conflict.into());
+            }
+            let observed = process(
+                dir,
+                trust,
+                pairs.of(&packet),
+                &packet,
+                Action::InspectReview,
+            )?;
+            if observed["executionId"] != execution_id {
+                return Err(wire::Error::Conflict.into());
+            }
+            review::inspection(&packet, &observed)
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
@@ -481,7 +512,19 @@ fn process(
     };
     let observed = if lanes(packet) {
         let observed = if packet.role_review().is_some() {
-            review::result(dir, id, &assoc, packet)?
+            match review::result(dir, id, &assoc, packet)? {
+                review::Observation::Reviewed(result) => Some(result),
+                review::Observation::Proposal(frame) if matches!(action, Action::InspectReview) => {
+                    if bound.is_none() || reservation.receipt.is_some() {
+                        return Err(Error::Host);
+                    }
+                    packet.check_proposal(id, &frame)?;
+                    let mut partial = uncertain(&reservation);
+                    partial["proposal"] = frame;
+                    return Ok(partial);
+                }
+                _ => None,
+            }
         } else {
             pair::result(dir, id, &assoc, packet)?
         };
