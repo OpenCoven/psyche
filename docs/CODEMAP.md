@@ -269,3 +269,7 @@ Installed runners for the role-catalog profile (#127): `profiles/authenticated-a
 Installed runner for the working roles (#157): `profiles/authenticated-automation/qualify_review.py` :: `ReviewLane`, `run`, `refuse`, `lost_ack`, `readback` runs `coven.psyche.role-catalog.v2` on installed binaries. `ReviewLane::verify` recomputes the whole aggregate from the signed packet and the catalog v2 pins. [Installed working-role cases](../profiles/authenticated-automation/README.md#qualify-the-working-roles-on-the-installed-pair)
 
 The protected-step verifier lives in `crates/psyche-coven/src/automation/protected.rs`. The parent ledger stores the outcome commitment in `crates/psyche-store/src/automation/commitments.rs`, and the protected store retains the signed decision in `crates/psyche-store/src/automation/protected.rs`. Recovery compares them before accepting the aggregate terminal receipt. [Installed recovery instructions](../profiles/authenticated-automation/README.md#recover-an-abandoned-protected-step)
+
+## Review inspection (#213)
+
+`crates/psyche-runtime/src/automation.rs` dispatches `ReviewInspect` through the original reservation, binding and receipt checks. Its `review.rs` projects retained evidence only. `crates/psyche-coven/src/automation/role_review.rs` shares proposal reconstruction between partial and complete observations. See `crates/psyche-cli/tests/unix/role_review.rs`, `crates/psyche-coven/tests/role_review_packet.rs` and the [installed repair controls](../profiles/authenticated-automation/REPAIR.md).

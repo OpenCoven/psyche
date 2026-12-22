@@ -517,7 +517,12 @@ fn each_working_lane_needs_its_own_admission() {
             4,
         );
         assert_eq!(view["status"], "indeterminate");
-        for field in ["proposalDigest", "reviewOutcome", "receiptId"] {
+        assert_eq!(view.get("proposalDigest").is_some(), expected == [1, 0]);
+        if expected == [1, 0] {
+            assert_eq!(view["proposalDigest"], text_digest("public proposal"));
+            assert!(view["implementerAssignment"].is_string());
+        }
+        for field in ["reviewerAssignment", "reviewOutcome", "receiptId"] {
             assert!(view.get(field).is_none());
         }
         let counts = |c: &Case| pair_count(c, Some(REVIEW_PROFILE))["counts"].clone();

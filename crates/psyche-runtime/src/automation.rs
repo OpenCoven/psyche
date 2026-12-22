@@ -213,6 +213,7 @@ fn at_millis(ms: i64) -> Result<OffsetDateTime, Error> {
 enum Action<'a> {
     Adopt(Option<LiveExchange>),
     Lookup,
+    InspectReview,
     // The protected command already owns the directory view lock.
     ProtectedParent,
     Verify(&'a Terminal),
@@ -258,7 +259,13 @@ fn dispatch(
             if packet.role_review().is_none() || packet.proposal_digest()? != proposal_digest {
                 return Err(wire::Error::Conflict.into());
             }
-            let observed = process(dir, trust, pairs.of(&packet), &packet, Action::Lookup)?;
+            let observed = process(
+                dir,
+                trust,
+                pairs.of(&packet),
+                &packet,
+                Action::InspectReview,
+            )?;
             if observed["executionId"] != execution_id {
                 return Err(wire::Error::Conflict.into());
             }
@@ -505,7 +512,19 @@ fn process(
     };
     let observed = if lanes(packet) {
         let observed = if packet.role_review().is_some() {
-            review::result(dir, id, &assoc, packet)?
+            match review::result(dir, id, &assoc, packet)? {
+                review::Observation::Reviewed(result) => Some(result),
+                review::Observation::Proposal(frame) if matches!(action, Action::InspectReview) => {
+                    if bound.is_none() || reservation.receipt.is_some() {
+                        return Err(Error::Host);
+                    }
+                    packet.check_proposal(id, &frame)?;
+                    let mut partial = uncertain(&reservation);
+                    partial["proposal"] = frame;
+                    return Ok(partial);
+                }
+                _ => None,
+            }
         } else {
             pair::result(dir, id, &assoc, packet)?
         };

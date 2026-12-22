@@ -561,3 +561,27 @@ fn an_implementer_result_never_settles_without_the_matching_review() {
         Err(Error::Conflict)
     ));
 }
+
+#[test]
+fn a_partial_proposal_must_match_the_signed_input_and_assignment() {
+    let bytes = packet(|_| {});
+    let signed: Value = serde_json::from_slice(&bytes).unwrap();
+    let packet = verify(&bytes).unwrap();
+    let (frame, reviewer, _) = lanes(&signed);
+    packet.check_proposal(EXECUTION, &frame).unwrap();
+    assert!(packet.check_proposal(EXECUTION, &reviewer).is_err());
+    for field in [
+        "profile",
+        "assignmentDigest",
+        "outputDigest",
+        "entryDigest",
+        "extra",
+    ] {
+        let mut changed = frame.clone();
+        changed[field] = json!("different");
+        assert!(
+            packet.check_proposal(EXECUTION, &changed).is_err(),
+            "{field}"
+        );
+    }
+}

@@ -218,6 +218,12 @@ pub(super) fn launch(
     Ok(())
 }
 
+pub(super) enum Observation {
+    Incomplete,
+    Proposal(Value),
+    Reviewed(Value),
+}
+
 /// The aggregate of the two retained lane frames. Absent until both are retained: a
 /// retained proposal alone is not a result.
 pub(super) fn result(
@@ -225,7 +231,7 @@ pub(super) fn result(
     execution: &str,
     association: &Association<'_>,
     packet: &Packet,
-) -> Result<Option<Value>, Error> {
+) -> Result<Observation, Error> {
     let admitted = packet.role_review().ok_or(Error::Trust)?;
     let retained = |role: Role| -> Result<Option<Value>, Error> {
         let key = lane_key(admitted, role)?;
@@ -247,10 +253,11 @@ pub(super) fn result(
         Ok(Some(result))
     };
     match (retained(Role::Implementer)?, retained(Role::Reviewer)?) {
-        (Some(proposal), Some(review)) => {
-            Ok(Some(packet.review_result(execution, &proposal, &review)?))
-        }
-        _ => Ok(None),
+        (Some(proposal), Some(review)) => Ok(Observation::Reviewed(
+            packet.review_result(execution, &proposal, &review)?,
+        )),
+        (Some(proposal), None) => Ok(Observation::Proposal(proposal)),
+        _ => Ok(Observation::Incomplete),
     }
 }
 
@@ -266,7 +273,13 @@ pub(super) fn inspection(packet: &Packet, observed: &Value) -> Result<Value, Err
         "reviewRule": "nonempty_signed_text",
     });
     match observed["status"].as_str() {
-        Some("indeterminate") => return Ok(view),
+        Some("indeterminate") => {
+            if let Some(proposal) = observed.get("proposal") {
+                view["proposalDigest"] = proposal["outputDigest"].clone();
+                view["implementerAssignment"] = proposal["assignmentDigest"].clone();
+            }
+            return Ok(view);
+        }
         Some("verified") => view["receiptId"] = observed["receiptId"].clone(),
         Some("result_available") => (),
         _ => return Err(Error::Host),

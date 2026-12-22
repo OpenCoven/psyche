@@ -166,20 +166,37 @@ impl Packet {
         self.role_assignment_digest(admitted, execution_id, role, dependency)
     }
 
+    /// Check an implementer observation in isolation. This is never a review or result.
+    pub fn check_proposal(&self, id: &str, frame: &Value) -> Result<()> {
+        let entry = text(frame, "entryDigest")?;
+        require(
+            entry
+                .strip_prefix("sha256:")
+                .and_then(lower_hex::<32>)
+                .is_some()
+                && self.expected_proposal(id, entry)? == *frame,
+            Error::Conflict,
+        )
+    }
+
+    fn expected_proposal(&self, id: &str, entry: &str) -> Result<Value> {
+        Ok(json!({
+            "profile": LANE_OUTCOME,
+            "outcome": "succeeded",
+            "role": IMPLEMENTER,
+            "assignmentDigest": self.review_assignment_digest(id, IMPLEMENTER, None)?,
+            "outputDigest": self.proposal_digest()?,
+            "entryDigest": entry
+        }))
+    }
+
     /// The two lane frames and the aggregate this packet's result must be. Only the two
     /// entry digests come from the retained observations.
     fn expected_review(&self, id: &str, entries: [&str; 2]) -> Result<Value> {
         let admitted = self.role_review().ok_or(Error::Grant)?;
         let proposal = self.proposal_digest()?;
         let rejected = self.review_rejected()?;
-        let implementer = json!({
-            "profile": LANE_OUTCOME,
-            "outcome": "succeeded",
-            "role": IMPLEMENTER,
-            "assignmentDigest": self.review_assignment_digest(id, IMPLEMENTER, None)?,
-            "outputDigest": proposal,
-            "entryDigest": entries[0]
-        });
+        let implementer = self.expected_proposal(id, entries[0])?;
         let dependency = wire_digest(&implementer)?;
         let assignment = self.review_assignment_digest(id, REVIEWER, Some(&dependency))?;
         let mut reviewer = json!({
