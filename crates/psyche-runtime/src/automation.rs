@@ -23,6 +23,15 @@ pub enum Operation<'a> {
     Adopt(&'a Path),
     /// Inspect only the original association, host observation and any retained receipt.
     Lookup(&'a Path),
+    /// Reopen a deterministic review without authorizing, launching or retaining anything.
+    ReviewInspect {
+        /// Signed invocation to authenticate against the original reservation.
+        packet: &'a Path,
+        /// Independent execution reference from the caller.
+        execution_id: &'a str,
+        /// SHA-256 of the exact expected UTF-8 proposal.
+        proposal_digest: &'a str,
+    },
     /// Verify and retain a terminal receipt with its exact host result.
     Verify(&'a Path),
     /// Inspect a bounded event page for the existing authenticated execution.
@@ -239,6 +248,21 @@ fn dispatch(
                 _ => Action::Lookup,
             };
             process(dir, trust, pairs.of(&packet), &packet, action)
+        }
+        Operation::ReviewInspect {
+            packet: raw,
+            execution_id,
+            proposal_digest,
+        } => {
+            let packet = Packet::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;
+            if packet.role_review().is_none() || packet.proposal_digest()? != proposal_digest {
+                return Err(wire::Error::Conflict.into());
+            }
+            let observed = process(dir, trust, pairs.of(&packet), &packet, Action::Lookup)?;
+            if observed["executionId"] != execution_id {
+                return Err(wire::Error::Conflict.into());
+            }
+            review::inspection(&packet, &observed)
         }
         Operation::Verify(raw) => {
             let terminal = Terminal::verify(&read(raw)?, trust, OffsetDateTime::now_utc())?;

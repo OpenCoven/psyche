@@ -21,6 +21,15 @@ pub(crate) enum Command {
         #[arg(long)]
         packet: PathBuf,
     },
+    /// Inspect a deterministic review by original execution and signed text digest.
+    ReviewInspect {
+        #[arg(long)]
+        packet: PathBuf,
+        #[arg(long)]
+        execution_id: String,
+        #[arg(long)]
+        proposal_digest: String,
+    },
     /// Read a bounded page of redacted events for the existing authenticated execution.
     Events {
         #[arg(long)]
@@ -68,6 +77,18 @@ pub(crate) fn run(config: &Config, command: Command) -> ExitCode {
     let (op, live) = match &command {
         Command::Adopt { packet, live } => (Operation::Adopt(packet), *live),
         Command::Lookup { packet } => (Operation::Lookup(packet), false),
+        Command::ReviewInspect {
+            packet,
+            execution_id,
+            proposal_digest,
+        } => (
+            Operation::ReviewInspect {
+                packet,
+                execution_id,
+                proposal_digest,
+            },
+            false,
+        ),
         Command::Events { packet, query } => (Operation::Events(packet, query), false),
         Command::Verify { receipt } => (Operation::Verify(receipt), false),
         Command::HostCount => (Operation::HostCount, false),

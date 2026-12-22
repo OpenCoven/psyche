@@ -253,3 +253,31 @@ pub(super) fn result(
         _ => Ok(None),
     }
 }
+
+/// Project only authenticated lookup evidence. The signed input can be known even
+/// when neither worker entered. Never infer an observed proposal from that input.
+pub(super) fn inspection(packet: &Packet, observed: &Value) -> Result<Value, Error> {
+    let mut view = json!({
+        "profile": "psyche.automation.review-inspection.v1",
+        "status": observed["status"],
+        "executionId": observed["executionId"],
+        "attemptId": packet.identity()?.2,
+        "requestDigest": packet.request_digest()?,
+        "reviewRule": "nonempty_signed_text",
+    });
+    match observed["status"].as_str() {
+        Some("indeterminate") => return Ok(view),
+        Some("verified") => view["receiptId"] = observed["receiptId"].clone(),
+        Some("result_available") => (),
+        _ => return Err(Error::Host),
+    }
+    // Lookup checked both retained frames, their dependency and any receipt.
+    let result = &observed["result"];
+    view["resultProfile"] = result["profile"].clone();
+    view["admittedDigest"] = result["admittedDigest"].clone();
+    view["proposalDigest"] = result["workers"][0]["outputDigest"].clone();
+    view["implementerAssignment"] = result["workers"][0]["assignmentDigest"].clone();
+    view["reviewerAssignment"] = result["workers"][1]["assignmentDigest"].clone();
+    view["reviewOutcome"] = result["workers"][1]["outcome"].clone();
+    Ok(view)
+}
