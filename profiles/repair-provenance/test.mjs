@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bind, eligible } from "./binding.mjs";
+import { bind, bytes, eligible } from "./binding.mjs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const digest = (n) => "sha256:" + String(n).repeat(64);
 const source = {
@@ -66,4 +71,29 @@ test("every original reference participates in the commitment", () => {
   }
   for (const n of [NaN, null, 9284, -1, 0.1])
     assert.throws(() => eligible(first, n));
+});
+
+test("substitution stops before the supervisor announces a key", () => {
+  const dir = mkdtempSync(join(tmpdir(), "repair-pin-"));
+  try {
+    writeFileSync(join(dir, "measure.py"), "# changed procedure\n");
+    const pin = bytes(readFileSync(process.execPath)).slice(7);
+    const program = fileURLToPath(new URL("./supervisor.mjs", import.meta.url));
+    for (const [interpreter, artifact] of [
+      [pin, source.proposalDigest],
+      ["0".repeat(64), source.proposalDigest],
+      [pin, digest(9)],
+    ]) {
+      const out = spawnSync(
+        process.execPath,
+        [program, process.execPath, dir, interpreter, artifact],
+        { encoding: "utf8", timeout: 5000 },
+      );
+      assert.equal(out.status, 1);
+      assert.equal(out.stdout, "");
+      assert.match(out.stderr, /Error: untrusted_program/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
