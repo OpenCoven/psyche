@@ -892,4 +892,5 @@ looks_like_a_secret = "{secretish}"
 
 pub mod automation;
 
+pub mod repair;
 mod snapshot;

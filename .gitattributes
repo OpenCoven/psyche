@@ -1,2 +1,3 @@
 # SQLite retains the literal table definitions written by the receipt ledger.
 /crates/psyche-store/src/receipt_verification/schema.sql text eol=lf
+/profiles/repair/** text eol=lf
