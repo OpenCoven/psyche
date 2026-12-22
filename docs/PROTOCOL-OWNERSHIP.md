@@ -214,3 +214,7 @@ The decision grants conformance scope only. Decoding, rendering or verifying a r
 - consume-once, stale-authority, widened-scope, expiry and duplicate-reply canaries;
 - the reconnect and physical-device evidence row 17 requires;
 - a separate owner decision.
+
+## Proposed historical repair observations (#213)
+
+[Psyche repair v1](../profiles/repair/README.md) owns validation of a signed observation chain for a closed set of repairs. Coven retains selection, grant and producer authority. Familiar Contract retains vocabulary. Hosts retain containment and fencing. Nova and Cave read historical projections. No activation, new catalog grant or transfer of settlement authority is implied.

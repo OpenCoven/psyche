@@ -398,4 +398,5 @@ pub mod lane;
 pub mod pair;
 pub mod protected;
 pub mod rehearsal;
+pub mod repair;
 pub mod role;

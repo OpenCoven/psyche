@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 mod automation;
 mod finite;
+mod repair;
 mod verification;
 
 use clap::{Parser, Subcommand};
@@ -58,6 +59,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Retain one signed observation of a closed repair exercise from stdin.
+    RepairRecord,
+    /// Inspect an independently pinned historical repair tip on stdin.
+    RepairInspect,
     /// Inspect historical finite terms against ordered fingerprints from stdin.
     FiniteInspect,
     /// Compare two sealed historical rehearsal attempts pinned on stdin.
@@ -179,7 +184,15 @@ async fn main() -> ExitCode {
 
     let config = match psyche_config::load_path(&path) {
         Ok(c) => c,
-        Err(_) if matches!(command, Command::FiniteInspect | Command::RehearsalInspect) => {
+        Err(_)
+            if matches!(
+                command,
+                Command::FiniteInspect
+                    | Command::RehearsalInspect
+                    | Command::RepairInspect
+                    | Command::RepairRecord
+            ) =>
+        {
             return finite::unavailable();
         }
         Err(e) => {
@@ -191,11 +204,19 @@ async fn main() -> ExitCode {
     // The path is argv, not configuration content. `?config` is deliberately not
     // recorded: `Config`'s `Debug` redacts today, but this crate does not print
     // structs it does not own.
-    if !matches!(command, Command::FiniteInspect | Command::RehearsalInspect) {
+    if !matches!(
+        command,
+        Command::FiniteInspect
+            | Command::RehearsalInspect
+            | Command::RepairInspect
+            | Command::RepairRecord
+    ) {
         tracing::debug!(path = %path.display(), "configuration loaded");
     }
 
     match command {
+        Command::RepairRecord => repair::run(&config, true),
+        Command::RepairInspect => repair::run(&config, false),
         Command::FiniteInspect => finite::run(|input| {
             psyche_runtime::finite::readback::inspect(
                 &config.data_dir.join("psyche.sqlite3"),

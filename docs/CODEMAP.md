@@ -269,3 +269,9 @@ Installed runners for the role-catalog profile (#127): `profiles/authenticated-a
 Installed runner for the working roles (#157): `profiles/authenticated-automation/qualify_review.py` :: `ReviewLane`, `run`, `refuse`, `lost_ack`, `readback` runs `coven.psyche.role-catalog.v2` on installed binaries. `ReviewLane::verify` recomputes the whole aggregate from the signed packet and the catalog v2 pins. [Installed working-role cases](../profiles/authenticated-automation/README.md#qualify-the-working-roles-on-the-installed-pair)
 
 The protected-step verifier lives in `crates/psyche-coven/src/automation/protected.rs`. The parent ledger stores the outcome commitment in `crates/psyche-store/src/automation/commitments.rs`, and the protected store retains the signed decision in `crates/psyche-store/src/automation/protected.rs`. Recovery compares them before accepting the aggregate terminal receipt. [Installed recovery instructions](../profiles/authenticated-automation/README.md#recover-an-abandoned-protected-step)
+
+## Closed repair observations
+
+- Signed relationships and independent replay live in `crates/psyche-core/src/repair.rs` and `crates/psyche-core/src/repair/oracle.rs`.
+- Cache and crash tests live in `crates/psyche-store/src/automation/repair.rs`. The reader in `crates/psyche-runtime/src/repair.rs` uses `crates/psyche-coven/src/automation/mod.rs` for signature verification.
+- See `crates/psyche-cli/src/repair.rs`, `crates/psyche-cli/tests/repair.rs` and `profiles/repair/qualify.mjs` for the command boundary and signed interoperability tests.

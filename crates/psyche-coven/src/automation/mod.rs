@@ -496,3 +496,22 @@ fn validate_grant(
         .min(familiar_end)
         .min(verified + Duration::seconds(freshness)))
 }
+
+/// Verify the canonical, lower-case wire encoding of a repair observation.
+pub fn verify_repair_signature(key: &str, message: &[u8], signature: &str) -> bool {
+    if key.len() != 64
+        || signature.len() != 128
+        || !key
+            .bytes()
+            .chain(signature.bytes())
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let (Ok(key), Ok(signature)) = (hex::decode(key), hex::decode(signature)) else {
+        return false;
+    };
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(message, &signature)
+        .is_ok()
+}
