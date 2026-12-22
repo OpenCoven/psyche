@@ -213,3 +213,15 @@ validates anything, so neither can fail.
 ## Authenticated automation
 
 `psyche automation host-count` negotiates the bounded digest profile. Coven launches the negotiated `adopt --packet FILE --live` process and signs its one-use challenge before fresh execution. For a pair profile the same process then asks for one signed admission per worker assignment, and `pair-host-count` advertises `workerAdmission`. File-only `adopt` can reopen an existing mapping. `lookup --packet FILE` reads the correlated host result and rechecks any retained receipt. `verify --receipt FILE` authenticates and retains the producer's terminal packet. Each command prints JSON. An indeterminate execution exits nonzero with its local ID. A worker terminated under a verified producer stop reports `worker_terminated` with its execution, role and assignment and exits with the same code. `pair-host-count` advertises the original two-lane profile, and `pair-host-count --profile ID` advertises another separately enrolled pair profile. For `coven.psyche.role-catalog.v1` and `coven.psyche.role-catalog.v2` the report also lists `supportedCatalogs`. An unknown or unenrolled profile reports `trust_unavailable`. [Configuration, responses and recovery](../profiles/authenticated-automation/README.md)
+
+## Historical repair inspection
+
+For [repair v1](../profiles/repair/README.md), configure an independent subject pin in an isolated home. Recording defaults to disabled. Only a qualification writer needs `record = true`.
+
+```toml
+[extensions."psyche.repair.v1"]
+subject = "sha256:<64 lowercase hex digits>"
+record = false
+```
+
+Send one signed envelope to `psyche --config FILE repair-record` or send `{"profile":"psyche.repair.v1","tip":"sha256:<expected digest>"}` to `psyche --config FILE repair-inspect` on stdin. The limit is 16 KiB. Exit 5 reports a structured refusal. Exit zero means the evidence was readable. Inspect `status`, `stage`, `history.revisions`, `history.outcome`, `history.receipt` and `history.acknowledged` separately. A settled failure and an indeterminate attempt are both readable. The output contains historical references and counts without source text, signatures or raw worker output. Application is always unauthorized.
