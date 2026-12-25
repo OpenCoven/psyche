@@ -1,6 +1,7 @@
 //! Owner-local, once-reserved SHA-256 execution and offline receipt recovery.
 pub mod checker;
 mod events;
+pub mod mission;
 mod pair;
 pub mod pair_worker;
 mod protected;

@@ -204,6 +204,19 @@ pub fn lookup(dir: &Path, a: &Association<'_>) -> Result<Option<Reservation>> {
     find(&db, a)
 }
 
+/// Locate an existing reservation after losing even the first dispatch reply.
+/// The caller must authenticate the bytes and check the original permit, host
+/// and terminal using the exact signed association before reporting any effect.
+pub fn invocation_packet(dir: &Path, producer: &str, invocation: &str) -> Result<Option<Vec<u8>>> {
+    let Some(db) = reader(&dir.join("automation.sqlite3"), LEDGER)? else {
+        return Ok(None);
+    };
+    Ok(db.query_row(
+        "SELECT CASE WHEN length(packet) <= 262144 THEN packet END FROM reservations WHERE producer=? AND invocation=?",
+        params![producer, invocation], |row| row.get(0),
+    ).optional()?)
+}
+
 /// Loads the original authenticated invocation bytes for an execution. Callers must reverify
 /// the packet, independently retained pin, permit, terminal and host evidence before use.
 pub fn original_packet(dir: &Path, execution: &str) -> Result<Option<Vec<u8>>> {
