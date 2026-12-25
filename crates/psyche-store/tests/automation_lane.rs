@@ -717,3 +717,110 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn recovery_rechecks_the_claimed_workers_and_the_whole_bound_plan() {
+    for change in [
+        "UPDATE claims SET worker='foreign' WHERE role='implementer'",
+        "UPDATE claims SET worker='worker-a' WHERE role='reviewer'",
+        "UPDATE plans SET catalog='other'",
+        "UPDATE plans SET admitted='other'",
+        "DELETE FROM dependencies",
+        "DELETE FROM separations",
+        "INSERT INTO dependencies SELECT execution,'extra',role FROM claims",
+        "INSERT INTO claims SELECT execution,'extra',worker,enrollment,producer,invocation,attempt,packet FROM claims WHERE role='reviewer'",
+    ] {
+        let (_home, dir) = home();
+        let catalog = catalog();
+        let (execution, set) = bound(&dir, &catalog);
+        let admission = Admission {
+            admitted: &set,
+            catalog: &catalog,
+        };
+        let inspect = || lane::verify_claims(&dir, &execution, admission);
+        inspect().unwrap();
+        assert!(!dir.join(DB).exists());
+        let implementer = lane::reserve(
+            &dir,
+            &execution,
+            &association(),
+            IMPLEMENTER,
+            admission,
+            None,
+            || true,
+        )
+        .unwrap();
+        inspect().unwrap();
+        implementer
+            .observe_entry(b"entered")
+            .unwrap()
+            .retain(b"proposal")
+            .unwrap();
+        let reviewer = lane::reserve(
+            &dir,
+            &execution,
+            &association(),
+            REVIEWER,
+            admission,
+            Some(b"proposal"),
+            || true,
+        )
+        .unwrap();
+        inspect().unwrap();
+        drop(reviewer);
+        raw(&dir).execute_batch(change).unwrap();
+        conflict(inspect());
+        assert_eq!(lane::entries(&dir, "implementer").unwrap(), 1);
+        assert_eq!(lane::entries(&dir, "reviewer").unwrap(), 0);
+    }
+}
+
+#[test]
+fn mission_inspection_rechecks_role_binding_projections_even_before_lane_entry() {
+    for change in [
+        "UPDATE claims SET enrollment='different' WHERE role='reviewer'",
+        "DELETE FROM claims WHERE role='implementer'",
+        "DELETE FROM separations",
+        "INSERT INTO claims SELECT execution,'extra',enrollment FROM claims WHERE role='reviewer'",
+        "UPDATE assignments SET catalog=digest",
+    ] {
+        let (_home, dir) = home();
+        let catalog = catalog();
+        let (execution, set) = bound(&dir, &catalog);
+        let admission = Admission {
+            admitted: &set,
+            catalog: &catalog,
+        };
+        let db = rusqlite::Connection::open(dir.join("automation-role-host.sqlite3")).unwrap();
+        db.execute_batch(change).unwrap();
+        conflict(lane::verify_claims(&dir, &execution, admission));
+        assert!(!dir.join(DB).exists());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn only_the_original_worker_can_be_reported_across_reopen(
+        worker in prop_oneof![Just("worker-a".to_owned()), Just("worker-b".to_owned()), "[a-z-]{1,24}"],
+        change_role_store in any::<bool>(),
+    ) {
+        let (_home, dir) = home();
+        let catalog = catalog();
+        let (execution, set) = bound(&dir, &catalog);
+        let admission = Admission { admitted: &set, catalog: &catalog };
+        drop(lane::reserve(&dir,&execution,&association(),IMPLEMENTER,admission,None,|| true).unwrap());
+        let (file,sql) = if change_role_store {
+            ("automation-role-host.sqlite3","UPDATE claims SET enrollment=? WHERE role='implementer'")
+        } else {
+            (DB,"UPDATE claims SET worker=? WHERE role='implementer'")
+        };
+        let db=rusqlite::Connection::open(dir.join(file)).unwrap();
+        prop_assert_eq!(db.execute(sql,[&worker]).unwrap(),1);
+        drop(db);
+        let observed=lane::verify_claims(&dir,&execution,admission);
+        prop_assert_eq!(observed.is_ok(),worker=="worker-a");
+        prop_assert_eq!(lane::entries(&dir,"implementer").unwrap(),0);
+    }
+}

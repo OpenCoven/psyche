@@ -153,12 +153,7 @@ struct Plan<'a> {
 }
 
 /// Checks the lane against the original binding and the catalog, before any write.
-fn plan<'a>(
-    dir: &Path,
-    execution: &str,
-    lane: Lane<'a>,
-    admission: Admission<'a>,
-) -> Result<Plan<'a>> {
+fn plan<'a>(dir: &Path, execution: &str, role: &str, admission: Admission<'a>) -> Result<Plan<'a>> {
     let Admission { admitted, catalog } = admission;
     // Recovery rebinds the original: only the bound set, byte for byte, may claim a lane.
     let binding = role::lookup(dir, execution)?.ok_or(Error::Conflict)?;
@@ -169,14 +164,11 @@ fn plan<'a>(
     {
         return Err(Error::Conflict);
     }
-    let mut workers = admitted
-        .assignments
-        .iter()
-        .filter(|row| row.role == lane.role);
+    let mut workers = admitted.assignments.iter().filter(|row| row.role == role);
     let (Some(assignment), None) = (workers.next(), workers.next()) else {
         return Err(Error::Conflict);
     };
-    let definition = catalog.get(lane.role).ok_or(Error::Conflict)?;
+    let definition = catalog.get(role).ok_or(Error::Conflict)?;
     let needs = match definition.depends_on.as_slice() {
         [] => None,
         [one] => Some(one.as_str()),
@@ -206,6 +198,77 @@ fn plan<'a>(
         separations,
         dependencies,
     })
+}
+
+/// Cross-check the durable workers and their dependency and separation rules
+/// against the original admission. A missing claim never proves non-entry.
+/// Callers must also authenticate the packet and inspect each lane's frames.
+pub fn verify_claims(dir: &Path, execution: &str, admission: Admission<'_>) -> Result<()> {
+    role::verify_binding(dir, execution, admission.admitted, admission.catalog)?;
+    let Some(mut db) = reader(&dir.join(DB), SCHEMA)? else {
+        return Ok(());
+    };
+    let tx = db.transaction()?;
+    let mut claims = tx.prepare("SELECT role, worker FROM claims WHERE execution=?")?;
+    let mut rows = claims.query([execution])?;
+    let mut claimed = false;
+    while let Some(row) = rows.next()? {
+        let role = row.get_ref(0)?.as_str().map_err(|_| Error::Conflict)?;
+        let worker = row.get_ref(1)?.as_str().map_err(|_| Error::Conflict)?;
+        if !admission
+            .admitted
+            .assignments
+            .iter()
+            .any(|a| a.role == role && a.enrollment == worker)
+        {
+            return Err(Error::Conflict);
+        }
+        claimed = true;
+    }
+    // The plan and first claim commit together. No records can precede them.
+    if !claimed {
+        let orphan: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plans WHERE execution=?1)
+                 OR EXISTS(SELECT 1 FROM dependencies WHERE execution=?1)
+                 OR EXISTS(SELECT 1 FROM separations WHERE execution=?1)
+                 OR EXISTS(SELECT 1 FROM entries WHERE execution=?1)
+                 OR EXISTS(SELECT 1 FROM results WHERE execution=?1)",
+            [execution],
+            |r| r.get(0),
+        )?;
+        return if orphan { Err(Error::Conflict) } else { Ok(()) };
+    }
+    let first = admission
+        .admitted
+        .assignments
+        .first()
+        .ok_or(Error::Conflict)?;
+    let expected = plan(dir, execution, &first.role, admission)?;
+    let valid: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM plans WHERE execution=?1 AND catalog=?2 AND admitted=?3)
+          AND NOT EXISTS(SELECT 1 FROM entries LEFT JOIN claims USING(execution,role)
+                         WHERE entries.execution=?1 AND claims.worker IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM results LEFT JOIN entries USING(execution,role)
+                         WHERE results.execution=?1 AND entries.observation IS NULL)",
+        params![execution, expected.catalog, expected.admitted],
+        |r| r.get(0),
+    )?;
+    if !valid {
+        return Err(Error::Conflict);
+    }
+    for (sql, rules) in [
+        (
+            "SELECT role,needs FROM dependencies WHERE execution=? ORDER BY role,needs",
+            expected.dependencies,
+        ),
+        (
+            "SELECT role,other FROM separations WHERE execution=? ORDER BY role,other",
+            expected.separations,
+        ),
+    ] {
+        super::verify_pairs(&tx, execution, sql, rules)?;
+    }
+    Ok(())
 }
 
 /// Commits the execution's plan with its first claim, or holds a later claim to the original.
@@ -355,7 +418,7 @@ pub fn reserve(
         return Err(Error::Conflict);
     }
     with_open_parent(dir, execution, association, || {
-        let plan = plan(dir, execution, lane, admission)?;
+        let plan = plan(dir, execution, lane.role, admission)?;
         let mut db = writer(&dir.join(DB), SCHEMA)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         insert(&tx, execution, association, lane, &plan, predecessor, fresh)?;
@@ -430,7 +493,7 @@ pub(crate) fn reserve_with_fault(
     commit: bool,
 ) -> Result<()> {
     with_open_parent(dir, execution, association, || {
-        let plan = plan(dir, execution, lane, admission)?;
+        let plan = plan(dir, execution, lane.role, admission)?;
         let mut db = writer(&dir.join(DB), SCHEMA)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         insert(&tx, execution, association, lane, &plan, None, || true)?;

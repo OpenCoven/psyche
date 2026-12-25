@@ -385,6 +385,16 @@ fn evidence(dir: &Path, trust: &Trust, p: &Plan, s: &Snapshot, producer: &str) -
     if reservation.receipt.is_some() != (report["status"] == "verified") {
         return Err(Refusal::Unverified);
     }
+    let admitted = packet.role_review().ok_or(Refusal::Conflict)?;
+    store::lane::verify_claims(
+        dir,
+        &reservation.execution,
+        store::lane::Admission {
+            admitted: &admitted.assignments,
+            catalog: &admitted.catalog,
+        },
+    )
+    .map_err(|_| Refusal::Unverified)?;
     let mut out = json!({"status":report["status"],"producer":instance,"invocation":signed,
         "producerAttempt":attempt,"execution":reservation.execution,"packet":Hash::from_raw_bytes(&raw),
         "principal":packet.dispatch_identity().map_err(|_|Refusal::Unverified)?.principal,
@@ -410,7 +420,6 @@ fn evidence(dir: &Path, trust: &Trust, p: &Plan, s: &Snapshot, producer: &str) -
     if report["status"] == "indeterminate" {
         // Preserve independently observed entry even when the second worker never ran.
         // This is local evidence only. A missing acknowledgement proves no negative.
-        let admitted = packet.role_review().ok_or(Refusal::Conflict)?;
         let bound =
             store::role::lookup(dir, &reservation.execution).map_err(|_| Refusal::Unavailable)?;
         let mut partial = Vec::new();

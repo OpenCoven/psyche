@@ -45,6 +45,30 @@ impl From<StoreError> for Error {
     }
 }
 
+// Both host stores project a bounded set of pairs from the same admission.
+// Compare the ordered rows without collecting untrusted history.
+fn verify_pairs<'a>(
+    db: &Connection,
+    execution: &str,
+    sql: &str,
+    expected: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let mut stmt = db.prepare(sql)?;
+    let mut actual = stmt.query([execution])?;
+    for (role, target) in expected {
+        let row = actual.next()?.ok_or(Error::Conflict)?;
+        if row.get_ref(0)?.as_str().ok() != Some(role)
+            || row.get_ref(1)?.as_str().ok() != Some(target)
+        {
+            return Err(Error::Conflict);
+        }
+    }
+    if actual.next()?.is_some() {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
 fn records(db: &Connection) -> Result<Vec<String>> {
     Ok(db
         .prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name")?
