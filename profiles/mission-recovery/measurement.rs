@@ -60,6 +60,29 @@ fn check_parties(open: &[u8], context: &Hash, revision: &Value) -> Result<(), Re
     Ok(())
 }
 
+// Only the first proposal and its bounded measurement are attributable to
+// this origin. #216 requires an admission before every verdict. Even a signed
+// admission that repeats the v3 reviewer assignment cannot turn a prior
+// deterministic text check into independent review of a later measurement.
+fn check_proposal(evidence: &Value, revisions: &[Value]) -> Result<(), Refusal> {
+    let first = match revisions {
+        [] => return Ok(()),
+        [first] => first,
+        _ => return Err(Refusal::Unsupported),
+    };
+    if first["artifact"] != evidence["proposal"]
+        || first["assignment"] != evidence["workers"][0]["assignment"]
+    {
+        return Err(Refusal::Conflict);
+    }
+    if first.get("admission") != Some(&Value::Null)
+        || first.get("review_assignment") != Some(&Value::Null)
+    {
+        return Err(Refusal::Unsupported);
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(
     root: &Path,
     plan: &Plan,
@@ -133,17 +156,7 @@ pub(super) fn inspect(
     }
     let history = &v["history"];
     let revisions = history["revisions"].as_array().ok_or(Refusal::Conflict)?;
-    // A different proposal needs a new producer commitment. Never borrow
-    // v3's assignment or its deterministic verdict for another revision.
-    if revisions.len() > 1 {
-        return Err(Refusal::Unsupported);
-    }
-    if let Some(first) = revisions.first()
-        && (first["artifact"] != evidence["proposal"]
-            || first["assignment"] != workers[0]["assignment"])
-    {
-        return Err(Refusal::Conflict);
-    }
+    check_proposal(evidence, revisions)?;
     check_parties(
         rows.first().ok_or(Refusal::Missing)?,
         &context,
@@ -173,6 +186,42 @@ pub(super) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_cannot_carry_an_unbound_review() {
+        let producer = json!({"proposal":"digest","workers":[{"assignment":"author"},{"assignment":"deterministic"}]});
+        let proposed = json!({"artifact":"digest","assignment":"author","admission":null,"review_assignment":null});
+        assert_eq!(check_proposal(&producer, &[]), Ok(()));
+        assert_eq!(
+            check_proposal(&producer, std::slice::from_ref(&proposed)),
+            Ok(())
+        );
+        let mut changed = proposed.clone();
+        changed["assignment"] = json!("different");
+        assert_eq!(
+            check_proposal(&producer, &[changed]),
+            Err(Refusal::Conflict)
+        );
+        for assignment in ["foreign", "deterministic"] {
+            let mut review = proposed.clone();
+            review["review_assignment"] = json!(assignment);
+            review["admission"] = json!("admitted");
+            assert_eq!(
+                check_proposal(&producer, &[review.clone()]),
+                Err(Refusal::Unsupported)
+            );
+            review["decision"] = json!("approve");
+            review["approval"] = json!("earlier");
+            assert_eq!(
+                check_proposal(&producer, &[review]),
+                Err(Refusal::Unsupported)
+            );
+        }
+        assert_eq!(
+            check_proposal(&producer, &[proposed.clone(), proposed]),
+            Err(Refusal::Unsupported)
+        );
+    }
 
     #[test]
     fn reservation_and_parties_must_belong_to_the_same_origin() -> Result<(), Refusal> {
