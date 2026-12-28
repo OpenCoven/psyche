@@ -3,6 +3,17 @@
 use psyche_runtime::automation::mission::{Plan, Refusal, prepare};
 use serde_json::json;
 
+fn mission_home() -> tempfile::TempDir {
+    let mut home = tempfile::Builder::new();
+    home.prefix("psyche-mission-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        home.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    home.tempdir().unwrap()
+}
+
 fn plan() -> Plan {
     let hash = format!("sha256:{}", "1".repeat(64));
     serde_json::from_value(json!({
@@ -18,7 +29,7 @@ fn plan() -> Plan {
 
 #[test]
 fn absent_is_not_an_empty_mission() {
-    let root = tempfile::tempdir().unwrap();
+    let root = mission_home();
     let db = root.path().join("missing.sqlite3");
     assert_eq!(prepare(&db, &plan()), Err(Refusal::Missing));
     assert!(!db.exists());
@@ -140,7 +151,7 @@ fn seed(db: &Path, p: &Plan, change: impl FnOnce(&mut [Value])) {
 
 #[test]
 fn original_graph_and_attempt_survive_reopen_without_producer_authority() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mission_home();
     let db = dir.path().join("mission.sqlite3");
     let p = plan();
     seed(&db, &p, |_| {});
@@ -170,7 +181,7 @@ fn original_graph_and_attempt_survive_reopen_without_producer_authority() {
 
 #[test]
 fn substitutions_do_not_rebind_the_original() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mission_home();
     let db = dir.path().join("mission.sqlite3");
     let p = plan();
     seed(&db, &p, |_| {});
