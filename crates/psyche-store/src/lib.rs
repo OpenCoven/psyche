@@ -140,6 +140,21 @@ impl Store {
         Ok(Self { connection })
     }
 
+    /// Preflight bounded history inside an existing inspection snapshot. A caller
+    /// outside that transaction cannot rely on the bound across subsequent reads.
+    pub fn within_history_limit(
+        &self,
+        id: &psyche_core::id::RecordId,
+        limit: u32,
+    ) -> Result<bool, StoreError> {
+        let kind = records::schema_kind_for_id(id);
+        self.connection.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM transitions WHERE kind=?1 AND record_id=?2 LIMIT 1 OFFSET ?3)
+             AND NOT EXISTS(SELECT 1 FROM execution_binding_revisions WHERE attempt_id=?2 LIMIT 1 OFFSET ?3)",
+            rusqlite::params![records::kind_key(kind),id.as_str(),limit], |row| row.get(0)
+        ).map_err(Into::into)
+    }
+
     /// Returns SQLite's current application schema version.
     pub fn schema_version(&self) -> Result<u32, StoreError> {
         Ok(self

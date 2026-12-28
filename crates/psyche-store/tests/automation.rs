@@ -48,3 +48,28 @@ fn host_rechecks_exact_reservation_and_expiry_before_observing_an_entry() {
     assert!(HostEntry::enter(&dir, &first.execution, &original, || false).is_err());
     assert_eq!(automation::host_count(&dir).unwrap(), 0);
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn lost_response_lookup_is_scoped_to_both_producer_and_invocation(
+        producer in "[a-z]{1,16}", key in "[a-z0-9:]{8,32}", packet in proptest::collection::vec(proptest::num::u8::ANY, 1..128)
+    ) {
+        let root=tempfile::tempdir().unwrap();
+        let dir=root.path().join("private");
+        let association=Association{producer:&producer,invocation:&key,attempt:"attempt",packet:&packet,pin:b"pin"};
+        let lookup=|p:&str,k:&str|automation::invocation_packet(&dir,p,k).unwrap();
+        proptest::prop_assert_eq!(lookup(&producer,&key),None);
+        proptest::prop_assert!(!dir.exists());
+        let original=automation::reserve(&dir,&association,b"test permit",|_|true).unwrap();
+        proptest::prop_assert_eq!(lookup(&producer,&format!("{key}x")),None);
+        proptest::prop_assert_eq!(lookup(&format!("{producer}x"),&key),None);
+        let other=format!("{producer}x");
+        let foreign=Association{producer:&other,packet:b"other",..association};
+        let second=automation::reserve(&dir,&foreign,b"test permit",|_|true).unwrap();
+        proptest::prop_assert_ne!(original.execution,second.execution);
+        proptest::prop_assert_eq!(lookup(&other,&key),Some(b"other".to_vec()));
+        proptest::prop_assert_eq!(lookup(&producer,&key),Some(packet));
+        proptest::prop_assert_eq!(automation::host_count(&dir).unwrap(),0);
+    }
+}

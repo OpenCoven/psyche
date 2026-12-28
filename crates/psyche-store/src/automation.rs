@@ -45,6 +45,30 @@ impl From<StoreError> for Error {
     }
 }
 
+// Both host stores project a bounded set of pairs from the same admission.
+// Compare the ordered rows without collecting untrusted history.
+fn verify_pairs<'a>(
+    db: &Connection,
+    execution: &str,
+    sql: &str,
+    expected: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let mut stmt = db.prepare(sql)?;
+    let mut actual = stmt.query([execution])?;
+    for (role, target) in expected {
+        let row = actual.next()?.ok_or(Error::Conflict)?;
+        if row.get_ref(0)?.as_str().ok() != Some(role)
+            || row.get_ref(1)?.as_str().ok() != Some(target)
+        {
+            return Err(Error::Conflict);
+        }
+    }
+    if actual.next()?.is_some() {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
 fn records(db: &Connection) -> Result<Vec<String>> {
     Ok(db
         .prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name")?
@@ -202,6 +226,19 @@ pub fn lookup(dir: &Path, a: &Association<'_>) -> Result<Option<Reservation>> {
         return Ok(None);
     };
     find(&db, a)
+}
+
+/// Locate an existing reservation after losing even the first dispatch reply.
+/// The caller must authenticate the bytes and check the original permit, host
+/// and terminal using the exact signed association before reporting any effect.
+pub fn invocation_packet(dir: &Path, producer: &str, invocation: &str) -> Result<Option<Vec<u8>>> {
+    let Some(db) = reader(&dir.join("automation.sqlite3"), LEDGER)? else {
+        return Ok(None);
+    };
+    Ok(db.query_row(
+        "SELECT CASE WHEN length(packet) <= 262144 THEN packet END FROM reservations WHERE producer=? AND invocation=?",
+        params![producer, invocation], |row| row.get(0),
+    ).optional()?)
 }
 
 /// Loads the original authenticated invocation bytes for an execution. Callers must reverify

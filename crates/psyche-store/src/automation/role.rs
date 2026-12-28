@@ -90,6 +90,46 @@ pub fn lookup(dir: &Path, execution: &str) -> Result<Option<Binding>> {
     find(&db, execution)
 }
 
+// Recovery checks the binding and its normalized projections in one snapshot.
+// A reservation may predate this transaction. Orphaned rows may not.
+pub(super) fn verify_binding(
+    dir: &Path,
+    execution: &str,
+    admitted: &AdmittedAssignments,
+    catalog: &ResolvedCatalog,
+) -> Result<()> {
+    let Some(mut db) = reader(&dir.join(DB), SCHEMA)? else {
+        return Ok(());
+    };
+    let tx = db.transaction()?;
+    let Some(binding) = find(&tx, execution)? else {
+        let orphan: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM claims WHERE execution=?1)
+                 OR EXISTS(SELECT 1 FROM separations WHERE execution=?1)",
+            [execution],
+            |row| row.get(0),
+        )?;
+        return if orphan { Err(Error::Conflict) } else { Ok(()) };
+    };
+    let mut expected = prepare(execution, admitted, catalog)?;
+    if binding != expected.binding {
+        return Err(Error::Conflict);
+    }
+    expected.claims.sort_unstable();
+    super::verify_pairs(
+        &tx,
+        execution,
+        "SELECT role,enrollment FROM claims WHERE execution=? ORDER BY role,enrollment",
+        expected.claims,
+    )?;
+    super::verify_pairs(
+        &tx,
+        execution,
+        "SELECT role,other FROM separations WHERE execution=? ORDER BY role,other",
+        expected.separations,
+    )
+}
+
 struct Prepared<'a> {
     execution: &'a str,
     binding: Binding,

@@ -214,3 +214,7 @@ The decision grants conformance scope only. Decoding, rendering or verifying a r
 - consume-once, stale-authority, widened-scope, expiry and duplicate-reply canaries;
 - the reconnect and physical-device evidence row 17 requires;
 - a separate owner decision.
+
+## Experimental placed mission recovery
+
+For [#213](https://github.com/OpenCoven/psyche/issues/213), Psyche commits its canonical dispatch prefix before the request and verifies its correspondence to the existing signed Coven adoption key. Coven owns the invocation, admission and receipt. Signing an opaque key does not endorse the referenced scope. A task is still the graph. The historical repair v1 field named task refers to its root intent. The [private reader](../profiles/mission-recovery/README.md) checks both identities and grants no authority. Familiar Contract retains role semantics, the supervisor owns measurements and the responder and execution owners retain approval and application decisions. No Cave, Threads or Build profile changes.
