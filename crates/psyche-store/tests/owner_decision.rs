@@ -1,0 +1,740 @@
+//! Offline candidate conformance. Deterministic fixture keys are never trusted by production.
+#![cfg(feature = "owner-decision-candidate")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use ed25519_dalek::{Signer, SigningKey};
+use psyche_core::{
+    contracts::{RecordKind, SchemaKind, approval::ApprovalDecision::*},
+    digest::{Sha256Digest as Hash, canonical_bytes, digest},
+    id::RecordId,
+};
+use psyche_store::{Store, owner_decision::*};
+use std::{path::Path, process::Command};
+
+fn key(i: u8) -> SigningKey {
+    SigningKey::from_bytes(&[i; 32])
+}
+fn pins() -> Pins {
+    Pins {
+        identity: key(1).verifying_key(),
+        threads: key(2).verifying_key(),
+        coven: key(3).verifying_key(),
+        measurement: key(4).verifying_key(),
+        reviewer: key(5).verifying_key(),
+        owner: "owner:1".into(),
+        producer: "coven:1".into(),
+    }
+}
+fn current(msg: &[u8]) -> Result<Vec<Vec<u8>>, Denial> {
+    Ok([2, 3]
+        .map(|k| key(k).sign(msg).to_bytes().to_vec())
+        .to_vec())
+}
+fn id(kind: RecordKind, n: u64) -> RecordId {
+    RecordId::parse(kind, &format!("{}{n:026}", kind.prefix())).unwrap()
+}
+fn h(n: u8) -> Hash {
+    Hash::from_raw_bytes(&[n])
+}
+fn proposal(i: u8) -> Proposal {
+    Proposal {
+        objective: h(i),
+        intent: id(RecordKind::Intent, i.into()),
+        graph: id(RecordKind::Graph, i.into()),
+        lane: id(RecordKind::GraphNode, i.into()),
+        initiator: "principal:1".into(),
+        owner: pins().owner,
+        producer: pins().producer,
+        native_approval: h(i + 20),
+        execution: h(i + 30),
+        attempt: id(RecordKind::Attempt, i.into()),
+        action: h(i + 40),
+        project: h(i + 50),
+        revision: h(60),
+        measurement: h(61),
+        independent_review: h(62),
+        scope: h(63),
+        authority_revision: h(64),
+        expires: 2_000_000_000,
+    }
+}
+fn packet(q: &Proposal, fact: Fact) -> Packet {
+    let roles = &[
+        "identity",
+        "threads",
+        "coven",
+        "measurement_passed",
+        "independent_passed",
+    ];
+    let ids: &[u8] = match fact {
+        Fact::Request { .. } => &[1, 2, 3, 4, 5],
+        Fact::Consume { .. } => &[2, 3],
+        Fact::Revoke { .. } => &[3],
+        _ => &[2],
+    };
+    let mut p = Packet {
+        profile: PROFILE.into(),
+        approval: q.approval().unwrap(),
+        at: 1_700_000_000,
+        fact,
+        signatures: vec![],
+    };
+    for &i in ids {
+        let msg = p.signing_bytes(roles[usize::from(i) - 1]).unwrap();
+        p.signatures.push(key(i).sign(&msg).to_bytes().to_vec());
+    }
+    p
+}
+fn packets(i: u8) -> [Packet; 6] {
+    let q = proposal(i);
+    let r = packet(
+        &q,
+        Fact::Request {
+            proposal: Box::new(q.clone()),
+        },
+    );
+    let request = digest(&r).unwrap();
+    let a = packet(
+        &q,
+        Fact::Answer {
+            request: request.clone(),
+            owner: q.owner.clone(),
+            decision: Approved,
+        },
+    );
+    let answer = digest(&a).unwrap();
+    [
+        r,
+        a,
+        packet(
+            &q,
+            Fact::Answer {
+                request: request.clone(),
+                owner: q.owner.clone(),
+                decision: Denied,
+            },
+        ),
+        packet(
+            &q,
+            Fact::Consume {
+                answer: answer.clone(),
+                attempt: q.attempt.clone(),
+                action: q.action.clone(),
+            },
+        ),
+        packet(&q, Fact::Acknowledge { answer }),
+        packet(&q, Fact::Revoke { request }),
+    ]
+}
+fn raw(p: &Packet) -> Vec<u8> {
+    canonical_bytes(p).unwrap()
+}
+fn send(db: &Path, p: &Packet) -> Result<Outcome, Denial> {
+    admit(db, &raw(p), &pins(), current)
+}
+fn counts(db: &Path) -> [u64; 3] {
+    Store::inspect_existing(db, |s| {
+        [
+            SchemaKind::Approval,
+            SchemaKind::ApprovalResponse,
+            SchemaKind::ApprovalConsumption,
+        ]
+        .map(|k| s.count_records(k).unwrap())
+    })
+    .unwrap()
+    .unwrap()
+}
+#[test]
+fn original_survives_lost_reply_and_revocation() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let [r, a, d, c, ack, revoke] = packets(1);
+    assert_eq!(recover(db, &r.approval, &pins()), Err(Denial::Missing));
+    send(db, &r).unwrap();
+    assert_eq!(send(db, &ack), Err(Denial::WrongContext));
+    assert_eq!(
+        admit(db, &raw(&a), &pins(), |_| Err(Denial::Stale)),
+        Err(Denial::Stale)
+    );
+    assert_eq!(counts(db), [1, 0, 0]);
+    let first = send(db, &a).unwrap();
+    assert!(first.recovery.acknowledged.is_none());
+    assert_eq!(send(db, &d), Err(Denial::Conflict));
+    send(db, &revoke).unwrap();
+    let replay = admit(db, &raw(&a), &pins(), |_| {
+        panic!("historical replay requested authority")
+    })
+    .unwrap();
+    assert!(replay.replay);
+    assert_eq!(replay.original, first.original);
+    assert_eq!(send(db, &c), Err(Denial::Stale));
+    send(db, &ack).unwrap();
+    let v = recover(db, &r.approval, &pins()).unwrap();
+    assert_eq!(v.decision, Some(Approved));
+    assert!(v.acknowledged.is_some());
+    assert!(v.consumed.is_none());
+    assert_eq!(counts(db), [1, 1, 0]);
+}
+#[test]
+fn substitution_and_one_use() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let [r, a, _, c, _, _] = packets(1);
+    let q = proposal(1);
+    send(db, &r).unwrap();
+    let mut wrong = packets(2)[1].clone();
+    wrong.approval = r.approval.clone();
+    assert_eq!(send(db, &wrong), Err(Denial::Unauthenticated));
+    assert_eq!(send(db, &packet(&q, wrong.fact)), Err(Denial::WrongContext));
+    let mut bad = r.clone();
+    bad.signatures.pop();
+    assert_eq!(send(db, &bad), Err(Denial::Unauthenticated));
+    send(db, &a).unwrap();
+    for (attempt, action) in [
+        (proposal(2).attempt, q.action.clone()),
+        (q.attempt.clone(), h(222)),
+    ] {
+        let bad = packet(
+            &q,
+            Fact::Consume {
+                answer: digest(&a).unwrap(),
+                attempt,
+                action,
+            },
+        );
+        assert_eq!(send(db, &bad), Err(Denial::WrongContext));
+    }
+    assert!(!send(db, &c).unwrap().replay);
+    assert!(send(db, &c).unwrap().replay);
+    assert_eq!(counts(db), [1, 1, 1]);
+}
+#[test]
+fn child() {
+    let Ok(db) = std::env::var("PSYCHE_TEST_CHILD_DB") else {
+        return;
+    };
+    let i = std::env::var("PSYCHE_TEST_INDEX").unwrap().parse().unwrap();
+    let n: usize = std::env::var("PSYCHE_TEST_PACKET")
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    #[cfg(feature = "test-fault-injection")]
+    if let Ok(point) = std::env::var("PSYCHE_TEST_STAGE") {
+        interrupted(
+            Path::new(&db),
+            &raw(&packets(i)[n]),
+            &pins(),
+            current,
+            &point,
+        )
+        .unwrap();
+        panic!("fault stage not reached")
+    }
+    if n == 5 {
+        let views = discover(Path::new(&db), &pins(), |msg| {
+            Ok(key(2).sign(msg).to_bytes().to_vec())
+        })
+        .unwrap();
+        assert_eq!(views.len(), 3);
+        assert!(
+            views
+                .iter()
+                .all(|v| v.answer.is_some() && v.acknowledged.is_none() && v.consumed.is_none())
+        );
+        return;
+    }
+    match send(Path::new(&db), &packets(i)[n]) {
+        Ok(o) => println!("result={}", if o.replay { "replay" } else { "first" }),
+        Err(Denial::Conflict) => println!("result=conflict"),
+        other => panic!("{other:?}"),
+    }
+}
+fn race(db: &Path, jobs: &[(u8, u8)]) -> Vec<String> {
+    let children: Vec<_> = jobs
+        .iter()
+        .map(|(i, n)| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "child", "--nocapture"])
+                .env("PSYCHE_TEST_CHILD_DB", db)
+                .env("PSYCHE_TEST_INDEX", i.to_string())
+                .env("PSYCHE_TEST_PACKET", n.to_string())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    children
+        .into_iter()
+        .map(|child| {
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(out.status.success(), "{text}");
+            text
+        })
+        .collect()
+}
+#[test]
+fn cold_process_cohort() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    for i in 1..=3 {
+        send(db, &packets(i)[0]).unwrap();
+    }
+    let out = race(db, &[(1, 1), (2, 1), (3, 1), (1, 1), (2, 1), (3, 1)]);
+    assert_eq!(out.iter().filter(|s| s.contains("result=first")).count(), 3);
+    assert_eq!(
+        out.iter().filter(|s| s.contains("result=replay")).count(),
+        3
+    );
+    assert_eq!(
+        discover(db, &pins(), |msg| Ok(key(3).sign(msg).to_bytes().to_vec())),
+        Err(Denial::Unauthenticated)
+    );
+    race(db, &[(1, 5), (2, 5), (3, 5)]);
+    send(db, &packets(2)[5]).unwrap();
+    assert_eq!(send(db, &packets(2)[3]), Err(Denial::Stale));
+    let out = race(db, &[(1, 3), (3, 3), (1, 3), (3, 3)]);
+    assert_eq!(out.iter().filter(|s| s.contains("result=first")).count(), 2);
+    assert_eq!(counts(db), [3, 3, 2]);
+    send(db, &packets(4)[0]).unwrap();
+    let out = race(db, &[(4, 1), (4, 2)]);
+    assert_eq!(
+        out.iter().filter(|s| s.contains("result=conflict")).count(),
+        1
+    );
+    assert_eq!(counts(db), [4, 4, 2]);
+    let views = discover(db, &pins(), |msg| Ok(key(2).sign(msg).to_bytes().to_vec())).unwrap();
+    assert_eq!(views.len(), 4);
+    for i in 1..=3 {
+        let q = proposal(i);
+        let v = views.iter().find(|v| v.proposal == q).unwrap();
+        assert_eq!(v.revoked.is_some(), i == 2);
+        assert_eq!(v.consumed.is_some(), i != 2);
+        assert_eq!(v.answer, Some(digest(&packets(i)[1]).unwrap()));
+    }
+    println!("canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0");
+}
+
+#[test]
+fn vectors() {
+    let [r, a, d, c, ack, revoke] = packets(1);
+    let mut altered = a.clone();
+    altered.signatures[0][0] ^= 1;
+    let mut unsupported = a.clone();
+    unsupported.profile.push('2');
+    let mut missing = r.clone();
+    missing.signatures.pop();
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    for p in [&r, &a, &c] {
+        send(db, p).unwrap();
+    }
+    for p in [&altered, &missing] {
+        assert_eq!(send(db, p), Err(Denial::Unauthenticated))
+    }
+    assert_eq!(send(db, &unsupported), Err(Denial::Unsupported));
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let obs: [serde_json::Value; 3] = ["approval", "approval_response", "approval_consumption"]
+        .map(|k| {
+            let b: Vec<u8> = conn
+                .query_row(
+                    "SELECT canonical_json FROM canonical_records WHERE kind=?",
+                    [k],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_slice(&b).unwrap()
+        });
+    let vectors = serde_json::json!({
+        "keys":(1..=5).map(|i|key(i).verifying_key().to_bytes()).collect::<Vec<_>>(),
+        "packets":[r,a,d,c,ack,revoke],"invalid":[altered,unsupported,missing],"records":obs,
+    });
+    let data = canonical_bytes(&vectors).unwrap();
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/owner-answer/vectors.json");
+    if std::env::var("REGENERATE_OWNER_ANSWER").as_deref() == Ok("1") {
+        std::fs::write(&path, &data).unwrap();
+    }
+    assert_eq!(std::fs::read(path).unwrap(), data);
+}
+
+#[test]
+fn refusal_withdrawal_and_invalid_current_proof() {
+    for decision in [Denied, Withdrawn] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        let [r, _, _, _, _, _] = packets(1);
+        let q = proposal(1);
+        send(db, &r).unwrap();
+        let a = packet(
+            &q,
+            Fact::Answer {
+                request: digest(&r).unwrap(),
+                owner: q.owner.clone(),
+                decision,
+            },
+        );
+        assert_eq!(
+            admit(db, &raw(&a), &pins(), |_| current(b"stale")),
+            Err(Denial::Unauthenticated)
+        );
+        send(db, &a).unwrap();
+        let c = packet(
+            &q,
+            Fact::Consume {
+                answer: digest(&a).unwrap(),
+                attempt: q.attempt.clone(),
+                action: q.action.clone(),
+            },
+        );
+        assert_eq!(send(db, &c), Err(Denial::Stale));
+        assert_eq!(counts(db), [1, 1, 0]);
+    }
+}
+
+#[test]
+fn generic_bypass_and_truncated_history() {
+    use psyche_core::contracts::CanonicalDocument as Doc;
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let [r, a, _, c, _, _] = packets(1);
+    send(db, &r).unwrap();
+    send(db, &a).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/owner-answer/vectors.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut other = v["records"][1].clone();
+    other["approval_response_id"] = serde_json::json!(id(RecordKind::ApprovalResponse, 4));
+    let mut s = Store::open(db).unwrap();
+    assert!(s.ingest(&canonical_bytes(&other).unwrap()).is_err());
+    let Doc::ApprovalConsumption(mut wrong) =
+        psyche_core::contracts::decode_document(&canonical_bytes(&v["records"][2]).unwrap())
+            .unwrap()
+    else {
+        panic!()
+    };
+    wrong.attempt_id = proposal(2).attempt;
+    assert!(s.admit_approval_consumption(&wrong).is_err());
+    drop(s);
+    send(db, &c).unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute("DELETE FROM audit_events WHERE sequence=3", [])
+        .unwrap();
+    assert_eq!(recover(db, &r.approval, &pins()), Err(Denial::Corrupt));
+    assert_eq!(send(db, &c), Err(Denial::Corrupt));
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn crash_matrix() {
+    for n in [0, 1, 2, 3, 4, 5] {
+        for stage in [
+            "before_auth",
+            "authenticated",
+            "before_lock",
+            "locked",
+            "canonical",
+            "evidence",
+            "committed",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let db = &root.path().join("private/state");
+            let ps = packets(1);
+            if n > 0 {
+                send(db, &ps[0]).unwrap();
+            }
+            if n >= 3 {
+                send(db, &ps[1]).unwrap();
+            }
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "child"])
+                .env("PSYCHE_TEST_CHILD_DB", db)
+                .env("PSYCHE_TEST_INDEX", "1")
+                .env("PSYCHE_TEST_PACKET", n.to_string())
+                .env("PSYCHE_TEST_STAGE", stage)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(86), "{n}/{stage}");
+            let committed = stage == "committed";
+            let state = recover(db, &ps[0].approval, &pins());
+            if n == 0 && !committed {
+                assert!(matches!(
+                    state,
+                    Err(Denial::Missing) | Err(Denial::Unavailable)
+                ));
+            } else {
+                let v = state.unwrap();
+                assert_eq!(
+                    match n {
+                        0 => Some(v.request),
+                        1 | 2 => v.answer,
+                        3 => v.consumed,
+                        4 => v.acknowledged,
+                        _ => v.revoked,
+                    },
+                    committed.then(|| digest(&ps[n]).unwrap())
+                );
+            }
+            assert_eq!(send(db, &ps[n]).unwrap().replay, committed);
+            assert_eq!(counts(db), [1, u64::from(n > 0), u64::from(n == 3)]);
+        }
+    }
+}
+
+#[test]
+fn closed_profile_and_context_mutations() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let [r, a, _, _, _, _] = packets(1);
+    send(db, &r).unwrap();
+    assert_eq!(
+        Packet::decode(&vec![0; 8193], &pins()),
+        Err(Denial::Malformed)
+    );
+    let mut junk = raw(&a);
+    junk.push(b' ');
+    assert_eq!(Packet::decode(&junk, &pins()), Err(Denial::Malformed));
+    let mut collapsed = pins();
+    collapsed.reviewer = collapsed.measurement;
+    assert_eq!(
+        Packet::decode(&raw(&r), &collapsed),
+        Err(Denial::Unauthenticated)
+    );
+    let q = proposal(1);
+    for name in [
+        "objective",
+        "intent",
+        "graph",
+        "lane",
+        "initiator",
+        "owner",
+        "producer",
+        "native_approval",
+        "execution",
+        "attempt",
+        "action",
+        "project",
+        "revision",
+        "measurement",
+        "independent_review",
+        "scope",
+        "authority_revision",
+        "expires",
+    ] {
+        let mut obj = serde_json::to_value(&q).unwrap();
+        obj[name] = match name {
+            "intent" | "graph" | "lane" | "attempt" => {
+                serde_json::to_value(proposal(2)).unwrap()[name].clone()
+            }
+            "owner" | "initiator" | "producer" => serde_json::json!("principal:other"),
+            "expires" => serde_json::json!(2_000_000_001),
+            _ => serde_json::json!(h(234)),
+        };
+        let changed: Proposal = serde_json::from_value(obj).unwrap();
+        let changed_request = packet(
+            &changed,
+            Fact::Request {
+                proposal: Box::new(changed.clone()),
+            },
+        );
+        let foreign = packet(
+            &q,
+            Fact::Answer {
+                request: digest(&changed_request).unwrap(),
+                owner: q.owner.clone(),
+                decision: Approved,
+            },
+        );
+        assert_eq!(send(db, &foreign), Err(Denial::WrongContext), "{name}");
+    }
+    let mut expired = proposal(2);
+    expired.expires = 1_700_000_001;
+    assert_eq!(
+        send(
+            db,
+            &packet(
+                &expired,
+                Fact::Request {
+                    proposal: Box::new(expired.clone())
+                }
+            )
+        ),
+        Err(Denial::Stale)
+    );
+    assert_eq!(counts(db), [1, 0, 0]);
+}
+
+#[test]
+fn restore_keeps_one_use_and_cannot_infer_live_permission() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let [r, a, _, c, _, _] = packets(1);
+    send(db, &r).unwrap();
+    send(db, &a).unwrap();
+    let backup = db.with_file_name("before");
+    let snapshot = |dest: &Path| {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute("VACUUM INTO ?1", [dest.to_str().unwrap()])
+            .unwrap();
+    };
+    snapshot(&backup);
+    send(db, &c).unwrap();
+    assert_eq!(
+        admit(&backup, &raw(&c), &pins(), |_| Err(Denial::Stale)),
+        Err(Denial::Stale)
+    );
+    assert_eq!(counts(&backup), [1, 1, 0]);
+    let after = db.with_file_name("after");
+    snapshot(&after);
+    assert!(send(&after, &c).unwrap().replay);
+    assert_eq!(counts(&after), [1, 1, 1]);
+}
+
+const EFFECT: &str = "psyche.experimental.owner-effect.v1";
+
+fn host_proof(role: u8, stage: &str, prior: &Hash, evidence: Hash) -> Vec<u8> {
+    let msg = canonical_bytes(&(EFFECT, stage, prior, &evidence)).unwrap();
+    canonical_bytes(&effects::Proof {
+        signature: key(role).sign(&msg).to_bytes().to_vec(),
+        evidence,
+    })
+    .unwrap()
+}
+
+// The disposable fixture is the only host writer. Even this fixture may
+// advance only after separate, current producer authorization.
+#[test]
+fn host_child() {
+    use psyche_store::automation::{self, Association, HostEntry};
+    let Ok(dir) = std::env::var("PSYCHE_EFFECT_TEST_HOME") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let db = dir.join("owner");
+    let point = std::env::var("PSYCHE_EFFECT_TEST_POINT").unwrap();
+    let stop = |label: &str| {
+        if label == point {
+            std::process::exit(87)
+        }
+    };
+    let [r, _, _, c, _, _] = packets(1);
+    let host = key(6).verifying_key();
+    let state = send(&db, &c).unwrap();
+    if state.replay {
+        effects::inspect(&db, dir, &r.approval, &pins(), &host).unwrap();
+        return;
+    }
+    stop("consumed");
+    let v = state.recovery;
+    let q = &v.proposal;
+    let (proof, _) = v.consumption_proof.unwrap();
+    let packet = canonical_bytes(&(EFFECT, &v.request, &proof, &q.execution, &q.action)).unwrap();
+    let binding = Association {
+        producer: &q.producer,
+        invocation: v.approval.as_str(),
+        attempt: q.attempt.as_str(),
+        packet: &packet,
+        pin: host.as_bytes(),
+    };
+    let msg = canonical_bytes(&(
+        EFFECT,
+        "reserve",
+        Hash::from_raw_bytes(&packet),
+        host.to_bytes(),
+    ))
+    .unwrap();
+    let permit = key(3).sign(&msg).to_bytes();
+    let live = || {
+        recover(&db, &r.approval, &pins())
+            .unwrap()
+            .revoked
+            .is_none()
+    };
+    let res =
+        automation::reserve(dir, &binding, &permit, |ms| ms / 1000 < q.expires && live()).unwrap();
+    assert!(res.first);
+    stop("reserved");
+    let entry = HostEntry::enter(dir, &res.execution, &binding, live).unwrap();
+    stop("entered");
+    let marker = dir.join("single-marker");
+    std::fs::File::create_new(marker)
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    stop("applied");
+    let reservation = digest(&(
+        EFFECT,
+        &res.execution,
+        res.admitted_ms,
+        Hash::from_raw_bytes(&packet),
+        Hash::from_raw_bytes(&permit),
+    ))
+    .unwrap();
+    let result = host_proof(6, "applied", &reservation, h(99));
+    entry.finish(&result).unwrap();
+    stop("receipt");
+    let terminal = host_proof(3, "settled", &Hash::from_raw_bytes(&result), h(100));
+    automation::retain(dir, &binding, &res.execution, &terminal).unwrap();
+    stop("settled");
+}
+
+#[test]
+fn interrupted_host_and_settlement() {
+    use psyche_store::automation;
+    for (i, point) in [
+        "consumed", "reserved", "entered", "applied", "receipt", "settled",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let dir = &root.path().join("private");
+        let db = &dir.join("owner");
+        let [r, a, _, _, _, _] = packets(1);
+        send(db, &r).unwrap();
+        send(db, &a).unwrap();
+        let spawn = || {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "host_child"])
+                .env("PSYCHE_EFFECT_TEST_HOME", dir)
+                .env("PSYCHE_EFFECT_TEST_POINT", point)
+                .output()
+                .unwrap()
+        };
+        let first = spawn();
+        assert_eq!(first.status.code(), Some(87), "{point} {first:?}");
+        for _ in 0..2 {
+            assert!(spawn().status.success());
+        }
+        let view =
+            effects::inspect(db, dir, &r.approval, &pins(), &key(6).verifying_key()).unwrap();
+        assert_eq!(view.reservation.is_some(), i >= 1);
+        assert_eq!(automation::host_count(dir).unwrap(), u64::from(i >= 2));
+        assert_eq!(dir.join("single-marker").exists(), i >= 3);
+        assert_eq!(view.application.is_some(), i >= 4);
+        assert_eq!(view.verified_receipt.is_some(), i >= 4);
+        assert_eq!(view.terminal_settlement.is_some(), i == 5);
+        assert_eq!(counts(db), [1, 1, 1]);
+        if i >= 1 {
+            assert!(
+                effects::inspect(db, dir, &r.approval, &pins(), &key(7).verifying_key()).is_err()
+            );
+        }
+        if i == 5 {
+            let conn = rusqlite::Connection::open(dir.join("automation.sqlite3")).unwrap();
+            conn.execute("UPDATE terminals SET receipt=?", [b"invalid".as_slice()])
+                .unwrap();
+            assert!(
+                effects::inspect(db, dir, &r.approval, &pins(), &key(6).verifying_key()).is_err()
+            );
+        }
+    }
+    println!("interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1");
+}

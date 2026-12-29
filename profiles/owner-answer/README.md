@@ -1,0 +1,46 @@
+# Offline approval answers for Cave #7264
+
+Candidate only, tracked by [Psyche #219](https://github.com/OpenCoven/psyche/issues/219). The feature is disabled by default. Use a dedicated disposable Psyche database per owner and producer. The old six-kind observation pin, IPC and production authority are unchanged.
+
+## Wire and trust
+
+Require the exact profile `psyche.experimental.owner-answer.v1`, canonical JSON, at most 8,192 bytes per packet, integer Unix seconds and the closed fields in `crates/psyche-store/src/owner_decision.rs`. No fallback to the legacy free-string decision. The request has no legacy decision. Derive each apr, aps and apc identity from the first 128 bits of SHA-256 over the canonical tuple of profile, canonical prefix including underscore, producer and native approval reference digest, encoded as ULID. Retain the entire signed proposal and compare its commitment. A producer must never recycle a native reference for another revision.
+
+The verifier pins separate public keys and owner and producer identifiers outside the input. Ed25519 signatures cover the canonical array of profile, role, approval ID, time and fact. Every required role signs exactly that array with its own role name.
+
+| Fact | Required signers in order | Commitment |
+|---|---|---|
+| request | identity, threads, coven, measurement_passed, independent_passed | Familiar identity, entitled owner, original dispatch, successful measurement and independent review over one exact proposal |
+| answer | threads | Authenticated owner, original request packet digest and closed decision |
+| acknowledge | threads | Observed original answer digest |
+| consume | threads, coven | One use of that answer for its exact action and attempt |
+| revoke | coven | Invalidate future eligibility for that request without erasing history |
+
+New requests, non-expired answers and uses also require Threads and Coven signatures over a fresh challenge inside the transaction. Signers must independently check active scope, revision, expiry, cancellation, authority and the original producer fence before signing. No live signer is supplied. Refuse missing proofs. An expired disposition requires signed evidence at or after expiry. Revocation and expiry never create a grant.
+
+## Recovery and failure
+
+The dedicated adjunct uses the existing SQLite schema and canonical v1 records. Its audit packets are validation evidence for these rows. Do not mix with a quarantine database. Each IMMEDIATE transaction appends a canonical row when applicable and its signed evidence, or neither. Lost replies require read-only recovery. Exact replay returns the original packet digest with the latest separate recovery view. Conflicts and storage failures never authorize retries. A missing acknowledgement is unknown. An absent effect, receipt or settlement proof remains unknown. Never automatically resubmit, redispatch, infer consent from observation, or treat a use as execution.
+
+A fresh trusted local process may inspect an exact ID with historical pins. Discovery verifies a fresh Threads session challenge for the owner and producer and returns at most 32 requests, refusing overflow and mixed domains. Neither function is a remote endpoint. Retain historical pins and all canonical rows and audit evidence together. A restored snapshot cannot prove no later use. Keep it read-only until independent producer reconciliation. Roll back by disabling the feature, retaining the adjunct and preserving the observation pin.
+
+## Reproduction
+
+Run from the Psyche root. The fixture keys are deterministic synthetic keys. Never configure them as live authority.
+
+```sh
+cargo test --locked -p psyche-store --features owner-decision-candidate,test-fault-injection --test owner_decision
+node profiles/owner-answer/verify.mjs /absolute/path/to/disposable/cave
+node profiles/owner-answer/mission.mjs /absolute/path/to/phase4/journey
+```
+
+The JavaScript verifier checks the fixed vectors independently of Rust. Its optional Cave argument exercises the actual typed reader with a deliberately permissive decode callback. The mission check consumes trusted outputs of the corrected Phase 4 journey only. It cannot mint approval from those outputs. Regenerate vectors only with the following commands and review the checksum change separately.
+
+```sh
+REGENERATE_OWNER_ANSWER=1 cargo test --locked -p psyche-store --features owner-decision-candidate --test owner_decision vectors
+(cd profiles/owner-answer && shasum -a 256 vectors.json > SHA256SUMS)
+```
+
+## Independent effect evidence
+
+The optional read-only `effects::inspect` adapter verifies `psyche.experimental.owner-effect.v1` fixture evidence in Psyche's existing automation reservation, host and terminal stores. Use an independently pinned host key distinct from every other role. It requires a producer permit over the exact consumption proof and host pin, an independent signed host result bound to the original reservation, then a separate producer settlement bound to those receipt bytes. The inner decision alone always leaves execution unknown. A missing outer proof is uncertainty, including after the fixture marker has survived host death. There is no production writer. The test-only synthetic process enters the existing host only on first consumption and first reservation. Historic protected-step packets and Phase 4 evidence cannot establish these new commitments.

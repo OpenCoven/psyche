@@ -34,6 +34,10 @@ run_full() {
   cargo test --locked -p psyche-store --features test-fault-injection --test crash
   cargo clippy --locked -p psyche-store --all-targets --features test-fault-injection -- -D warnings
 
+  cargo test --locked -p psyche-store --features owner-decision-candidate,test-fault-injection --test owner_decision
+  cargo clippy --locked -p psyche-store --features owner-decision-candidate,test-fault-injection --all-targets -- -D warnings
+  node profiles/owner-answer/verify.mjs
+
   python3 scripts/check-agent-guide.py
   python3 scripts/check-g2-evidence-test.py
   python3 scripts/check-g2-attestation-scope-test.py

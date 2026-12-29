@@ -1,0 +1,641 @@
+//! Offline owner interaction candidate. Use a dedicated adjunct, never the live database.
+//! The signed packets are supporting evidence for canonical rows, never dispatch tokens.
+#![allow(missing_docs)]
+pub mod effects;
+use crate::{Store, StoreError, admission, records};
+use ed25519_dalek::{Signature, VerifyingKey};
+use psyche_core::{
+    contracts::{
+        Approval, ApprovalConsumption, ApprovalResponse, CanonicalDocument as Doc,
+        RecordKind as Kind, SchemaKind as Schema, SchemaVersion, approval::ApprovalDecision,
+    },
+    digest::{Sha256Digest as Hash, canonical_bytes, digest},
+    id::RecordId,
+};
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use time::OffsetDateTime;
+
+pub const PROFILE: &str = "psyche.experimental.owner-answer.v1";
+const LIMIT: usize = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    pub objective: Hash,
+    pub intent: RecordId,
+    pub graph: RecordId,
+    pub lane: RecordId,
+    pub initiator: String,
+    pub owner: String,
+    pub producer: String,
+    pub native_approval: Hash,
+    pub execution: Hash,
+    pub attempt: RecordId,
+    pub action: Hash,
+    pub project: Hash,
+    pub revision: Hash,
+    pub measurement: Hash,
+    pub independent_review: Hash,
+    pub scope: Hash,
+    pub authority_revision: Hash,
+    pub expires: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Fact {
+    Request {
+        proposal: Box<Proposal>,
+    },
+    Answer {
+        request: Hash,
+        owner: String,
+        decision: ApprovalDecision,
+    },
+    Acknowledge {
+        answer: Hash,
+    },
+    Consume {
+        answer: Hash,
+        attempt: RecordId,
+        action: Hash,
+    },
+    Revoke {
+        request: Hash,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Packet {
+    pub profile: String,
+    pub approval: RecordId,
+    pub at: i64,
+    pub fact: Fact,
+    /// Signatures in the profile's fixed role order. No in-band trust anchors.
+    pub signatures: Vec<Vec<u8>>,
+}
+
+/// Provisioned offline by the verifier, never deserialized from the wire.
+/// The original bindings survive withdrawal of current eligibility.
+#[derive(Debug)]
+pub struct Pins {
+    pub identity: VerifyingKey,
+    pub threads: VerifyingKey,
+    pub coven: VerifyingKey,
+    pub measurement: VerifyingKey,
+    pub reviewer: VerifyingKey,
+    pub owner: String,
+    pub producer: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    Unsupported,
+    Malformed,
+    Unauthenticated,
+    WrongContext,
+    Conflict,
+    Stale,
+    Missing,
+    Corrupt,
+    Unavailable,
+}
+type Result<T> = std::result::Result<T, Denial>;
+impl From<StoreError> for Denial {
+    fn from(_: StoreError) -> Self {
+        Self::Unavailable
+    }
+}
+impl From<rusqlite::Error> for Denial {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
+fn bytes<T: Serialize>(v: &T) -> Result<Vec<u8>> {
+    canonical_bytes(v).map_err(|_| Denial::Malformed)
+}
+fn hash<T: Serialize>(v: &T) -> Result<Hash> {
+    digest(v).map_err(|_| Denial::Malformed)
+}
+fn time(at: i64) -> Result<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp(at).map_err(|_| Denial::Malformed)
+}
+fn version(kind: Schema) -> SchemaVersion {
+    SchemaVersion { kind, major: 1 }
+}
+fn named(kind: Kind, producer: &str, reference: &Hash) -> Result<RecordId> {
+    let h = hash(&(PROFILE, kind.prefix(), producer, reference))?;
+    let n = u128::from_str_radix(&h.as_str()[7..39], 16).map_err(|_| Denial::Malformed)?;
+    RecordId::parse(kind, &format!("{}{}", kind.prefix(), ulid::Ulid::from(n)))
+        .map_err(|_| Denial::Malformed)
+}
+impl Proposal {
+    pub fn approval(&self) -> Result<RecordId> {
+        named(Kind::Approval, &self.producer, &self.native_approval)
+    }
+    fn check(&self, pins: &Pins, id: &RecordId) -> Result<()> {
+        for (kind, key) in [
+            (Kind::Intent, &self.intent),
+            (Kind::Graph, &self.graph),
+            (Kind::GraphNode, &self.lane),
+            (Kind::Attempt, &self.attempt),
+        ] {
+            RecordId::parse(kind, key.as_str()).map_err(|_| Denial::WrongContext)?;
+        }
+        for value in [&self.initiator, &self.owner, &self.producer] {
+            if !(1..=96).contains(&value.len())
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+            {
+                return Err(Denial::Malformed);
+            }
+        }
+        if self.owner != pins.owner
+            || self.producer != pins.producer
+            || self.owner == self.producer
+            || &self.approval()? != id
+            || self.measurement == self.independent_review
+        {
+            return Err(Denial::WrongContext);
+        }
+        Ok(())
+    }
+}
+impl Packet {
+    pub fn signing_bytes(&self, role: &str) -> Result<Vec<u8>> {
+        bytes(&(&self.profile, role, &self.approval, self.at, &self.fact))
+    }
+    pub fn decode(raw: &[u8], pins: &Pins) -> Result<Self> {
+        if raw.len() > LIMIT {
+            return Err(Denial::Malformed);
+        }
+        let p: Self = serde_json::from_slice(raw).map_err(|_| Denial::Malformed)?;
+        if p.profile != PROFILE {
+            return Err(Denial::Unsupported);
+        }
+        if bytes(&p)? != raw {
+            return Err(Denial::Malformed);
+        }
+        let roles = [
+            ("identity", pins.identity),
+            ("threads", pins.threads),
+            ("coven", pins.coven),
+            ("measurement_passed", pins.measurement),
+            ("independent_passed", pins.reviewer),
+        ];
+        for (i, (_, key)) in roles.iter().enumerate() {
+            if key.is_weak() || roles[..i].iter().any(|(_, k)| k == key) {
+                return Err(Denial::Unauthenticated);
+            }
+        }
+        let required: &[usize] = match &p.fact {
+            Fact::Request { proposal } => {
+                proposal.check(pins, &p.approval)?;
+                &[0, 1, 2, 3, 4]
+            }
+            Fact::Answer { owner, .. } if owner != &pins.owner => return Err(Denial::WrongContext),
+            Fact::Answer { .. } | Fact::Acknowledge { .. } => &[1],
+            Fact::Consume { .. } => &[1, 2],
+            Fact::Revoke { .. } => &[2],
+        };
+        if required.len() != p.signatures.len() {
+            return Err(Denial::Unauthenticated);
+        }
+        for (&i, sig) in required.iter().zip(&p.signatures) {
+            let (role, key) = roles[i];
+            let sig = Signature::from_slice(sig).map_err(|_| Denial::Unauthenticated)?;
+            key.verify_strict(&p.signing_bytes(role)?, &sig)
+                .map_err(|_| Denial::Unauthenticated)?;
+        }
+        time(p.at)?;
+        Ok(p)
+    }
+}
+
+/// Immutable evidence references. No effect or settlement can be inferred.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Recovery {
+    pub profile: String,
+    pub approval: RecordId,
+    pub proposal: Proposal,
+    pub request: Hash,
+    pub decision: Option<ApprovalDecision>,
+    pub answer: Option<Hash>,
+    pub acknowledged: Option<Hash>,
+    pub consumed: Option<Hash>,
+    pub consumption_proof: Option<(Hash, i64)>,
+    pub answer_proof: Option<Hash>,
+    pub revoked: Option<Hash>,
+    pub effect: Unknown,
+    pub receipt: Unknown,
+    pub settlement: Unknown,
+    pub authorized_actions: [String; 0],
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Unknown {
+    Unknown,
+}
+
+#[derive(Default)]
+struct History {
+    view: Option<Recovery>,
+    last: Option<i64>,
+    documents: Vec<Doc>,
+}
+impl History {
+    fn apply(&mut self, p: &Packet) -> Result<()> {
+        let reference = hash(p)?;
+        if self.last.is_some_and(|at| p.at < at) {
+            return Err(Denial::Stale);
+        }
+        self.last = Some(p.at);
+        if let Fact::Request { proposal: q } = &p.fact {
+            if self.view.is_some() {
+                return Err(Denial::Conflict);
+            }
+            if p.at >= q.expires {
+                return Err(Denial::Stale);
+            }
+            self.documents.push(Doc::Approval(Approval {
+                schema_version: version(Schema::Approval),
+                approval_id: p.approval.clone(),
+                node_id: q.lane.clone(),
+                requester_principal_id: q.initiator.clone(),
+                decision: None,
+                expires_at: time(q.expires)?,
+            }));
+            self.view = Some(Recovery {
+                profile: PROFILE.into(),
+                approval: p.approval.clone(),
+                proposal: *q.clone(),
+                request: reference,
+                decision: None,
+                answer: None,
+                acknowledged: None,
+                consumed: None,
+                consumption_proof: None,
+                answer_proof: None,
+                revoked: None,
+                effect: Unknown::Unknown,
+                receipt: Unknown::Unknown,
+                settlement: Unknown::Unknown,
+                authorized_actions: [],
+            });
+            return Ok(());
+        }
+        let v = self.view.as_mut().ok_or(Denial::Missing)?;
+        let q = &v.proposal;
+        let response_id = named(Kind::ApprovalResponse, &q.producer, &q.native_approval)?;
+        match &p.fact {
+            Fact::Answer {
+                request,
+                owner,
+                decision,
+            } => {
+                if request != &v.request || owner != &q.owner {
+                    return Err(Denial::WrongContext);
+                }
+                if v.answer.is_some() {
+                    return Err(Denial::Conflict);
+                }
+                if v.revoked.is_some()
+                    || (p.at >= q.expires) != (*decision == ApprovalDecision::Expired)
+                {
+                    return Err(Denial::Stale);
+                }
+                self.documents.push(Doc::ApprovalResponse(ApprovalResponse {
+                    schema_version: version(Schema::ApprovalResponse),
+                    approval_response_id: response_id,
+                    approval_id: v.approval.clone(),
+                    node_id: q.lane.clone(),
+                    responder_principal_id: owner.clone(),
+                    decision: *decision,
+                    approved_action_digest: q.action.clone(),
+                    scope_digest: q.scope.clone(),
+                    authority_evidence_digest: reference.clone(),
+                    responded_at: time(p.at)?,
+                }));
+                v.answer = Some(reference);
+                v.decision = Some(*decision);
+            }
+            Fact::Consume {
+                answer,
+                attempt,
+                action,
+            } => {
+                if v.answer.as_ref() != Some(answer) || attempt != &q.attempt || action != &q.action
+                {
+                    return Err(Denial::WrongContext);
+                }
+                if v.decision != Some(ApprovalDecision::Approved)
+                    || v.revoked.is_some()
+                    || p.at >= q.expires
+                {
+                    return Err(Denial::Stale);
+                }
+                if v.consumed.is_some() {
+                    return Err(Denial::Conflict);
+                }
+                self.documents
+                    .push(Doc::ApprovalConsumption(ApprovalConsumption {
+                        schema_version: version(Schema::ApprovalConsumption),
+                        approval_consumption_id: named(
+                            Kind::ApprovalConsumption,
+                            &q.producer,
+                            &q.native_approval,
+                        )?,
+                        approval_response_id: response_id,
+                        approval_id: v.approval.clone(),
+                        attempt_id: attempt.clone(),
+                        consumed_action_digest: action.clone(),
+                        consumed_at: time(p.at)?,
+                    }));
+                v.consumed = Some(reference);
+            }
+            Fact::Acknowledge { answer } => {
+                if v.answer.as_ref() != Some(answer) {
+                    return Err(Denial::WrongContext);
+                }
+                if v.acknowledged.is_some() {
+                    return Err(Denial::Conflict);
+                }
+                v.acknowledged = Some(reference);
+            }
+            Fact::Revoke { request } => {
+                if request != &v.request {
+                    return Err(Denial::WrongContext);
+                }
+                if v.revoked.is_some() {
+                    return Err(Denial::Conflict);
+                }
+                v.revoked = Some(reference);
+            }
+            Fact::Request { .. } => return Err(Denial::Conflict),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    packet: Packet,
+    committed: i64,
+    nonce: String,
+    current: Vec<Vec<u8>>,
+}
+fn needs_current(f: &Fact) -> bool {
+    !matches!(
+        f,
+        Fact::Revoke { .. }
+            | Fact::Acknowledge { .. }
+            | Fact::Answer {
+                decision: ApprovalDecision::Expired,
+                ..
+            }
+    )
+}
+impl Evidence {
+    fn challenge(&self, request: &Hash) -> Result<Vec<u8>> {
+        bytes(&(
+            PROFILE,
+            "current",
+            request,
+            hash(&self.packet)?,
+            self.committed,
+            &self.nonce,
+        ))
+    }
+    fn verify(&self, v: &mut Recovery, pins: &Pins) -> Result<()> {
+        if self.committed < self.packet.at {
+            return Err(Denial::Stale);
+        }
+        if needs_current(&self.packet.fact) {
+            if self.committed >= v.proposal.expires || self.current.len() != 2 {
+                return Err(Denial::Stale);
+            }
+            let msg = self.challenge(&v.request)?;
+            for (k, s) in [pins.threads, pins.coven].iter().zip(&self.current) {
+                k.verify_strict(
+                    &msg,
+                    &Signature::from_slice(s).map_err(|_| Denial::Unauthenticated)?,
+                )
+                .map_err(|_| Denial::Unauthenticated)?;
+            }
+        } else if !self.current.is_empty() {
+            return Err(Denial::Corrupt);
+        }
+        match self.packet.fact {
+            Fact::Consume { .. } => v.consumption_proof = Some((hash(self)?, self.committed)),
+            Fact::Answer { .. } => v.answer_proof = Some(hash(self)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
+    let mut state = History::default();
+    let mut stmt = db.prepare(
+        "SELECT CASE WHEN length(public_details_json)<=12288 THEN public_details_json END
+         FROM audit_events WHERE event_code=? AND correlation_id=? ORDER BY sequence LIMIT 6",
+    )?;
+    let mut rows = stmt.query(params![PROFILE, id.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let raw: Vec<u8> = row.get(0)?;
+        let evidence: Evidence = serde_json::from_slice(&raw).map_err(|_| Denial::Corrupt)?;
+        if bytes(&evidence)? != raw {
+            return Err(Denial::Corrupt);
+        }
+        let p = Packet::decode(&bytes(&evidence.packet)?, pins)?;
+        if &p.approval != id {
+            return Err(Denial::Corrupt);
+        }
+        state.apply(&p)?;
+        evidence.verify(state.view.as_mut().ok_or(Denial::Corrupt)?, pins)?;
+    }
+    for doc in &state.documents {
+        let key = doc.persistable_record_id().ok_or(Denial::Corrupt)?;
+        let found = records::load_document(db, doc.schema_version().kind, key)?;
+        if found.as_ref() != Some(doc) {
+            return Err(Denial::Corrupt);
+        }
+    }
+    // Detect missing packets, stray alternate responses and unsupported legacy rows.
+    for (kind, expected) in [
+        ("approval", state.view.is_some()),
+        (
+            "approval_response",
+            state.view.as_ref().is_some_and(|v| v.answer.is_some()),
+        ),
+        (
+            "approval_consumption",
+            state.view.as_ref().is_some_and(|v| v.consumed.is_some()),
+        ),
+    ] {
+        let count:i64=db.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM canonical_records
+             WHERE kind=? AND json_extract(CAST(canonical_json AS TEXT),'$.approval_id')=? LIMIT 2)",
+            params![kind,id.as_str()],|r|r.get(0))?;
+        if count != i64::from(expected) {
+            return Err(Denial::Corrupt);
+        }
+    }
+    Ok(state)
+}
+
+pub fn recover(path: &Path, id: &RecordId, pins: &Pins) -> Result<Recovery> {
+    Store::inspect_existing(path, |s| history(&s.connection, id, pins))?
+        .ok_or(Denial::Missing)??
+        .view
+        .ok_or(Denial::Missing)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    pub original: Hash,
+    pub replay: bool,
+    pub recovery: Recovery,
+}
+
+/// Obtain independent Threads and Coven current eligibility signatures under the write lock.
+/// Absence fails closed for new consent and consumption. Replays need only historical pins.
+pub fn admit(
+    path: &Path,
+    raw: &[u8],
+    pins: &Pins,
+    current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
+) -> Result<Outcome> {
+    admit_inner(path, raw, pins, current, |_| {})
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[doc(hidden)]
+pub fn interrupted(
+    path: &Path,
+    raw: &[u8],
+    pins: &Pins,
+    current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
+    point: &str,
+) -> Result<Outcome> {
+    admit_inner(path, raw, pins, current, |stage| {
+        if stage == point {
+            std::process::exit(86)
+        }
+    })
+}
+
+fn admit_inner(
+    path: &Path,
+    raw: &[u8],
+    pins: &Pins,
+    current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
+    checkpoint: impl Fn(&str),
+) -> Result<Outcome> {
+    checkpoint("before_auth");
+    let p = Packet::decode(raw, pins)?;
+    checkpoint("authenticated");
+    let mut store = Store::open(path)?;
+    checkpoint("before_lock");
+    let tx = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    checkpoint("locked");
+    let mut state = history(&tx, &p.approval, pins)?;
+    let original = hash(&p)?;
+    if let Some(v) = &state.view {
+        if [
+            Some(&v.request),
+            v.answer.as_ref(),
+            v.acknowledged.as_ref(),
+            v.consumed.as_ref(),
+            v.revoked.as_ref(),
+        ]
+        .contains(&Some(&original))
+        {
+            return Ok(Outcome {
+                original,
+                replay: true,
+                recovery: v.clone(),
+            });
+        }
+        if matches!(p.fact, Fact::Answer { .. }) && v.answer.is_some() {
+            return Err(Denial::Conflict);
+        }
+    }
+    let before = state.documents.len();
+    state.apply(&p)?;
+    let mut recovery = state.view.ok_or(Denial::Missing)?;
+    let now = OffsetDateTime::now_utc();
+    if p.at > now.unix_timestamp() {
+        return Err(Denial::Stale);
+    }
+    let mut evidence = Evidence {
+        packet: p.clone(),
+        committed: now.unix_timestamp(),
+        nonce: tx.query_row("SELECT hex(randomblob(32))", [], |r| r.get(0))?,
+        current: vec![],
+    };
+    if needs_current(&p.fact) {
+        evidence.current = current(&evidence.challenge(&recovery.request)?)?;
+    }
+    evidence.verify(&mut recovery, pins)?;
+    if needs_current(&p.fact)
+        && OffsetDateTime::now_utc().unix_timestamp() >= recovery.proposal.expires
+    {
+        return Err(Denial::Stale);
+    }
+    if let Some(doc) = state.documents.get(before) {
+        match doc {
+            Doc::ApprovalConsumption(c) => {
+                admission::admit_approval_consumption_in_transaction(&tx, c)?;
+            }
+            _ => {
+                records::insert_canonical_in_transaction(&tx, doc)?;
+            }
+        }
+    }
+    checkpoint("canonical");
+    tx.execute("INSERT INTO audit_events(event_code,correlation_id,public_details_json,created_at) VALUES(?,?,?,?)",
+        params![PROFILE,p.approval.as_str(),bytes(&evidence)?,now.format(&time::format_description::well_known::Rfc3339).map_err(|_|Denial::Unavailable)?])?;
+    checkpoint("evidence");
+    tx.commit()?;
+    checkpoint("committed");
+    Ok(Outcome {
+        original,
+        replay: false,
+        recovery,
+    })
+}
+
+/// Offline rediscovery over a dedicated owner adjunct. The Threads adapter
+/// must authenticate a fresh session before signing this one-read challenge.
+/// Fail closed on mixed trust domains and overflow. No cursor or live IPC.
+pub fn discover(
+    path: &Path,
+    pins: &Pins,
+    authenticate: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<Vec<Recovery>> {
+    Store::inspect_existing(path,|s| {
+        let db=&s.connection;
+        let nonce:String=db.query_row("SELECT hex(randomblob(32))",[],|r|r.get(0))?;
+        let challenge=bytes(&(PROFILE,"discover",&pins.owner,&pins.producer,nonce))?;
+        let sig=authenticate(&challenge)?;
+        pins.threads.verify_strict(&challenge,&Signature::from_slice(&sig).map_err(|_|Denial::Unauthenticated)?).map_err(|_|Denial::Unauthenticated)?;
+        let mut statement=db.prepare("SELECT record_id FROM canonical_records WHERE kind='approval' ORDER BY record_id LIMIT 33")?;
+        let mut rows=statement.query([])?;
+        let mut views=Vec::new();
+        while let Some(row)=rows.next()?{
+            if views.len()==32{return Err(Denial::Unsupported)}
+            let id=RecordId::parse(Kind::Approval,&row.get::<_,String>(0)?).map_err(|_|Denial::Corrupt)?;
+            views.push(history(db,&id,pins)?.view.ok_or(Denial::Corrupt)?);
+        }
+        let count:i64=db.query_row("SELECT count(DISTINCT correlation_id) FROM audit_events WHERE event_code=?",[PROFILE],|r|r.get(0))?;
+        if usize::try_from(count).ok()!=Some(views.len()){return Err(Denial::Corrupt)}
+        Ok(views)
+    })?.ok_or(Denial::Missing)?
+}
