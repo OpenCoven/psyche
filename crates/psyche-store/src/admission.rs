@@ -483,6 +483,9 @@ fn check_approval_consumption(
     )
 }
 
+pub(crate) const OWNER_PROFILE: &str = "psyche.experimental.owner-answer.v1";
+pub(crate) const OWNER_STORE: &str = "psyche.experimental.owner-store.v1";
+
 /// A generic writer has no authenticated owner or current producer proof.
 /// Keep this guard active even in builds without the offline candidate.
 pub(crate) fn protect_owner_request(
@@ -491,7 +494,7 @@ pub(crate) fn protect_owner_request(
     kind: SchemaKind,
     record_id: &RecordId,
 ) -> Result<(), StoreError> {
-    let protected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE event_code='psyche.experimental.owner-answer.v1' AND correlation_id=?)",[request.as_str()],|row|row.get(0))?;
+    let protected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE event_code=? OR (event_code=? AND correlation_id=?))",[OWNER_STORE, OWNER_PROFILE, request.as_str()],|row|row.get(0))?;
     if protected {
         return Err(StoreError::AdmissionDenied {
             kind,
@@ -507,6 +510,14 @@ pub(crate) fn guard_generic_response(
     tx: &Transaction<'_>,
     document: &CanonicalDocument,
 ) -> Result<(), StoreError> {
+    if let CanonicalDocument::Approval(request) = document {
+        protect_owner_request(
+            tx,
+            &request.approval_id,
+            SchemaKind::Approval,
+            &request.approval_id,
+        )?;
+    }
     if let CanonicalDocument::ApprovalResponse(response) = document {
         protect_owner_request(
             tx,

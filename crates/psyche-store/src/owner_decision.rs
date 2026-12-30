@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use time::OffsetDateTime;
 
-pub const PROFILE: &str = "psyche.experimental.owner-answer.v1";
+pub const PROFILE: &str = admission::OWNER_PROFILE;
+const CAPACITY: u16 = 32;
 const LIMIT: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,12 +102,17 @@ pub enum Denial {
     Stale,
     Missing,
     Corrupt,
+    Policy,
     Unavailable,
 }
 type Result<T> = std::result::Result<T, Denial>;
 impl From<StoreError> for Denial {
-    fn from(_: StoreError) -> Self {
-        Self::Unavailable
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::AdmissionDenied { .. } => Self::Policy,
+            StoreError::DatabaseCorruption => Self::Corrupt,
+            _ => Self::Unavailable,
+        }
     }
 }
 impl From<rusqlite::Error> for Denial {
@@ -250,10 +256,12 @@ struct History {
 impl History {
     fn apply(&mut self, p: &Packet) -> Result<()> {
         let reference = hash(p)?;
-        if self.last.is_some_and(|at| p.at < at) {
+        // A delayed producer revocation narrows authority regardless of another
+        // signer's clock. Preserve the high-water mark for all other facts.
+        if !matches!(p.fact, Fact::Revoke { .. }) && self.last.is_some_and(|at| p.at < at) {
             return Err(Denial::Stale);
         }
-        self.last = Some(p.at);
+        self.last = Some(self.last.map_or(p.at, |at| at.max(p.at)));
         if let Fact::Request { proposal: q } = &p.fact {
             if self.view.is_some() {
                 return Err(Denial::Conflict);
@@ -488,6 +496,67 @@ fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
     Ok(state)
 }
 
+fn domain(pins: &Pins) -> Result<Hash> {
+    hash(&(
+        admission::OWNER_STORE,
+        &pins.owner,
+        &pins.producer,
+        [
+            pins.identity,
+            pins.threads,
+            pins.coven,
+            pins.measurement,
+            pins.reviewer,
+        ]
+        .map(|k| k.to_bytes()),
+    ))
+}
+
+/// Create a new, dedicated adjunct. Never mark an existing database, even an empty one.
+/// An interrupted initialization leaves an unusable file for explicit inspection.
+pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
+    let (_, state) = crate::connection::prepare(path)?;
+    if state != crate::connection::DatabaseFileState::Created {
+        return Err(Denial::Conflict);
+    }
+    let mut store = Store::open(path)?;
+    let tx = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM audit_events UNION ALL SELECT 1 FROM canonical_records)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Denial::Conflict);
+    }
+    let created = OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| Denial::Unavailable)?;
+    tx.execute(
+        "INSERT INTO audit_events(event_code,correlation_id,public_details_json,created_at)
+         VALUES(?,?,?,?)",
+        params![
+            admission::OWNER_STORE,
+            domain(pins)?.as_str(),
+            b"{}".as_slice(),
+            created
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn dedicated(db: &Connection, pins: &Pins) -> Result<()> {
+    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE sequence=1 AND event_code=? AND correlation_id=? AND public_details_json=?)",
+        params![admission::OWNER_STORE,domain(pins)?.as_str(),b"{}".as_slice()],|r|r.get(0))?;
+    if valid {
+        Ok(())
+    } else {
+        Err(Denial::Unsupported)
+    }
+}
+
 pub fn recover(path: &Path, id: &RecordId, pins: &Pins) -> Result<Recovery> {
     Store::inspect_existing(path, |s| history(&s.connection, id, pins))?
         .ok_or(Denial::Missing)??
@@ -510,7 +579,7 @@ pub fn admit(
     pins: &Pins,
     current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
 ) -> Result<Outcome> {
-    admit_inner(path, raw, pins, current, |_| {})
+    admit_inner(path, raw, pins, current, |_| {}, OffsetDateTime::now_utc)
 }
 
 #[cfg(feature = "test-fault-injection")]
@@ -522,11 +591,30 @@ pub fn interrupted(
     current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
     point: &str,
 ) -> Result<Outcome> {
-    admit_inner(path, raw, pins, current, |stage| {
-        if stage == point {
-            std::process::exit(86)
-        }
-    })
+    admit_inner(
+        path,
+        raw,
+        pins,
+        current,
+        |stage| {
+            if stage == point {
+                std::process::exit(86)
+            }
+        },
+        OffsetDateTime::now_utc,
+    )
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[doc(hidden)]
+pub fn test_clock(
+    path: &Path,
+    raw: &[u8],
+    pins: &Pins,
+    current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
+    clock: impl Fn() -> OffsetDateTime,
+) -> Result<Outcome> {
+    admit_inner(path, raw, pins, current, |_| {}, clock)
 }
 
 fn admit_inner(
@@ -535,16 +623,19 @@ fn admit_inner(
     pins: &Pins,
     current: impl FnOnce(&[u8]) -> Result<Vec<Vec<u8>>>,
     checkpoint: impl Fn(&str),
+    clock: impl Fn() -> OffsetDateTime,
 ) -> Result<Outcome> {
     checkpoint("before_auth");
     let p = Packet::decode(raw, pins)?;
     checkpoint("authenticated");
+    Store::inspect_existing(path, |s| dedicated(&s.connection, pins))?.ok_or(Denial::Missing)??;
     let mut store = Store::open(path)?;
     checkpoint("before_lock");
     let tx = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     checkpoint("locked");
+    dedicated(&tx, pins)?;
     let mut state = history(&tx, &p.approval, pins)?;
     let original = hash(&p)?;
     if let Some(v) = &state.view {
@@ -567,10 +658,20 @@ fn admit_inner(
             return Err(Denial::Conflict);
         }
     }
+    if state.view.is_none() && matches!(p.fact, Fact::Request { .. }) {
+        let count: u16 = tx.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM canonical_records WHERE kind='approval' LIMIT ?)",
+            [CAPACITY],
+            |r| r.get(0),
+        )?;
+        if count >= CAPACITY {
+            return Err(Denial::Unsupported);
+        }
+    }
     let before = state.documents.len();
     state.apply(&p)?;
     let mut recovery = state.view.ok_or(Denial::Missing)?;
-    let now = OffsetDateTime::now_utc();
+    let now = clock();
     if p.at > now.unix_timestamp() {
         return Err(Denial::Stale);
     }
@@ -584,9 +685,7 @@ fn admit_inner(
         evidence.current = current(&evidence.challenge(&recovery.request)?)?;
     }
     evidence.verify(&mut recovery, pins)?;
-    if needs_current(&p.fact)
-        && OffsetDateTime::now_utc().unix_timestamp() >= recovery.proposal.expires
-    {
+    if needs_current(&p.fact) && clock().unix_timestamp() >= recovery.proposal.expires {
         return Err(Denial::Stale);
     }
     if let Some(doc) = state.documents.get(before) {
@@ -626,11 +725,11 @@ pub fn discover(
         let challenge=bytes(&(PROFILE,"discover",&pins.owner,&pins.producer,nonce))?;
         let sig=authenticate(&challenge)?;
         pins.threads.verify_strict(&challenge,&Signature::from_slice(&sig).map_err(|_|Denial::Unauthenticated)?).map_err(|_|Denial::Unauthenticated)?;
-        let mut statement=db.prepare("SELECT record_id FROM canonical_records WHERE kind='approval' ORDER BY record_id LIMIT 33")?;
-        let mut rows=statement.query([])?;
+        let mut statement=db.prepare("SELECT record_id FROM canonical_records WHERE kind='approval' ORDER BY record_id LIMIT ?")?;
+        let mut rows=statement.query([CAPACITY+1])?;
         let mut views=Vec::new();
         while let Some(row)=rows.next()?{
-            if views.len()==32{return Err(Denial::Unsupported)}
+            if views.len()==usize::from(CAPACITY){return Err(Denial::Unsupported)}
             let id=RecordId::parse(Kind::Approval,&row.get::<_,String>(0)?).map_err(|_|Denial::Corrupt)?;
             views.push(history(db,&id,pins)?.view.ok_or(Denial::Corrupt)?);
         }

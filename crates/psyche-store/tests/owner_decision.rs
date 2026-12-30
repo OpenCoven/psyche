@@ -58,6 +58,9 @@ fn proposal(i: u8) -> Proposal {
     }
 }
 fn packet(q: &Proposal, fact: Fact) -> Packet {
+    dated(q, fact, 1_700_000_000)
+}
+fn dated(q: &Proposal, fact: Fact, at: i64) -> Packet {
     let roles = &[
         "identity",
         "threads",
@@ -74,7 +77,7 @@ fn packet(q: &Proposal, fact: Fact) -> Packet {
     let mut p = Packet {
         profile: PROFILE.into(),
         approval: q.approval().unwrap(),
-        at: 1_700_000_000,
+        at,
         fact,
         signatures: vec![],
     };
@@ -147,6 +150,7 @@ fn counts(db: &Path) -> [u64; 3] {
 fn original_survives_lost_reply_and_revocation() {
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     let [r, a, d, c, ack, revoke] = packets(1);
     assert_eq!(recover(db, &r.approval, &pins()), Err(Denial::Missing));
     send(db, &r).unwrap();
@@ -178,6 +182,7 @@ fn original_survives_lost_reply_and_revocation() {
 fn substitution_and_one_use() {
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     let [r, a, _, c, _, _] = packets(1);
     let q = proposal(1);
     send(db, &r).unwrap();
@@ -277,6 +282,7 @@ fn race(db: &Path, jobs: &[(u8, u8)]) -> Vec<String> {
 fn cold_process_cohort() {
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     for i in 1..=3 {
         send(db, &packets(i)[0]).unwrap();
     }
@@ -326,6 +332,7 @@ fn vectors() {
     missing.signatures.pop();
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     for p in [&r, &a, &c] {
         send(db, p).unwrap();
     }
@@ -365,6 +372,7 @@ fn refusal_withdrawal_and_invalid_current_proof() {
     for decision in [Denied, Withdrawn] {
         let root = tempfile::tempdir().unwrap();
         let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
         let [r, _, _, _, _, _] = packets(1);
         let q = proposal(1);
         send(db, &r).unwrap();
@@ -399,6 +407,7 @@ fn generic_bypass_and_truncated_history() {
     use psyche_core::contracts::CanonicalDocument as Doc;
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     let [r, a, _, c, _, _] = packets(1);
     send(db, &r).unwrap();
     send(db, &a).unwrap();
@@ -424,8 +433,11 @@ fn generic_bypass_and_truncated_history() {
     drop(s);
     send(db, &c).unwrap();
     let conn = rusqlite::Connection::open(db).unwrap();
-    conn.execute("DELETE FROM audit_events WHERE sequence=3", [])
-        .unwrap();
+    conn.execute(
+        "DELETE FROM audit_events WHERE sequence=(SELECT MAX(sequence) FROM audit_events)",
+        [],
+    )
+    .unwrap();
     assert_eq!(recover(db, &r.approval, &pins()), Err(Denial::Corrupt));
     assert_eq!(send(db, &c), Err(Denial::Corrupt));
 }
@@ -445,6 +457,7 @@ fn crash_matrix() {
         ] {
             let root = tempfile::tempdir().unwrap();
             let db = &root.path().join("private/state");
+            initialize(db, &pins()).unwrap();
             let ps = packets(1);
             if n > 0 {
                 send(db, &ps[0]).unwrap();
@@ -491,6 +504,7 @@ fn crash_matrix() {
 fn closed_profile_and_context_mutations() {
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     let [r, a, _, _, _, _] = packets(1);
     send(db, &r).unwrap();
     assert_eq!(
@@ -574,6 +588,7 @@ fn closed_profile_and_context_mutations() {
 fn restore_keeps_one_use_and_cannot_infer_live_permission() {
     let root = tempfile::tempdir().unwrap();
     let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
     let [r, a, _, c, _, _] = packets(1);
     send(db, &r).unwrap();
     send(db, &a).unwrap();
@@ -697,6 +712,7 @@ fn interrupted_host_and_settlement() {
         let root = tempfile::tempdir().unwrap();
         let dir = &root.path().join("private");
         let db = &dir.join("owner");
+        initialize(db, &pins()).unwrap();
         let [r, a, _, _, _, _] = packets(1);
         send(db, &r).unwrap();
         send(db, &a).unwrap();
@@ -737,4 +753,159 @@ fn interrupted_host_and_settlement() {
         }
     }
     println!("interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1");
+}
+
+#[test]
+fn delayed_revocation_preserves_prior_ack_or_use() {
+    for n in [3, 4] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let ps = packets(1);
+        let q = proposal(1);
+        send(db, &ps[0]).unwrap();
+        send(db, &ps[1]).unwrap();
+        send(db, &dated(&q, ps[n].fact.clone(), ps[n].at + 2)).unwrap();
+        let revoke = dated(&q, ps[5].fact.clone(), ps[5].at + 1);
+        assert!(!send(db, &revoke).unwrap().replay);
+        assert!(send(db, &revoke).unwrap().replay);
+        let view = recover(db, &ps[0].approval, &pins()).unwrap();
+        assert_eq!(view.revoked, Some(digest(&revoke).unwrap()));
+        assert_eq!(view.consumed.is_some(), n == 3);
+        assert_eq!(view.acknowledged.is_some(), n == 4);
+        assert_eq!(
+            send(db, &dated(&q, ps[3].fact.clone(), ps[3].at + 3)),
+            Err(Denial::Stale)
+        );
+    }
+}
+#[test]
+fn discovery_capacity_is_atomic_and_replays_survive() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    for i in 1..=32 {
+        send(db, &packets(i)[0]).unwrap();
+    }
+    assert_eq!(send(db, &packets(33)[0]), Err(Denial::Unsupported));
+    assert!(send(db, &packets(1)[0]).unwrap().replay);
+    assert_eq!(
+        discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec()))
+            .unwrap()
+            .len(),
+        32
+    );
+    assert_eq!(counts(db), [32, 0, 0]);
+}
+#[test]
+fn dedicated_store_only() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let r = &packets(1)[0];
+    assert_eq!(send(db, r), Err(Denial::Missing));
+    assert!(!db.exists());
+    drop(Store::open(db).unwrap());
+    assert_eq!(send(db, r), Err(Denial::Unsupported));
+    assert_eq!(initialize(db, &pins()), Err(Denial::Conflict));
+    let adjunct = db.with_file_name("managed");
+    initialize(&adjunct, &pins()).unwrap();
+    assert_eq!(initialize(&adjunct, &pins()), Err(Denial::Conflict));
+    let mut foreign = pins();
+    foreign.reviewer = key(8).verifying_key();
+    assert_eq!(
+        admit(&adjunct, &raw(r), &foreign, current),
+        Err(Denial::Unauthenticated)
+    );
+    let other = packets(2);
+    let mut generic = Store::open(&adjunct).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../profiles/owner-answer/vectors.json"
+    ))
+    .unwrap();
+    let error = generic
+        .ingest(&canonical_bytes(&v["records"][0]).unwrap())
+        .unwrap_err();
+    assert_eq!(Denial::from(error), Denial::Policy);
+    assert_eq!(counts(&adjunct), [0, 0, 0]);
+    send(&adjunct, &other[0]).unwrap();
+    assert_eq!(
+        admit(&adjunct, &raw(&other[1]), &foreign, current),
+        Err(Denial::Unsupported)
+    );
+}
+
+#[test]
+fn discovery_uses_one_snapshot_across_a_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    send(db, &ps[0]).unwrap();
+    let prior = discover(db, &pins(), |msg| {
+        std::thread::scope(|s| {
+            s.spawn(|| send(db, &ps[1])).join().unwrap().unwrap();
+        });
+        Ok(key(2).sign(msg).to_bytes().to_vec())
+    })
+    .unwrap();
+    assert_eq!(prior.len(), 1);
+    assert_eq!(prior[0].answer, None);
+    assert_eq!(
+        recover(db, &ps[0].approval, &pins()).unwrap().decision,
+        Some(Approved)
+    );
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn expires_while_signing_then_records_only_expired() {
+    use time::OffsetDateTime;
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let q = proposal(1);
+    let ps = packets(1);
+    send(db, &ps[0]).unwrap();
+    let now = std::cell::Cell::new(q.expires - 1);
+    let clock = || OffsetDateTime::from_unix_timestamp(now.get()).unwrap();
+    let result = test_clock(
+        db,
+        &raw(&ps[1]),
+        &pins(),
+        |msg| {
+            now.set(q.expires);
+            current(msg)
+        },
+        clock,
+    );
+    assert_eq!(result, Err(Denial::Stale));
+    assert_eq!(counts(db), [1, 0, 0]);
+    let expired = dated(
+        &q,
+        Fact::Answer {
+            request: digest(&ps[0]).unwrap(),
+            owner: q.owner.clone(),
+            decision: Expired,
+        },
+        q.expires,
+    );
+    let outcome = test_clock(
+        db,
+        &raw(&expired),
+        &pins(),
+        |_| panic!("expiry never grants authority"),
+        clock,
+    )
+    .unwrap();
+    assert_eq!(outcome.recovery.decision, Some(Expired));
+    assert!(
+        test_clock(db, &raw(&expired), &pins(), |_| panic!(), clock)
+            .unwrap()
+            .replay
+    );
+    assert_eq!(
+        recover(db, &ps[0].approval, &pins()).unwrap().decision,
+        Some(Expired)
+    );
+    assert_eq!(counts(db), [1, 1, 0]);
 }
