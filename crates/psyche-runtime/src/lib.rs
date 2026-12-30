@@ -1,6 +1,7 @@
 //! Composition root. Owns the daemon lifecycle and the only shutdown path.
 
 pub mod finite;
+pub mod impact;
 pub mod receipt_verification;
 pub mod rehearsal;
 

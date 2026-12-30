@@ -254,6 +254,10 @@ The historical reader in `crates/psyche-runtime/src/rehearsal/readback.rs` reuse
 
 `crates/psyche-runtime/src/finite/subject.rs` verifies the optional owner mapping in [protocol ownership](PROTOCOL-OWNERSHIP.md#repeated-finite-checks-under-one-accepted-identity). The authenticated fields come from `crates/psyche-coven/src/automation/terminal.rs`. See `crates/psyche-runtime/tests/finite.rs` for intent correlation and `crates/psyche-cli/tests/unix/checker_finite.rs` for fresh embodiments and ordered restoration.
 
+## Declared dependency impact
+
+[Bounded read-only impact projection](DECLARED-IMPACT.md) lives in `crates/psyche-runtime/src/impact.rs` :: `identify_affected`, `inspect_affected`, `Request`, `Scope`, `Projection`, `Coverage`, `Priority`, `Refusal`, `MAX_VISIBLE_NODES`, `MAX_EDGES`, `MAX_TRANSITIONS`, `MAX_DEPTH`. Privacy, scope, cycle, priority, limit, v1 refusal and independent all-pairs ground-truth tests live in `crates/psyche-runtime/tests/impact.rs` :: `restricted_hidden_intermediates_and_absent_paths_are_indistinguishable_after_reopen`, `scope_mismatches_reject_before_traversal_for_graph_principal_familiar_and_revisions`, `six_item_fixture_cycles_shared_descendants_priority_and_captured_copy_distinction`, `exact_node_edge_and_depth_limits_pass_and_excess_inputs_are_refused`, `missing_store_and_v1_store_fail_closed_without_creating_or_migrating`, `independent_all_pairs_ground_truth_matches_across_deterministic_seeds_and_scopes`.
+
 ## Authenticated automation restart
 
 `crates/psyche-coven/src/automation/` verifies Coven's invocation, execution binding and terminal receipt with the owner-provisioned Ed25519 pin and five embedded producer schemas. `crates/psyche-store/src/automation.rs` owns reservations, terminal evidence and the independent host observation ledger. `crates/psyche-runtime/src/automation.rs` composes those boundaries and performs the one read-only digest. The normal operator entry point is `psyche automation`. The shared immutable vector, source provenance, pin provisioning, crash controls and exact test commands are in the [operator profile](../profiles/authenticated-automation/README.md).
