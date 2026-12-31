@@ -527,26 +527,6 @@ fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
             return Err(Denial::Corrupt);
         }
     }
-    // Detect missing packets, stray alternate responses and unsupported legacy rows.
-    for (kind, expected) in [
-        ("approval", state.view.is_some()),
-        (
-            "approval_response",
-            state.view.as_ref().is_some_and(|v| v.answer.is_some()),
-        ),
-        (
-            "approval_consumption",
-            state.view.as_ref().is_some_and(|v| v.consumed.is_some()),
-        ),
-    ] {
-        let count:i64=db.query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM canonical_records
-             WHERE kind=? AND json_extract(CAST(canonical_json AS TEXT),'$.approval_id')=? LIMIT 2)",
-            params![kind,id.as_str()],|r|r.get(0))?;
-        if count != i64::from(expected) {
-            return Err(Denial::Corrupt);
-        }
-    }
     Ok(state)
 }
 
@@ -620,6 +600,35 @@ fn initialize_inner(path: &Path, pins: &Pins, checkpoint: impl Fn(&str)) -> Resu
     Ok(())
 }
 
+// Match all canonical approval rows against a bounded inventory, including
+// responses and consumptions whose parent request has disappeared. Full
+// document/signature verification remains in history() for each returned ID.
+fn match_documents(
+    db: &Connection,
+    mut expected: std::collections::BTreeSet<(String, String)>,
+) -> Result<()> {
+    let mut stmt=db.prepare(
+        "SELECT kind, CASE WHEN length(canonical_json)<=8192 THEN
+             CASE WHEN json_valid(CAST(canonical_json AS TEXT)) THEN
+               json_extract(CAST(canonical_json AS TEXT),'$.approval_id')
+             END END
+         FROM canonical_records WHERE kind IN ('approval','approval_response','approval_consumption')
+         LIMIT ?"
+    )?;
+    let mut rows = stmt.query([3 * CAPACITY + 1])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let approval: String = row.get(1).map_err(|_| Denial::Corrupt)?;
+        if !expected.remove(&(kind, approval)) {
+            return Err(Denial::Corrupt);
+        }
+    }
+    if !expected.is_empty() {
+        return Err(Denial::Corrupt);
+    }
+    Ok(())
+}
+
 // A removed trailing revocation has no matching canonical document. Check
 // SQLite's transactional high water as well as the retained event routing.
 // This cannot distinguish a consistent old backup from the latest database.
@@ -627,14 +636,16 @@ fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
     pins.checked_roles()?;
     const MAX_EVENTS: u16 = 1 + 5 * CAPACITY;
     let mut stmt = db.prepare(
-        "SELECT sequence, event_code,
-           CASE WHEN event_code=? THEN correlation_id=? AND public_details_json=?
-                WHEN event_code=? AND length(public_details_json)<=12288 THEN
+        "SELECT sequence, event_code=?1, event_code=?4,
+           CASE WHEN event_code=?1 AND correlation_id=?2 AND public_details_json=?3 THEN 'marker'
+                WHEN event_code=?4 AND length(public_details_json)<=12288 THEN
                   CASE WHEN json_valid(CAST(public_details_json AS TEXT)) THEN
-                    correlation_id=json_extract(CAST(public_details_json AS TEXT),'$.packet.approval')
+                    CASE WHEN correlation_id=json_extract(CAST(public_details_json AS TEXT),'$.packet.approval')
+                         THEN json_extract(CAST(public_details_json AS TEXT),'$.packet.fact.kind')
+                    END
                   END
-           END
-         FROM audit_events ORDER BY sequence LIMIT ?",
+           END, CASE WHEN length(correlation_id)<=96 THEN correlation_id END
+         FROM audit_events ORDER BY sequence LIMIT ?5",
     )?;
     let mut rows = stmt.query(params![
         admission::OWNER_STORE,
@@ -644,20 +655,40 @@ fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
         MAX_EVENTS + 1
     ])?;
     let mut count = 0;
+    let mut requests = std::collections::BTreeSet::new();
+    let mut expected = std::collections::BTreeSet::new();
     while let Some(row) = rows.next()? {
         count += 1;
         if count > MAX_EVENTS || row.get::<_, i64>(0)? != i64::from(count) {
             return Err(Denial::Corrupt);
         }
-        let code: String = row.get(1)?;
-        let valid = row.get::<_, Option<bool>>(2)? == Some(true);
-        if count == 1 && code == admission::OWNER_STORE {
-            if !valid {
+        let marker: bool = row.get(1)?;
+        let profile: bool = row.get(2)?;
+        let fact: Option<String> = row.get(3).map_err(|_| Denial::Corrupt)?;
+        if count == 1 && marker {
+            if fact.as_deref() != Some("marker") {
                 return Err(Denial::Unsupported);
             }
-        } else if count == 1 && (!allow_legacy || code != PROFILE) {
+            continue;
+        }
+        if count == 1 && (!allow_legacy || !profile) {
             return Err(Denial::Unsupported);
-        } else if code != PROFILE || !valid {
+        }
+        let approval: String = row.get(4).map_err(|_| Denial::Corrupt)?;
+        let kind = match fact.as_deref() {
+            Some("request") => {
+                if !requests.insert(approval.clone()) || requests.len() > usize::from(CAPACITY) {
+                    return Err(Denial::Corrupt);
+                }
+                "approval"
+            }
+            _ if !requests.contains(&approval) => return Err(Denial::Corrupt),
+            Some("answer") => "approval_response",
+            Some("consume") => "approval_consumption",
+            Some("acknowledge" | "revoke") => continue,
+            _ => return Err(Denial::Corrupt),
+        };
+        if !expected.insert((kind.to_owned(), approval)) {
             return Err(Denial::Corrupt);
         }
     }
@@ -672,7 +703,7 @@ fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
     if entries != 1 || last != Some(i64::from(count)) {
         return Err(Denial::Corrupt);
     }
-    Ok(())
+    match_documents(db, expected)
 }
 
 fn read_history(path: &Path, id: &RecordId, pins: &Pins) -> Result<History> {

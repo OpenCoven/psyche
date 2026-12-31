@@ -1686,3 +1686,33 @@ fn retained_snapshots_require_the_original_domain_and_an_independent_fence() {
         assert_eq!(counts(db), [1, 1, u64::from(advance == 3)]);
     }
 }
+
+#[test]
+fn discovery_never_hides_orphaned_canonical_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let origin = &root.path().join("private/origin");
+    initialize(origin, &pins()).unwrap();
+    let ps = packets(2);
+    for i in [0, 1, 3] {
+        send(origin, &ps[i]).unwrap();
+    }
+    for kind in ["approval_response", "approval_consumption"] {
+        let db = &origin.with_file_name(kind);
+        initialize(db, &pins()).unwrap();
+        let request = &packets(1)[0];
+        send(db, request).unwrap();
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute("ATTACH DATABASE ? AS prior", [origin.to_str().unwrap()])
+            .unwrap();
+        assert_eq!(conn.execute("INSERT INTO main.canonical_records SELECT * FROM prior.canonical_records WHERE kind=?",[kind]).unwrap(),1);
+        drop(conn);
+        let result = discover(db, &pins(), |msg| Ok(key(2).sign(msg).to_bytes().to_vec()));
+        assert_eq!(
+            result.map(|views| views.len()),
+            Err(Denial::Corrupt),
+            "{kind}"
+        );
+        assert_eq!(send(db, &ps[0]), Err(Denial::Corrupt));
+        assert_eq!(send(db, &packets(1)[1]), Err(Denial::Corrupt));
+    }
+}
