@@ -1610,3 +1610,79 @@ fn interrupted_initialization_never_reclaims_an_existing_path() {
         }
     }
 }
+
+#[test]
+fn retained_snapshots_require_the_original_domain_and_an_independent_fence() {
+    for advance in [3, 5] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let ps = packets(1);
+        send(db, &ps[0]).unwrap();
+        let original = send(db, &ps[1]).unwrap();
+        let snapshot = db.with_file_name("restored");
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute("VACUUM INTO ?1", [snapshot.to_str().unwrap()])
+            .unwrap();
+        let mut proofs = None;
+        admit(db, &raw(&ps[advance]), &pins(), |message| {
+            let signed = current(message)?;
+            proofs = Some(signed.clone());
+            Ok(signed)
+        })
+        .unwrap();
+        let historical = explanation::inspect(&snapshot, &ps[0].approval, &pins()).unwrap();
+        assert_eq!(historical.decision, original.recovery);
+        assert!(historical.decision.authorized_actions.is_empty());
+        assert!(
+            admit(&snapshot, &raw(&ps[1]), &pins(), |_| panic!())
+                .unwrap()
+                .replay
+        );
+        if let Some(old) = proofs {
+            assert_eq!(
+                admit(&snapshot, &raw(&ps[3]), &pins(), |_| Ok(old)),
+                Err(Denial::Unauthenticated)
+            );
+        }
+        // The original is a separate disposable stand-in for a producer's
+        // authoritative fence. The restored file alone cannot make this check.
+        let fenced = admit(&snapshot, &raw(&ps[3]), &pins(), |_| {
+            let authoritative = recover(db, &ps[0].approval, &pins())?;
+            assert_eq!(authoritative.request, historical.decision.request);
+            assert!(authoritative.consumed.is_some() || authoritative.revoked.is_some());
+            Err(Denial::Stale)
+        });
+        assert_eq!(fenced, Err(Denial::Stale));
+        for role in 0..5 {
+            let mut rotated = pins();
+            let key_slot = match role {
+                0 => &mut rotated.identity,
+                1 => &mut rotated.threads,
+                2 => &mut rotated.coven,
+                3 => &mut rotated.measurement,
+                _ => &mut rotated.reviewer,
+            };
+            *key_slot = key(7).verifying_key();
+            assert_eq!(
+                recover(&snapshot, &ps[0].approval, &rotated),
+                Err(Denial::Unsupported)
+            );
+            let session = if role == 1 { 7 } else { 2 };
+            assert_eq!(
+                discover(&snapshot, &rotated, |m| Ok(key(session)
+                    .sign(m)
+                    .to_bytes()
+                    .to_vec())),
+                Err(Denial::Unsupported)
+            );
+        }
+        assert_eq!(
+            explanation::inspect(&snapshot, &ps[0].approval, &pins()).unwrap(),
+            historical
+        );
+        assert_eq!(counts(&snapshot), [1, 1, 0]);
+        assert_eq!(counts(db), [1, 1, u64::from(advance == 3)]);
+    }
+}
