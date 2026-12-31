@@ -644,3 +644,39 @@ fn a_verified_stop_terminates_only_the_running_worker_it_names() {
     assert_eq!(first["status"], "indeterminate", "{first}");
     assert!(terminated_roles(&c.dir.path().join("data")).is_empty());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_queued_during_entry_commit_terminates_the_original_worker() {
+    let (_, verifier) = installed_workers();
+    let mut c = Case::new();
+    let enrollment = enroll(&c, ORIGINAL_KEY, &fault_worker(), verifier);
+    let mut packet = pair_packet(&c, enrollment);
+    packet["request"]["text"] = json!("diagnostic fault:hang");
+    packet_sign(&mut packet);
+    c.receipt["packet"] = packet.clone();
+    let file = c.file("packet.json", &packet);
+    let gate = c.dir.path().join("gate");
+    fs::create_dir(&gate).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config: Value = toml::from_str(&fs::read_to_string(&c.config).unwrap()).unwrap();
+    config["extensions"][ORIGINAL_KEY]["qualificationGate"] =
+        json!({"directory": gate.canonicalize().unwrap(), "point": "digest-entered"});
+    fs::write(&c.config, toml::to_string(&config).unwrap()).unwrap();
+    c.stops.set([StopLine::Valid, StopLine::None]);
+    let child = c.spawn("adopt", Some(&file));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.join("digest-entered.reached").exists() {
+        assert!(Instant::now() < deadline, "entry checkpoint missing");
+        thread::sleep(Duration::from_millis(5));
+    }
+    fs::write(gate.join("digest-entered.release"), b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(report(output)["status"], "worker_terminated");
+    assert_eq!(pair_count(&c, None)["counts"], json!([1, 0]));
+    assert_eq!(terminated_roles(&c.dir.path().join("data")).len(), 1);
+    assert!(retained_roles(&c.dir.path().join("data")).is_empty());
+    assert_eq!(c.call("lookup", Some(&file))["status"], "worker_terminated");
+}

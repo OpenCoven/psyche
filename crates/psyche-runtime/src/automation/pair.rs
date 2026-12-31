@@ -286,6 +286,13 @@ fn conduct<T>(
         if !fresh() {
             return Err(Error::Disabled);
         }
+        // A stop may arrive while entry is being committed. Observe it before the
+        // worker receives input so this boundary cannot start an avoidable effect.
+        if let Some(watch) = watch.as_mut()
+            && let Some(stop) = watch()?
+        {
+            return stop_worker(&mut child, state, &stop);
+        }
         let mut bytes = Vec::new();
         io_wire::write_frame(&mut bytes, input).map_err(|_| Error::Host)?;
         thread::spawn(move || {
@@ -311,15 +318,7 @@ fn conduct<T>(
                     let Some(stop) = watch()? else {
                         continue;
                     };
-                    child.kill().map_err(|_| Error::Host)?;
-                    let status = child.wait().map_err(|_| Error::Host)?;
-                    let observation = canonical_bytes(&json!({
-                        "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(&stop).as_str(),
-                        "exitCode": status.code(),
-                        "signal": signal(status),
-                    }))
-                    .map_err(|_| Error::Host)?;
-                    return Ok(Conversation::Terminated(state, observation));
+                    return stop_worker(&mut child, state, &stop);
                 }
                 Err(_) => return Err(Error::Host),
             }
@@ -346,6 +345,22 @@ fn conduct<T>(
     }
     let _ = child.wait();
     attempt
+}
+
+fn stop_worker<T>(
+    child: &mut std::process::Child,
+    state: T,
+    stop: &[u8],
+) -> Result<Conversation<T>, Error> {
+    child.kill().map_err(|_| Error::Host)?;
+    let status = child.wait().map_err(|_| Error::Host)?;
+    let observation = canonical_bytes(&json!({
+        "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(stop).as_str(),
+        "exitCode": status.code(),
+        "signal": signal(status),
+    }))
+    .map_err(|_| Error::Host)?;
+    Ok(Conversation::Terminated(state, observation))
 }
 
 /// The live producer and the admitted worker it may stop.
