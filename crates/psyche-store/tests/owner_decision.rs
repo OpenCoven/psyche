@@ -1465,3 +1465,98 @@ fn conflicting_reservation_cannot_be_reported_as_an_unavailable_store() {
     assert_eq!(inspect(), Err(Denial::Corrupt));
     assert_eq!(counts(db), [1, 1, 1]);
 }
+
+#[test]
+fn bounded_discovery_reports_size_and_preserves_capacity() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    for i in 1..=32 {
+        send(db, &packets(i)[0]).unwrap();
+        if [1, 16, 32].contains(&i) {
+            let started = std::time::Instant::now();
+            let views = discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())).unwrap();
+            let micros = started.elapsed().as_micros();
+            let size = serde_json::to_vec(&views).unwrap().len();
+            assert_eq!(views.len(), usize::from(i));
+            assert!(views.iter().all(|v| v.authorized_actions.is_empty()));
+            assert!(size <= usize::from(i) * 8192);
+            println!("discovery requests={i} bytes={size} micros={micros}");
+        }
+    }
+}
+
+#[test]
+fn final_slot_and_all_retained_decisions_survive_competing_writers() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    for i in 1..=31 {
+        send(db, &packets(i)[0]).unwrap();
+    }
+    let barrier = &std::sync::Barrier::new(3);
+    let proposals = std::thread::scope(|scope| {
+        let write = |i| {
+            barrier.wait();
+            send(db, &packets(i)[0])
+        };
+        let left = scope.spawn(move || write(32));
+        let right = scope.spawn(move || write(33));
+        barrier.wait();
+        let views = discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())).unwrap();
+        assert!((31..=32).contains(&views.len()));
+        assert!(views.iter().all(|v| v.answer.is_none()));
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    let (winner, loser) = match proposals {
+        [Ok(result), Err(Denial::Unsupported)] if !result.replay => (32, 33),
+        [Err(Denial::Unsupported), Ok(result)] if !result.replay => (33, 32),
+        other => panic!("expected exactly one final request, got {other:?}"),
+    };
+    assert_eq!(
+        recover(db, &packets(loser)[0].approval, &pins()),
+        Err(Denial::Missing)
+    );
+    for i in (1..=31).chain([winner]) {
+        let ps = packets(i);
+        for j in [1, 3, 5, 4] {
+            assert!(!send(db, &ps[j]).unwrap().replay);
+        }
+    }
+    assert_eq!(counts(db), [32, 32, 32]);
+    assert_eq!(send(db, &packets(loser)[0]), Err(Denial::Unsupported));
+    let started = std::time::Instant::now();
+    let views = discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())).unwrap();
+    let micros = started.elapsed().as_micros();
+    assert_eq!(views.len(), 32);
+    let size = serde_json::to_vec(&views).unwrap().len();
+    assert!(size <= 32 * 8192);
+    for v in &views {
+        assert!(v.consumed.is_some() && v.revoked.is_some() && v.acknowledged.is_some());
+        assert!(v.authorized_actions.is_empty());
+    }
+    for p in packets(winner) {
+        let result = admit(db, &raw(&p), &pins(), |_| {
+            panic!("replay cannot require fresh eligibility")
+        });
+        if matches!(
+            p.fact,
+            Fact::Answer {
+                decision: Denied,
+                ..
+            }
+        ) {
+            assert_eq!(result, Err(Denial::Conflict));
+        } else {
+            assert!(result.unwrap().replay);
+        }
+    }
+    let events: i64 = rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM audit_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 161);
+    println!(
+        "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events={events} bytes={size} micros={micros}"
+    );
+}
