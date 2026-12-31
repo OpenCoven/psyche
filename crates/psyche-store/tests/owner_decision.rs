@@ -909,3 +909,101 @@ fn expires_while_signing_then_records_only_expired() {
     );
     assert_eq!(counts(db), [1, 1, 0]);
 }
+
+#[test]
+fn acknowledgement_tracks_the_answer_even_after_newer_host_events() {
+    for later in [3, 5] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let q = proposal(1);
+        let ps = packets(1);
+        let t = ps[0].at;
+        send(db, &ps[0]).unwrap();
+        let response = dated(&q, ps[1].fact.clone(), t + 2);
+        send(db, &response).unwrap();
+        let answer = digest(&response).unwrap();
+        let ack = Fact::Acknowledge {
+            answer: answer.clone(),
+        };
+        let late = if later == 3 {
+            Fact::Consume {
+                answer,
+                attempt: q.attempt.clone(),
+                action: q.action.clone(),
+            }
+        } else {
+            ps[5].fact.clone()
+        };
+        send(db, &dated(&q, late, t + 6)).unwrap();
+        assert_eq!(send(db, &dated(&q, ack.clone(), t + 1)), Err(Denial::Stale));
+        let delayed = dated(&q, ack, t + 3);
+        assert!(!send(db, &delayed).unwrap().replay);
+        assert!(send(db, &delayed).unwrap().replay);
+        let view = recover(db, &ps[0].approval, &pins()).unwrap();
+        assert_eq!(view.acknowledged, Some(digest(&delayed).unwrap()));
+        assert_eq!(view.consumed.is_some(), later == 3);
+        assert_eq!(view.revoked.is_some(), later == 5);
+        assert!(view.authorized_actions.is_empty());
+    }
+}
+
+#[test]
+fn acknowledgement_cannot_advance_the_consumption_clock() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let q = proposal(1);
+    let ps = packets(1);
+    send(db, &ps[0]).unwrap();
+    send(db, &ps[1]).unwrap();
+    send(db, &dated(&q, ps[4].fact.clone(), ps[4].at + 10)).unwrap();
+    let usage = dated(&q, ps[3].fact.clone(), ps[3].at + 5);
+    assert!(!send(db, &usage).unwrap().replay);
+    assert!(send(db, &usage).unwrap().replay);
+    assert_eq!(counts(db), [1, 1, 1]);
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn wall_clock_regression_denies_new_authority_but_preserves_history() {
+    use time::OffsetDateTime;
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    let now = std::cell::Cell::new(ps[0].at + 100);
+    let clock = || OffsetDateTime::from_unix_timestamp(now.get()).unwrap();
+    test_clock(db, &raw(&ps[0]), &pins(), current, clock).unwrap();
+    assert_eq!(
+        test_clock(
+            db,
+            &raw(&ps[1]),
+            &pins(),
+            |m| {
+                now.set(now.get() - 1);
+                current(m)
+            },
+            clock
+        ),
+        Err(Denial::Stale)
+    );
+    assert_eq!(
+        test_clock(db, &raw(&ps[1]), &pins(), current, clock),
+        Err(Denial::Stale)
+    );
+    assert!(
+        test_clock(db, &raw(&ps[0]), &pins(), |_| panic!(), clock)
+            .unwrap()
+            .replay
+    );
+    now.set(ps[0].at + 101);
+    test_clock(db, &raw(&ps[1]), &pins(), current, clock).unwrap();
+    now.set(ps[0].at + 100);
+    assert_eq!(
+        test_clock(db, &raw(&ps[3]), &pins(), current, clock),
+        Err(Denial::Stale)
+    );
+    test_clock(db, &raw(&ps[5]), &pins(), |_| panic!(), clock).unwrap();
+    assert_eq!(counts(db), [1, 1, 0]);
+}

@@ -250,18 +250,24 @@ pub enum Unknown {
 #[derive(Default)]
 struct History {
     view: Option<Recovery>,
-    last: Option<i64>,
+    // Acknowledgement and use are independent children of the same answer.
+    prerequisite_at: Option<i64>,
+    latest_challenge: Option<i64>,
     documents: Vec<Doc>,
 }
 impl History {
     fn apply(&mut self, p: &Packet) -> Result<()> {
         let reference = hash(p)?;
-        // A delayed producer revocation narrows authority regardless of another
-        // signer's clock. Preserve the high-water mark for all other facts.
-        if !matches!(p.fact, Fact::Revoke { .. }) && self.last.is_some_and(|at| p.at < at) {
+        // Compare a signed event with its causal parent, never with an
+        // unrelated sibling. Revocation can only narrow future eligibility.
+        if !matches!(p.fact, Fact::Revoke { .. })
+            && self.prerequisite_at.is_some_and(|at| p.at < at)
+        {
             return Err(Denial::Stale);
         }
-        self.last = Some(self.last.map_or(p.at, |at| at.max(p.at)));
+        if matches!(p.fact, Fact::Request { .. } | Fact::Answer { .. }) {
+            self.prerequisite_at = Some(p.at);
+        }
         if let Fact::Request { proposal: q } = &p.fact {
             if self.view.is_some() {
                 return Err(Denial::Conflict);
@@ -465,6 +471,15 @@ fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
         }
         state.apply(&p)?;
         evidence.verify(state.view.as_mut().ok_or(Denial::Corrupt)?, pins)?;
+        // Historical readers retain verified facts even across an old clock
+        // rollback. Only a fresh eligibility check must meet the high water.
+        if needs_current(&p.fact) {
+            state.latest_challenge = Some(
+                state
+                    .latest_challenge
+                    .map_or(evidence.committed, |last| last.max(evidence.committed)),
+            );
+        }
     }
     for doc in &state.documents {
         let key = doc.persistable_record_id().ok_or(Denial::Corrupt)?;
@@ -682,11 +697,20 @@ fn admit_inner(
         current: vec![],
     };
     if needs_current(&p.fact) {
+        if state
+            .latest_challenge
+            .is_some_and(|at| evidence.committed < at)
+        {
+            return Err(Denial::Stale);
+        }
         evidence.current = current(&evidence.challenge(&recovery.request)?)?;
     }
     evidence.verify(&mut recovery, pins)?;
-    if needs_current(&p.fact) && clock().unix_timestamp() >= recovery.proposal.expires {
-        return Err(Denial::Stale);
+    if needs_current(&p.fact) {
+        let finished = clock();
+        if finished < now || finished.unix_timestamp() >= recovery.proposal.expires {
+            return Err(Denial::Stale);
+        }
     }
     if let Some(doc) = state.documents.get(before) {
         match doc {
