@@ -152,15 +152,7 @@ impl Proposal {
         ] {
             RecordId::parse(kind, key.as_str()).map_err(|_| Denial::WrongContext)?;
         }
-        for value in [&self.initiator, &self.owner, &self.producer] {
-            if !(1..=96).contains(&value.len())
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
-            {
-                return Err(Denial::Malformed);
-            }
-        }
+        principal(&self.initiator)?;
         if self.owner != pins.owner
             || self.producer != pins.producer
             || self.owner == self.producer
@@ -172,6 +164,41 @@ impl Proposal {
         Ok(())
     }
 }
+fn principal(value: &str) -> Result<()> {
+    if !(1..=96).contains(&value.len())
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+    {
+        return Err(Denial::Malformed);
+    }
+
+    Ok(())
+}
+
+impl Pins {
+    fn checked_roles(&self) -> Result<[(&'static str, VerifyingKey); 5]> {
+        principal(&self.owner)?;
+        principal(&self.producer)?;
+        if self.owner == self.producer {
+            return Err(Denial::WrongContext);
+        }
+        let roles = [
+            ("identity", self.identity),
+            ("threads", self.threads),
+            ("coven", self.coven),
+            ("measurement_passed", self.measurement),
+            ("independent_passed", self.reviewer),
+        ];
+        for (i, (_, key)) in roles.iter().enumerate() {
+            if key.is_weak() || roles[..i].iter().any(|(_, k)| k == key) {
+                return Err(Denial::Unauthenticated);
+            }
+        }
+        Ok(roles)
+    }
+}
+
 impl Packet {
     pub fn signing_bytes(&self, role: &str) -> Result<Vec<u8>> {
         bytes(&(&self.profile, role, &self.approval, self.at, &self.fact))
@@ -187,18 +214,7 @@ impl Packet {
         if bytes(&p)? != raw {
             return Err(Denial::Malformed);
         }
-        let roles = [
-            ("identity", pins.identity),
-            ("threads", pins.threads),
-            ("coven", pins.coven),
-            ("measurement_passed", pins.measurement),
-            ("independent_passed", pins.reviewer),
-        ];
-        for (i, (_, key)) in roles.iter().enumerate() {
-            if key.is_weak() || roles[..i].iter().any(|(_, k)| k == key) {
-                return Err(Denial::Unauthenticated);
-            }
-        }
+        let roles = pins.checked_roles()?;
         let required: &[usize] = match &p.fact {
             Fact::Request { proposal } => {
                 proposal.check(pins, &p.approval)?;
@@ -541,6 +557,7 @@ fn domain(pins: &Pins) -> Result<Hash> {
 /// Create a new, dedicated adjunct. Never mark an existing database, even an empty one.
 /// An interrupted initialization leaves an unusable file for explicit inspection.
 pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
+    pins.checked_roles()?;
     let (_, state) = crate::connection::prepare(path)?;
     if state != crate::connection::DatabaseFileState::Created {
         return Err(Denial::Conflict);
@@ -577,6 +594,7 @@ pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
 // SQLite's transactional high water as well as the retained event routing.
 // This cannot distinguish a consistent old backup from the latest database.
 fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
+    pins.checked_roles()?;
     const MAX_EVENTS: u16 = 1 + 5 * CAPACITY;
     let mut stmt = db.prepare(
         "SELECT sequence, event_code,
@@ -802,6 +820,7 @@ pub fn discover(
     pins: &Pins,
     authenticate: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<Vec<Recovery>> {
+    pins.checked_roles()?;
     Store::inspect_existing(path,|s| {
         let db=&s.connection;
         let nonce:String=db.query_row("SELECT hex(randomblob(32))",[],|r|r.get(0))?;

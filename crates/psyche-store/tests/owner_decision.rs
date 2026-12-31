@@ -1117,3 +1117,59 @@ fn unmarked_history_remains_read_only_under_the_original_keys() {
     );
     assert_eq!(send(db, &ps[1]), Err(Denial::Unsupported));
 }
+
+#[test]
+fn invalid_trust_roots_do_not_create_or_claim_an_adjunct() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let mut invalid = pins();
+    invalid.reviewer = invalid.measurement;
+    assert_eq!(initialize(db, &invalid), Err(Denial::Unauthenticated));
+    assert!(!db.exists());
+    let mut invalid = pins();
+    invalid.producer.clone_from(&invalid.owner);
+    assert_eq!(initialize(db, &invalid), Err(Denial::WrongContext));
+    assert!(!db.exists());
+    for name in ["".into(), "x".repeat(97), "user private".into()] {
+        let mut invalid = pins();
+        invalid.owner = name;
+        assert_eq!(initialize(db, &invalid), Err(Denial::Malformed));
+        assert!(!db.exists());
+    }
+    initialize(db, &pins()).unwrap();
+}
+
+#[test]
+fn competing_initializers_cannot_cross_owner_domains() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    let barrier = &std::sync::Barrier::new(6);
+    let results = std::thread::scope(|scope| {
+        let racers: Vec<_> = (0..6)
+            .map(|i| {
+                scope.spawn(move || {
+                    let mut p = pins();
+                    p.owner = format!("owner:{i}");
+                    barrier.wait();
+                    let result = initialize(db, &p);
+                    (p, result)
+                })
+            })
+            .collect();
+        racers
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|(_, r)| r.is_ok()).count(), 1);
+    for (p, r) in results {
+        let view = discover(db, &p, |m| Ok(key(2).sign(m).to_bytes().to_vec()));
+        if r.is_ok() {
+            assert_eq!(view, Ok(vec![]));
+        } else {
+            assert!(matches!(r, Err(Denial::Conflict | Denial::Unavailable)));
+            assert_eq!(view, Err(Denial::Unsupported));
+        }
+    }
+    assert_eq!(counts(db), [0, 0, 0]);
+}
