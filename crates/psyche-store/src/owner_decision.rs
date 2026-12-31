@@ -455,14 +455,25 @@ impl Evidence {
 fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
     let mut state = History::default();
     let mut stmt = db.prepare(
-        "SELECT CASE WHEN length(public_details_json)<=12288 THEN public_details_json END
+        "SELECT CASE WHEN length(public_details_json)<=12288 THEN public_details_json END, created_at
          FROM audit_events WHERE event_code=? AND correlation_id=? ORDER BY sequence LIMIT 6",
     )?;
     let mut rows = stmt.query(params![PROFILE, id.as_str()])?;
     while let Some(row) = rows.next()? {
-        let raw: Vec<u8> = row.get(0)?;
+        let raw: Vec<u8> = row.get::<_, Option<_>>(0)?.ok_or(Denial::Corrupt)?;
         let evidence: Evidence = serde_json::from_slice(&raw).map_err(|_| Denial::Corrupt)?;
-        if bytes(&evidence)? != raw {
+        let created: String = row.get(1)?;
+        let timestamp =
+            OffsetDateTime::parse(&created, &time::format_description::well_known::Rfc3339)
+                .map_err(|_| Denial::Corrupt)?;
+        if timestamp.unix_timestamp() != evidence.committed
+            || evidence.nonce.len() != 64
+            || !evidence
+                .nonce
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'A'..=b'F'))
+            || bytes(&evidence)? != raw
+        {
             return Err(Denial::Corrupt);
         }
         let p = Packet::decode(&bytes(&evidence.packet)?, pins)?;
@@ -562,21 +573,68 @@ pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
     Ok(())
 }
 
-fn dedicated(db: &Connection, pins: &Pins) -> Result<()> {
-    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE sequence=1 AND event_code=? AND correlation_id=? AND public_details_json=?)",
-        params![admission::OWNER_STORE,domain(pins)?.as_str(),b"{}".as_slice()],|r|r.get(0))?;
-    if valid {
-        Ok(())
-    } else {
-        Err(Denial::Unsupported)
+// A removed trailing revocation has no matching canonical document. Check
+// SQLite's transactional high water as well as the retained event routing.
+// This cannot distinguish a consistent old backup from the latest database.
+fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
+    const MAX_EVENTS: u16 = 1 + 5 * CAPACITY;
+    let mut stmt = db.prepare(
+        "SELECT sequence, event_code,
+           CASE WHEN event_code=? THEN correlation_id=? AND public_details_json=?
+                WHEN event_code=? AND length(public_details_json)<=12288 THEN
+                  CASE WHEN json_valid(CAST(public_details_json AS TEXT)) THEN
+                    correlation_id=json_extract(CAST(public_details_json AS TEXT),'$.packet.approval')
+                  END
+           END
+         FROM audit_events ORDER BY sequence LIMIT ?",
+    )?;
+    let mut rows = stmt.query(params![
+        admission::OWNER_STORE,
+        domain(pins)?.as_str(),
+        b"{}".as_slice(),
+        PROFILE,
+        MAX_EVENTS + 1
+    ])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        count += 1;
+        if count > MAX_EVENTS || row.get::<_, i64>(0)? != i64::from(count) {
+            return Err(Denial::Corrupt);
+        }
+        let code: String = row.get(1)?;
+        let valid = row.get::<_, Option<bool>>(2)? == Some(true);
+        if count == 1 && code == admission::OWNER_STORE {
+            if !valid {
+                return Err(Denial::Unsupported);
+            }
+        } else if count == 1 && (!allow_legacy || code != PROFILE) {
+            return Err(Denial::Unsupported);
+        } else if code != PROFILE || !valid {
+            return Err(Denial::Corrupt);
+        }
     }
+    let (entries, last): (i64, Option<i64>) = db.query_row(
+        "SELECT count(*),max(seq) FROM sqlite_sequence WHERE name='audit_events'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if count == 0 && entries == 0 {
+        return Err(Denial::Unsupported);
+    }
+    if entries != 1 || last != Some(i64::from(count)) {
+        return Err(Denial::Corrupt);
+    }
+    Ok(())
 }
 
 pub fn recover(path: &Path, id: &RecordId, pins: &Pins) -> Result<Recovery> {
-    Store::inspect_existing(path, |s| history(&s.connection, id, pins))?
-        .ok_or(Denial::Missing)??
-        .view
-        .ok_or(Denial::Missing)
+    Store::inspect_existing(path, |s| {
+        check_log(&s.connection, pins, true)?;
+        history(&s.connection, id, pins)
+    })?
+    .ok_or(Denial::Missing)??
+    .view
+    .ok_or(Denial::Missing)
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -643,14 +701,15 @@ fn admit_inner(
     checkpoint("before_auth");
     let p = Packet::decode(raw, pins)?;
     checkpoint("authenticated");
-    Store::inspect_existing(path, |s| dedicated(&s.connection, pins))?.ok_or(Denial::Missing)??;
+    Store::inspect_existing(path, |s| check_log(&s.connection, pins, false))?
+        .ok_or(Denial::Missing)??;
     let mut store = Store::open(path)?;
     checkpoint("before_lock");
     let tx = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     checkpoint("locked");
-    dedicated(&tx, pins)?;
+    check_log(&tx, pins, false)?;
     let mut state = history(&tx, &p.approval, pins)?;
     let original = hash(&p)?;
     if let Some(v) = &state.view {
@@ -749,6 +808,7 @@ pub fn discover(
         let challenge=bytes(&(PROFILE,"discover",&pins.owner,&pins.producer,nonce))?;
         let sig=authenticate(&challenge)?;
         pins.threads.verify_strict(&challenge,&Signature::from_slice(&sig).map_err(|_|Denial::Unauthenticated)?).map_err(|_|Denial::Unauthenticated)?;
+        check_log(db,pins,true)?;
         let mut statement=db.prepare("SELECT record_id FROM canonical_records WHERE kind='approval' ORDER BY record_id LIMIT ?")?;
         let mut rows=statement.query([CAPACITY+1])?;
         let mut views=Vec::new();

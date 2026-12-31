@@ -1007,3 +1007,113 @@ fn wall_clock_regression_denies_new_authority_but_preserves_history() {
     test_clock(db, &raw(&ps[5]), &pins(), |_| panic!(), clock).unwrap();
     assert_eq!(counts(db), [1, 1, 0]);
 }
+
+#[test]
+fn lost_receipts_of_revocation_or_ack_are_not_an_empty_history() {
+    for n in [4, 5] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let ps = packets(1);
+        for i in [0, 1, n] {
+            send(db, &ps[i]).unwrap();
+        }
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute(
+            "DELETE FROM audit_events WHERE sequence=(SELECT MAX(sequence) FROM audit_events)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(recover(db, &ps[0].approval, &pins()), Err(Denial::Corrupt));
+        assert_eq!(
+            discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())),
+            Err(Denial::Corrupt)
+        );
+        assert_eq!(send(db, &ps[3]), Err(Denial::Corrupt));
+        assert_eq!(counts(db), [1, 1, 0]);
+    }
+}
+
+#[test]
+fn empty_discovery_distinguishes_domains_from_incomplete_initialization() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let auth = |m: &[u8]| Ok(key(2).sign(m).to_bytes().to_vec());
+    assert!(discover(db, &pins(), auth).unwrap().is_empty());
+    let mut foreign = pins();
+    foreign.owner = "other".into();
+    assert_eq!(discover(db, &foreign, auth), Err(Denial::Unsupported));
+    let incomplete = db.with_file_name("incomplete");
+    drop(Store::open(&incomplete).unwrap());
+    assert_eq!(
+        discover(&incomplete, &pins(), auth),
+        Err(Denial::Unsupported)
+    );
+}
+
+#[test]
+fn altered_audit_routing_and_metadata_are_not_storage_outages() {
+    for change in [
+        "correlation_id='foreign'",
+        "event_code='unknown'",
+        "public_details_json=zeroblob(12289)",
+        "public_details_json=CAST(json_set(CAST(public_details_json AS TEXT),'$.nonce','bad') AS BLOB)",
+        "created_at='1970-01-01T00:00:00Z'",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let ps = packets(1);
+        for i in [0, 1, 5] {
+            send(db, &ps[i]).unwrap();
+        }
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute(
+            &format!("UPDATE audit_events SET {change} WHERE sequence=4"),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            recover(db, &ps[0].approval, &pins()),
+            Err(Denial::Corrupt),
+            "{change}"
+        );
+        assert_eq!(send(db, &ps[3]), Err(Denial::Corrupt), "{change}");
+        assert_eq!(counts(db), [1, 1, 0]);
+    }
+}
+
+#[test]
+fn unmarked_history_remains_read_only_under_the_original_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    for i in [0, 1, 4, 5] {
+        send(db, &ps[i]).unwrap();
+    }
+    let expected = recover(db, &ps[0].approval, &pins()).unwrap();
+    // Recreate the predecessor's sequence starting with the signed request.
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute_batch("CREATE TEMP TABLE old AS SELECT * FROM audit_events WHERE sequence>1;
+        DELETE FROM audit_events;
+        DELETE FROM sqlite_sequence WHERE name='audit_events';
+        INSERT INTO audit_events(event_code,correlation_id,public_details_json,created_at)
+        SELECT event_code,correlation_id,public_details_json,created_at FROM old ORDER BY sequence;").unwrap();
+    drop(conn);
+    assert_eq!(recover(db, &ps[0].approval, &pins()).unwrap(), expected);
+    assert_eq!(
+        discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())).unwrap(),
+        vec![expected]
+    );
+    let mut rotated = pins();
+    rotated.reviewer = key(7).verifying_key();
+    assert_eq!(
+        recover(db, &ps[0].approval, &rotated),
+        Err(Denial::Unauthenticated)
+    );
+    assert_eq!(send(db, &ps[1]), Err(Denial::Unsupported));
+}
