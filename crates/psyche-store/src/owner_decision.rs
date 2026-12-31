@@ -2,6 +2,7 @@
 //! The signed packets are supporting evidence for canonical rows, never dispatch tokens.
 #![allow(missing_docs)]
 pub mod effects;
+pub mod signer;
 use crate::{Store, StoreError, admission, records};
 use ed25519_dalek::{Signature, VerifyingKey};
 use psyche_core::{
@@ -103,6 +104,8 @@ pub enum Denial {
     Missing,
     Corrupt,
     Policy,
+    SignerTimeout,
+    SignerUnavailable,
     Unavailable,
 }
 type Result<T> = std::result::Result<T, Denial>;

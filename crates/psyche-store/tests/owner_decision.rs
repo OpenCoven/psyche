@@ -1173,3 +1173,83 @@ fn competing_initializers_cannot_cross_owner_domains() {
     }
     assert_eq!(counts(db), [0, 0, 0]);
 }
+
+#[test]
+fn signers_cannot_leave_a_pending_write_or_reuse_a_proof() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    send(db, &ps[0]).unwrap();
+    let (tx, rx) = sync_channel(1);
+    let answer = |deadline| signer::admit(db, &raw(&ps[1]), &pins(), &tx, deadline);
+    let future = || Instant::now() + Duration::from_secs(10);
+    assert_eq!(answer(Instant::now()), Err(Denial::SignerTimeout));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        answer(Instant::now() + Duration::from_secs(3)),
+        Err(Denial::SignerTimeout)
+    );
+    assert_eq!(counts(db), [1, 0, 0]);
+    // A queued challenge is never retried or mistaken for the next call.
+    assert_eq!(answer(future()), Err(Denial::SignerUnavailable));
+    let late = rx.try_recv().unwrap();
+    let stale = [2, 3].map(|i| key(i).sign(&late.message).to_bytes());
+    assert!(!late.respond(Ok(stale)));
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(next().respond(Ok(stale)));
+            assert!(next().respond(Err(signer::Refusal::Stale)));
+            assert!(next().respond(Err(signer::Refusal::Policy)));
+            let fresh = next();
+            let proofs = [2, 3].map(|i| key(i).sign(&fresh.message).to_bytes());
+            assert!(fresh.respond(Ok(proofs)));
+        });
+        assert_eq!(answer(future()), Err(Denial::Unauthenticated));
+        assert_eq!(answer(future()), Err(Denial::Stale));
+        assert_eq!(answer(future()), Err(Denial::Policy));
+        assert_eq!(counts(db), [1, 0, 0]);
+        assert!(!answer(future()).unwrap().replay);
+    });
+    assert!(answer(Instant::now()).unwrap().replay);
+    assert_eq!(
+        signer::admit(db, &raw(&ps[3]), &pins(), &tx, future()),
+        Err(Denial::SignerUnavailable)
+    );
+    for i in [4, 5] {
+        signer::admit(db, &raw(&ps[i]), &pins(), &tx, Instant::now()).unwrap();
+    }
+    assert!(answer(Instant::now()).unwrap().recovery.revoked.is_some());
+    assert_eq!(counts(db), [1, 1, 0]);
+}
+
+#[test]
+fn bounded_discovery_never_reuses_a_session() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let expected = send(db, &packets(1)[0]).unwrap().recovery;
+    let (tx, rx) = sync_channel(1);
+    let inspect = |deadline| signer::discover(db, &pins(), &tx, deadline);
+    assert_eq!(inspect(Instant::now()), Err(Denial::SignerTimeout));
+    let future = || Instant::now() + Duration::from_secs(10);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let challenge = next();
+            let proof = key(2).sign(&challenge.message).to_bytes();
+            assert!(challenge.respond(Ok([proof])));
+            assert!(next().respond(Ok([proof])));
+            drop(next());
+        });
+        assert_eq!(inspect(future()).unwrap(), vec![expected]);
+        assert_eq!(inspect(future()), Err(Denial::Unauthenticated));
+        assert_eq!(inspect(future()), Err(Denial::SignerUnavailable));
+    });
+    assert_eq!(inspect(future()), Err(Denial::SignerUnavailable));
+}
