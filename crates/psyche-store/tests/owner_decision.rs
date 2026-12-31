@@ -1560,3 +1560,6 @@ fn final_slot_and_all_retained_decisions_survive_competing_writers() {
         "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events={events} bytes={size} micros={micros}"
     );
 }
+
+#[path = "owner_decision/model.rs"]
+mod model;
