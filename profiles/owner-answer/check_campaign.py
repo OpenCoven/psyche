@@ -1,0 +1,67 @@
+"""Offline checker. Supply independent source, tree, executable and final row pins."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+
+CONTROLS = [
+    "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
+    "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
+    "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
+    "verified 24 orderings with historical replay",
+]
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check(base, source, tree, binary, last, listing):
+    names = set(re.findall(r"^([\w:]+): test$", listing.read_text(), re.M))
+    require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
+             "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
+            "wrong feature set")
+    summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+    lines = (base / "manifest.jsonl").read_bytes().splitlines(keepends=True)
+    require(len(lines) > 10, "incomplete cohorts")
+    require(len(list(base.glob("*.log"))) == len(lines), "unaccounted logs")
+    previous = None
+    for index, line in enumerate(lines):
+        row = json.loads(line)
+        require(line == (json.dumps(row, sort_keys=True) + "\n").encode(), "manifest encoding")
+        require(row["previous"] == previous and row["index"] == index, "chain mismatch")
+        previous = sha(line)
+        require((row["source"], row["tree"], row["binary"]) == (source, tree, binary), "pin mismatch")
+        start, end = row["start"], row["end"]
+        require(type(start) is int and type(end) is int and 0 < end - start <= 301_000_000_000,
+                "invalid timing")
+        if index:
+            require(0 <= start - prior_end <= 5_000_000_000, "interrupted campaign")
+        if index == 10:
+            soak_start = start
+        prior_end = end
+        data = (base / f"{index:05}.log").read_bytes()
+        require(row["code"] == 0 and sha(data) == row["sha256"], "exit or log mismatch")
+        text = data.decode()
+        seen = re.findall(r"^test ([\w:]+) \.\.\. ", text, re.M)
+        require(len(seen) == len(names) and set(seen) == names, "test inventory changed")
+        require(not any(word in text for word in ("FAILED", "panicked", "ignored,", "timed out")),
+                "failed test")
+        for marker in [summary, *CONTROLS]:
+            require(text.count(marker) == 1, f"missing or duplicate control in {index}")
+    require(previous == last, "final pin mismatch")
+    elapsed = (prior_end - soak_start) / 1e9
+    require(elapsed >= 3600, "short soak")
+    print(f"10 clean cohorts, {len(lines) - 10} mixed passes, {elapsed:.3f}s, {len(names)} tests each")
+
+
+if __name__ == "__main__":
+    directory, commit, tree_id, digest, tail, test_list = sys.argv[1:]
+    check(Path(directory), commit, tree_id, digest, tail, Path(test_list))

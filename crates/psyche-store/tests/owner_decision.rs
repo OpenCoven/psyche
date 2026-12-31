@@ -359,12 +359,17 @@ fn vectors() {
         "packets":[r,a,d,c,ack,revoke],"invalid":[altered,unsupported,missing],"records":obs,
     });
     let data = canonical_bytes(&vectors).unwrap();
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/owner-answer/vectors.json");
     if std::env::var("REGENERATE_OWNER_ANSWER").as_deref() == Ok("1") {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/owner-answer/vectors.json");
         std::fs::write(&path, &data).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), data);
+    } else {
+        assert_eq!(
+            include_bytes!("../../../profiles/owner-answer/vectors.json").as_slice(),
+            data
+        );
     }
-    assert_eq!(std::fs::read(path).unwrap(), data);
 }
 
 #[test]
@@ -411,12 +416,9 @@ fn generic_bypass_and_truncated_history() {
     let [r, a, _, c, _, _] = packets(1);
     send(db, &r).unwrap();
     send(db, &a).unwrap();
-    let v: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/owner-answer/vectors.json"),
-        )
-        .unwrap(),
-    )
+    let v: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../profiles/owner-answer/vectors.json"
+    ))
     .unwrap();
     let mut other = v["records"][1].clone();
     other["approval_response_id"] = serde_json::json!(id(RecordKind::ApprovalResponse, 4));

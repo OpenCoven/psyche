@@ -58,3 +58,16 @@ Database sequence orders a matching producer revocation even when its timestamp 
 Use the optional Rust signer adapter for a potentially blocking proof provider. Supply a bounded sync channel and an absolute monotonic deadline to `signer::admit` or `signer::discover`. The adapter never starts a worker. It refuses a full or disconnected queue with `SignerUnavailable` and caps waiting for signatures at 30 seconds or the caller deadline, whichever comes first. A timeout returns `SignerTimeout` and releases the transaction. This deadline bounds the signer wait only. A late proof cannot complete another challenge. The caller owns the provider lifecycle and must discard expired work. No automatic retry is permitted. Historical replay, acknowledgement and narrowing revocation do not depend on a current eligibility signer.
 
 Run the optional Cave and Phase 4 commands above separately. The repository gate uses the independent offline vectors without external checkouts. Process exit tests do not simulate loss of storage power.
+
+## Private qualification on macOS or Linux
+
+Use a clean committed checkout and a private directory outside the worktree. Build the exact locked Rust test target above with `--no-run --message-format=json`. Verify the emitted test executable, copy it into the private directory and retain the source commit, tree, compiler version, build output and binary SHA-256 independently. The normal test path embeds the pinned vectors. Only run a reviewed local executable. Set binary, pin and out to its absolute path, SHA-256 and a new output directory. Keep the listing outside that directory. Run from the repository root.
+
+```sh
+python3 -B profiles/owner-answer/check_campaign_test.py
+"$binary" --list > "$listing"
+python3 -IB profiles/owner-answer/qualify.py "$binary" "$pin" "$out"
+python3 -IB profiles/owner-answer/check_campaign.py "$out" "$source" "$tree" "$pin" "$last" "$listing"
+```
+
+Keep the last row digest printed by the successful runner as the independent `last` pin. Each pass uses a fresh home, temporary directory, process and property seed derived from its index. Ten clean passes precede a continuous hour of complete mixed passes. A timeout, failure, missing control, manifest mismatch, gap over five seconds or candidate change invalidates the run. Preserve failures separately and start a new directory. The checker verifies local consistency against supplied pins. It cannot attest that an executable was built from a particular tree or that an external producer has fenced an effect. Neither a partial run nor a synthetic checker test constitutes acceptance.

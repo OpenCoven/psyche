@@ -1,0 +1,76 @@
+"""Synthetic checker controls only. Never exercise or attest an actual candidate."""
+from contextlib import redirect_stdout
+import io
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_campaign import check
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class CampaignControls(unittest.TestCase):
+    def test_reject_incomplete_or_mixed_evidence(self):
+        names = ["cold_process_cohort", "crash_matrix", "interrupted_host_and_settlement",
+                 "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
+        summary = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        template = "\n".join([*(f"test {name} ... ok" for name in names),
+                              "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
+                              "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
+                              "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
+                              "verified 24 orderings with historical replay", summary])
+        for case in ("valid", "short", "gap", "binary", "tree", "source", "chain", "exit",
+                     "failure", "counts", "inventory", "digest", "tail", "extra"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                listing = base / "tests"
+                listing.write_text("".join(f"{name}: test\n" for name in names))
+                tail, rows = None, []
+                for i in range(24 if case == "short" else 25):
+                    data = template.encode()
+                    start = i * 240_000_000_000
+                    row = dict(binary="binary", source="source", tree="tree", previous=tail,
+                               index=i, code=0, start=start, end=start + 240_000_000_000)
+                    if i == 11:
+                        if case in ("binary", "source", "tree"):
+                            row[case] = "other"
+                        elif case == "gap":
+                            row["start"] += 6_000_000_000
+                        elif case == "chain":
+                            row["previous"] = None
+                        elif case == "exit":
+                            row["code"] = 1
+                        elif case == "failure":
+                            data += b"\npanicked"
+                        elif case == "counts":
+                            data = data.replace(b"uses=2", b"uses=3")
+                        elif case == "inventory":
+                            data = data.replace(b"vectors", b"other")
+                    row["sha256"] = digest(data)
+                    if case == "digest" and i == 11:
+                        data += b" "
+                    (base / f"{i:05}.log").write_bytes(data)
+                    line = (json.dumps(row, sort_keys=True) + "\n").encode()
+                    rows.append(line)
+                    tail = digest(line)
+                (base / "manifest.jsonl").write_bytes(b"".join(rows))
+                if case == "extra":
+                    (base / "unaccounted.log").touch()
+                if case == "tail":
+                    tail = "other"
+                args = (base, "source", "tree", "binary", tail, listing)
+                if case == "valid":
+                    with redirect_stdout(io.StringIO()):
+                        check(*args)
+                else:
+                    with self.assertRaises(SystemExit):
+                        check(*args)
+
+
+if __name__ == "__main__":
+    unittest.main()
