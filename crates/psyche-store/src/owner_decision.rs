@@ -569,12 +569,28 @@ fn domain(pins: &Pins) -> Result<Hash> {
 /// Create a new, dedicated adjunct. Never mark an existing database, even an empty one.
 /// An interrupted initialization leaves an unusable file for explicit inspection.
 pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
+    initialize_inner(path, pins, |_| {})
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[doc(hidden)]
+pub fn interrupted_initialize(path: &Path, pins: &Pins, point: &str) -> Result<()> {
+    initialize_inner(path, pins, |stage| {
+        if point == stage {
+            std::process::exit(88)
+        }
+    })
+}
+
+fn initialize_inner(path: &Path, pins: &Pins, checkpoint: impl Fn(&str)) -> Result<()> {
     pins.checked_roles()?;
     let (_, state) = crate::connection::prepare(path)?;
     if state != crate::connection::DatabaseFileState::Created {
         return Err(Denial::Conflict);
     }
+    checkpoint("created");
     let mut store = Store::open(path)?;
+    checkpoint("migrated");
     let tx = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -598,7 +614,9 @@ pub fn initialize(path: &Path, pins: &Pins) -> Result<()> {
             created
         ],
     )?;
+    checkpoint("marked");
     tx.commit()?;
+    checkpoint("initialized");
     Ok(())
 }
 

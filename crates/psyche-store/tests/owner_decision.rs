@@ -1565,3 +1565,48 @@ fn final_slot_and_all_retained_decisions_survive_competing_writers() {
 
 #[path = "owner_decision/model.rs"]
 mod model;
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn initialization_child() {
+    let Ok(db) = std::env::var("PSYCHE_OWNER_INIT_TEST_DB") else {
+        return;
+    };
+    let stage = std::env::var("PSYCHE_OWNER_INIT_STAGE").unwrap();
+    interrupted_initialize(Path::new(&db), &pins(), &stage).unwrap();
+    panic!("initialization checkpoint not reached");
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn interrupted_initialization_never_reclaims_an_existing_path() {
+    for stage in ["created", "migrated", "marked", "initialized"] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "initialization_child"])
+            .env("PSYCHE_OWNER_INIT_TEST_DB", db)
+            .env("PSYCHE_OWNER_INIT_STAGE", stage)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(88), "{stage}");
+        let original = std::fs::read(db).unwrap();
+        let mut rotated = pins();
+        rotated.coven = key(8).verifying_key();
+        assert_eq!(initialize(db, &rotated), Err(Denial::Conflict));
+        assert_eq!(initialize(db, &pins()), Err(Denial::Conflict));
+        assert_eq!(std::fs::read(db).unwrap(), original);
+        let auth = |msg: &[u8]| Ok(key(2).sign(msg).to_bytes().to_vec());
+        assert!(discover(db, &rotated, auth).is_err());
+        let view = discover(db, &pins(), auth);
+        if stage == "initialized" {
+            assert_eq!(view, Ok(vec![]));
+            assert!(!send(db, &packets(1)[0]).unwrap().replay);
+            assert_eq!(counts(db), [1, 0, 0]);
+        } else {
+            assert!(view.is_err(), "{stage}");
+            assert!(send(db, &packets(1)[0]).is_err());
+            assert_eq!(std::fs::read(db).unwrap(), original);
+        }
+    }
+}
