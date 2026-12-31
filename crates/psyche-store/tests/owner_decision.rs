@@ -1253,3 +1253,147 @@ fn bounded_discovery_never_reuses_a_session() {
     });
     assert_eq!(inspect(future()), Err(Denial::SignerUnavailable));
 }
+
+#[test]
+fn history_reader_child() {
+    use explanation::Stage::*;
+    let Some(db) = std::env::var_os("PSYCHE_OWNER_HISTORY_TEST_DB") else {
+        return;
+    };
+    let db = Path::new(&db);
+    let views = discover(db, &pins(), |msg| Ok(key(2).sign(msg).to_bytes().to_vec())).unwrap();
+    assert_eq!(views.len(), 7);
+    for view in views {
+        let history = explanation::inspect(db, &view.approval, &pins()).unwrap();
+        assert_eq!(history.profile, explanation::PROFILE);
+        assert_eq!(history.decision, view);
+        assert!(view.authorized_actions.is_empty());
+        assert_eq!(view.effect, Unknown::Unknown);
+        assert_eq!(view.receipt, Unknown::Unknown);
+        assert_eq!(view.settlement, Unknown::Unknown);
+        let stages: Vec<_> = history.events.iter().map(|e| e.stage).collect();
+        let expected: &[_] = match (view.decision, view.revoked.is_some()) {
+            (None, false) => &[Request],
+            (None, true) => &[Request, Revocation],
+            (Some(Approved), false) => &[Request, Answer],
+            (Some(Approved), true) => &[Request, Answer, Consumption, Revocation, Acknowledgement],
+            (Some(Denied), false) => &[Request, Answer, Acknowledgement],
+            (Some(Withdrawn | Expired), false) => &[Request, Answer],
+            _ => panic!("unexpected disposition"),
+        };
+        assert_eq!(stages, expected);
+        assert!(
+            history
+                .events
+                .windows(2)
+                .all(|w| w[0].sequence < w[1].sequence)
+        );
+        let conn =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        for e in &history.events {
+            let raw: Vec<u8> = conn
+                .query_row(
+                    "SELECT public_details_json FROM audit_events WHERE sequence=?",
+                    [e.sequence],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(e.evidence, Hash::from_raw_bytes(&raw));
+            let evidence: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(e.packet, digest(&evidence["packet"]).unwrap());
+            assert_eq!(e.signed_at, evidence["packet"]["at"].as_i64().unwrap());
+            assert_eq!(e.sampled_at, evidence["committed"].as_i64().unwrap());
+            let reference = match e.stage {
+                Request => Some(&view.request),
+                Answer => view.answer.as_ref(),
+                Consumption => view.consumed.as_ref(),
+                Acknowledgement => view.acknowledged.as_ref(),
+                Revocation => view.revoked.as_ref(),
+            };
+            assert_eq!(reference, Some(&e.packet));
+            assert_eq!(
+                e.eligibility_checked_at_admission,
+                matches!(e.stage, Request | Consumption)
+                    || (e.stage == Answer && view.decision != Some(Expired))
+            );
+        }
+        let text = serde_json::to_string(&history).unwrap();
+        assert!(text.len() <= 8192);
+        for private in ["signatures", "nonce", "current", "private_key"] {
+            assert!(!text.contains(private));
+        }
+    }
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn fresh_reader_explains_each_disposition_without_client_state() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    for i in 1..=7 {
+        let ps = packets(i);
+        let q = proposal(i);
+        send(db, &ps[0]).unwrap();
+        let answer = |decision| Fact::Answer {
+            request: digest(&ps[0]).unwrap(),
+            owner: q.owner.clone(),
+            decision,
+        };
+        match i {
+            1 => {}
+            2 => {
+                send(db, &ps[5]).unwrap();
+            }
+            3 => {
+                send(db, &ps[1]).unwrap();
+            }
+            4 => {
+                for j in [1, 3, 5, 4] {
+                    send(db, &ps[j]).unwrap();
+                }
+            }
+            5 => {
+                send(db, &ps[2]).unwrap();
+                send(
+                    db,
+                    &packet(
+                        &q,
+                        Fact::Acknowledge {
+                            answer: digest(&ps[2]).unwrap(),
+                        },
+                    ),
+                )
+                .unwrap();
+            }
+            6 => {
+                send(db, &packet(&q, answer(Withdrawn))).unwrap();
+            }
+            _ => {
+                let expired = dated(&q, answer(Expired), q.expires);
+                test_clock(
+                    db,
+                    &raw(&expired),
+                    &pins(),
+                    |_| panic!(),
+                    || time::OffsetDateTime::from_unix_timestamp(q.expires).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+    assert_eq!(counts(db), [7, 5, 1]);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "history_reader_child"])
+        .env("PSYCHE_OWNER_HISTORY_TEST_DB", db)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert_eq!(counts(db), [7, 5, 1]);
+}

@@ -24,6 +24,8 @@ The dedicated adjunct uses the existing SQLite schema and canonical v1 records. 
 
 A fresh trusted local process may inspect an exact ID with historical pins. Discovery verifies a fresh Threads session challenge for the owner and producer and returns at most 32 requests, refusing overflow and mixed domains. Neither function is a remote endpoint. Retain historical pins and all canonical rows and audit evidence together. A restored snapshot cannot prove no later use. Keep it read-only until independent producer reconciliation. Roll back by disabling the feature, retaining the adjunct and preserving the observation pin.
 
+The opt-in local `explanation::inspect` reader returns `psyche.experimental.owner-history.v1` alongside the unchanged decision view. It reports the verification domain and at most five validated events in database order. Each event cites the original packet and retained evidence digests, signed time, local clock sample and whether the two-party challenge was verified at admission. The sequence is a local locator. A clock sample is neither a transaction completion time nor an acknowledgement. Missing evidence grants nothing. This profile is not a Cave observation kind.
+
 ## Reproduction
 
 Run from the Psyche root. The fixture keys are deterministic synthetic keys. Never configure them as live authority.

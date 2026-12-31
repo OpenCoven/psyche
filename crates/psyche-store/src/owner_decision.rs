@@ -2,6 +2,7 @@
 //! The signed packets are supporting evidence for canonical rows, never dispatch tokens.
 #![allow(missing_docs)]
 pub mod effects;
+pub mod explanation;
 pub mod signer;
 use crate::{Store, StoreError, admission, records};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -268,6 +269,7 @@ pub enum Unknown {
 
 #[derive(Default)]
 struct History {
+    events: Vec<explanation::Event>,
     view: Option<Recovery>,
     // Acknowledgement and use are independent children of the same answer.
     prerequisite_at: Option<i64>,
@@ -474,7 +476,7 @@ impl Evidence {
 fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
     let mut state = History::default();
     let mut stmt = db.prepare(
-        "SELECT CASE WHEN length(public_details_json)<=12288 THEN public_details_json END, created_at
+        "SELECT CASE WHEN length(public_details_json)<=12288 THEN public_details_json END, created_at, sequence
          FROM audit_events WHERE event_code=? AND correlation_id=? ORDER BY sequence LIMIT 6",
     )?;
     let mut rows = stmt.query(params![PROFILE, id.as_str()])?;
@@ -501,6 +503,9 @@ fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
         }
         state.apply(&p)?;
         evidence.verify(state.view.as_mut().ok_or(Denial::Corrupt)?, pins)?;
+        state
+            .events
+            .push(explanation::Event::verified(row.get(2)?, &evidence, &raw)?);
         // Historical readers retain verified facts even across an old clock
         // rollback. Only a fresh eligibility check must meet the high water.
         if needs_current(&p.fact) {
@@ -648,14 +653,16 @@ fn check_log(db: &Connection, pins: &Pins, allow_legacy: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn recover(path: &Path, id: &RecordId, pins: &Pins) -> Result<Recovery> {
+fn read_history(path: &Path, id: &RecordId, pins: &Pins) -> Result<History> {
     Store::inspect_existing(path, |s| {
         check_log(&s.connection, pins, true)?;
         history(&s.connection, id, pins)
     })?
-    .ok_or(Denial::Missing)??
-    .view
-    .ok_or(Denial::Missing)
+    .ok_or(Denial::Missing)?
+}
+
+pub fn recover(path: &Path, id: &RecordId, pins: &Pins) -> Result<Recovery> {
+    read_history(path, id, pins)?.view.ok_or(Denial::Missing)
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
