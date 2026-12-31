@@ -1397,3 +1397,71 @@ fn fresh_reader_explains_each_disposition_without_client_state() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     assert_eq!(counts(db), [7, 5, 1]);
 }
+
+#[test]
+fn incompatible_schema_and_stored_contradiction_are_distinct_from_missing_authority() {
+    for (sql,expected) in [
+        ("PRAGMA user_version=9999",Denial::Unsupported),
+        ("INSERT INTO audit_events(event_code,correlation_id,public_details_json,created_at)
+          SELECT event_code,correlation_id,public_details_json,created_at FROM audit_events WHERE sequence=3",Denial::Corrupt),
+    ]{
+        let root=tempfile::tempdir().unwrap();
+        let db=&root.path().join("private/state");
+        initialize(db,&pins()).unwrap();
+        let ps=packets(1);
+        send(db,&ps[0]).unwrap();
+        send(db,&ps[1]).unwrap();
+        assert_eq!(send(db,&ps[2]),Err(Denial::Conflict));
+        rusqlite::Connection::open(db).unwrap().execute_batch(sql).unwrap();
+        assert_eq!(recover(db,&ps[0].approval,&pins()),Err(expected));
+        assert_eq!(send(db,&ps[1]),Err(expected));
+    }
+}
+
+#[test]
+fn conflicting_reservation_cannot_be_reported_as_an_unavailable_store() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = &root.path().join("private");
+    let db = &dir.join("owner");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    send(db, &ps[0]).unwrap();
+    send(db, &ps[1]).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "host_child"])
+        .env("PSYCHE_EFFECT_TEST_HOME", dir)
+        .env("PSYCHE_EFFECT_TEST_POINT", "settled")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(87));
+    let host = key(6).verifying_key();
+    let inspect = || effects::inspect(db, dir, &ps[0].approval, &pins(), &host);
+    assert!(inspect().unwrap().terminal_settlement.is_some());
+    let ledger = rusqlite::Connection::open(dir.join("automation.sqlite3")).unwrap();
+    let worker = rusqlite::Connection::open(dir.join("automation-host.sqlite3")).unwrap();
+    for (store, table, field, bytes, expected) in [
+        (&ledger, "reservations", "packet", 1, Denial::Conflict),
+        (
+            &ledger,
+            "reservations",
+            "permit",
+            64,
+            Denial::Unauthenticated,
+        ),
+        (&worker, "entries", "packet", 1, Denial::Conflict),
+        (&worker, "results", "result", 1025, Denial::Malformed),
+        (&ledger, "terminals", "receipt", 1025, Denial::Malformed),
+    ] {
+        let original: Vec<u8> = store
+            .query_row(&format!("SELECT {field} FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        let update = format!("UPDATE {table} SET {field}=?");
+        store.execute(&update, [vec![0u8; bytes]]).unwrap();
+        assert_eq!(inspect(), Err(expected), "{table}.{field}");
+        store.execute(&update, [original]).unwrap();
+        assert!(inspect().unwrap().terminal_settlement.is_some());
+    }
+    worker.execute("DELETE FROM results", []).unwrap();
+    assert_eq!(inspect(), Err(Denial::Corrupt));
+    assert_eq!(counts(db), [1, 1, 1]);
+}

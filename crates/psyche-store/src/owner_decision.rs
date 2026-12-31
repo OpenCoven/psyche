@@ -114,6 +114,8 @@ impl From<StoreError> for Denial {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::AdmissionDenied { .. } => Self::Policy,
+            StoreError::UnsupportedDatabaseVersion { .. } => Self::Unsupported,
+            StoreError::RecordConflict { .. } => Self::Conflict,
             StoreError::DatabaseCorruption => Self::Corrupt,
             _ => Self::Unavailable,
         }
@@ -501,7 +503,9 @@ fn history(db: &Connection, id: &RecordId, pins: &Pins) -> Result<History> {
         if &p.approval != id {
             return Err(Denial::Corrupt);
         }
-        state.apply(&p)?;
+        // These are authenticated persisted rows, not a new submission.
+        // A second answer or an impossible order is a broken history.
+        state.apply(&p).map_err(|_| Denial::Corrupt)?;
         evidence.verify(state.view.as_mut().ok_or(Denial::Corrupt)?, pins)?;
         state
             .events

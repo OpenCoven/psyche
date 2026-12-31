@@ -48,6 +48,14 @@ fn proof(raw: &[u8], key: &VerifyingKey, stage: &str, prior: &Hash) -> Result<Ha
     Ok(p.evidence)
 }
 
+fn observation_error(error: automation::Error) -> Denial {
+    match error {
+        automation::Error::Storage => Denial::Unavailable,
+        automation::Error::Conflict | automation::Error::Consumed => Denial::Conflict,
+        automation::Error::Expired => Denial::Stale,
+    }
+}
+
 /// Revalidate every retained producer and host link. A missing host result
 /// after entry, or even a missing reservation after restore, cannot prove
 /// that an operation did not survive its original process.
@@ -91,7 +99,7 @@ pub fn inspect(
         packet: &packet,
         pin: host.as_bytes(),
     };
-    let Some(res) = automation::lookup(dir, &binding).map_err(|_| Denial::Unavailable)? else {
+    let Some(res) = automation::lookup(dir, &binding).map_err(observation_error)? else {
         return Ok(view);
     };
     if res.original_pin != host.as_bytes()
@@ -120,7 +128,7 @@ pub fn inspect(
     ))?;
     view.reservation = Some(reservation.clone());
     let result =
-        automation::host_result(dir, &res.execution, &binding).map_err(|_| Denial::Unavailable)?;
+        automation::host_result(dir, &res.execution, &binding).map_err(observation_error)?;
     let Some(raw) = result else {
         if res.receipt.is_some() {
             return Err(Denial::Corrupt);
