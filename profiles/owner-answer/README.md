@@ -36,7 +36,7 @@ node profiles/owner-answer/verify.mjs /absolute/path/to/disposable/cave
 node profiles/owner-answer/mission.mjs /absolute/path/to/phase4/journey
 ```
 
-The JavaScript verifier checks the fixed vectors independently of Rust. Its optional Cave argument exercises the actual typed reader with a deliberately permissive decode callback. The mission check consumes trusted outputs of the corrected Phase 4 journey only. It cannot mint approval from those outputs. Regenerate vectors only with the following commands and review the checksum change separately.
+The JavaScript verifier pins the ordered fixture keys, checks the exact negative controls and derives all three canonical records independently of Rust. It tests every projected field for substitution and omission. Key changes require separate review of the verifier pin. Its optional Cave argument exercises the actual typed reader with a deliberately permissive decode callback. The mission check consumes trusted outputs of the corrected Phase 4 journey only. It cannot mint approval from those outputs. Regenerate vectors only with the following commands and review the checksum change separately.
 
 ```sh
 REGENERATE_OWNER_ANSWER=1 cargo test --locked -p psyche-store --features owner-decision-candidate --test owner_decision vectors
