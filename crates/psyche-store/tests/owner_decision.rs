@@ -1716,3 +1716,35 @@ fn discovery_never_hides_orphaned_canonical_rows() {
         assert_eq!(send(db, &packets(1)[1]), Err(Denial::Corrupt));
     }
 }
+
+#[test]
+fn readers_see_only_commits_while_a_signer_abandons_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let [request, answer, _, consume, _, _] = packets(1);
+    send(db, &request).unwrap();
+    let inspect = || explanation::inspect(db, &request.approval, &pins()).unwrap();
+    for pending in [&answer, &consume] {
+        let before = inspect();
+        let result = admit(db, &raw(pending), &pins(), |_| {
+            // The eligibility callback holds the writer lock. Independent
+            // readers must still agree on the last fully committed prefix.
+            std::thread::scope(|scope| {
+                let details = scope.spawn(inspect);
+                let discovery = scope
+                    .spawn(|| discover(db, &pins(), |m| Ok(key(2).sign(m).to_bytes().to_vec())));
+                let views = discovery.join().unwrap()?;
+                assert_eq!(views.as_slice(), std::slice::from_ref(&before.decision));
+                assert_eq!(details.join().unwrap(), before);
+                Err(Denial::SignerUnavailable)
+            })
+        });
+        assert_eq!(result, Err(Denial::SignerUnavailable));
+        assert_eq!(inspect(), before);
+        let committed = send(db, pending).unwrap();
+        assert!(!committed.replay);
+        assert_eq!(inspect().decision, committed.recovery);
+    }
+    assert_eq!(counts(db), [1, 1, 1]);
+}
