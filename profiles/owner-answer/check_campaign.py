@@ -2,7 +2,9 @@
 import hashlib
 import json
 from pathlib import Path
+import os
 import re
+import stat
 import sys
 
 
@@ -23,7 +25,30 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def read_file(path, limit, label):
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode), f"unavailable {label}")
+            require(info.st_size <= limit, f"oversized {label}")
+            data = stream.read(limit + 1)
+    except OSError:
+        raise SystemExit(f"unavailable {label}") from None
+    require(len(data) == info.st_size, f"changed {label}")
+    return data
+
+
+def decode_text(data, label):
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SystemExit(f"invalid UTF-8 in {label}") from None
+
+
 def decode_row(line, index):
+    require(len(line) <= 4096, f"oversized row {index}")
+
     def unique(pairs):
         obj = {}
         for key, value in pairs:
@@ -47,12 +72,12 @@ def check(base, source, tree, binary, last, listing):
                                  ("binary", binary, 64), ("final", last, 64)):
         require(isinstance(value, str) and len(value) == length
                 and re.fullmatch("[0-9a-f]+", value), f"invalid pin for {field}")
-    names = set(re.findall(r"^([\w:]+): test$", listing.read_text(), re.M))
+    names = set(re.findall(r"^([\w:]+): test$", decode_text(read_file(listing, 128 * 1024, "listing"), "listing"), re.M))
     require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
              "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
             "wrong feature set")
     summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
-    lines = (base / "manifest.jsonl").read_bytes().splitlines(keepends=True)
+    lines = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest").splitlines(keepends=True)
     require(len(lines) > 10, "incomplete cohorts")
     require(len(list(base.glob("*.log"))) == len(lines), "unaccounted logs")
     previous = None
@@ -79,9 +104,9 @@ def check(base, source, tree, binary, last, listing):
         if index == 10:
             soak_start = start
         prior_end = end
-        data = (base / f"{index:05}.log").read_bytes()
+        data = read_file(base / f"{index:05}.log", 1024**2, f"log {index}")
         require(row["code"] == 0 and sha(data) == row["sha256"], "exit or log mismatch")
-        text = data.decode()
+        text = decode_text(data, f"log {index}")
         seen = re.findall(r"^test ([\w:]+) \.\.\. ", text, re.M)
         require(len(seen) == len(names) and set(seen) == names, "test inventory changed")
         require(not any(word in text for word in ("FAILED", "panicked", "ignored,", "timed out")),

@@ -20,6 +20,23 @@ BINARY = "a" * 64
 
 
 class CampaignControls(unittest.TestCase):
+    def test_bounded_regular_files(self):
+        from check_campaign import read_file, decode_row
+
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "secret"
+            path.write_bytes(b"abcd")
+            self.assertEqual(read_file(path, 4, "log"), b"abcd")
+            with self.assertRaisesRegex(SystemExit, "oversized log"):
+                read_file(path, 3, "log")
+            alias = path.with_name("alias")
+            alias.symlink_to(path)
+            for invalid in (alias, path.parent, path.with_name("absent")):
+                with self.assertRaisesRegex(SystemExit, "unavailable log"):
+                    read_file(invalid, 4, "log")
+            with self.assertRaisesRegex(SystemExit, "oversized row"):
+                decode_row(b" " * 4096 + b"{}\n", 0)
+
     def test_malformed_rows_are_redacted(self):
         from check_campaign import decode_row
 
