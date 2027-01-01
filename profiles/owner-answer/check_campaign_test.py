@@ -57,15 +57,26 @@ class CampaignControls(unittest.TestCase):
                 check(None, *pins, None)
 
     def test_reject_incomplete_or_mixed_evidence(self):
-        names = ["cold_process_cohort", "crash_matrix", "interrupted_host_and_settlement",
-                 "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
-        summary = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
-        template = "\n".join(["running 5 tests", *(f"test {name} ... ok" for name in names),
-                              "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
-                              "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
-                              "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161 bytes=62849 micros=10",
-                              "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "extra_digit", "extra_control", "oversize_projection", "negative_latency",
+        controls = {
+            "cold_process_cohort": "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
+            "interrupted_host_and_settlement":
+                "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
+            "final_slot_and_all_retained_decisions_survive_competing_writers":
+                "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161 bytes=62849 micros=10",
+            "model::all_answer_use_acknowledgement_and_revocation_orders_follow_the_same_model":
+                "verified 24 orderings with historical replay",
+            "bounded_discovery_reports_size_and_preserves_capacity": "\n".join(
+                f"discovery requests={size} bytes=1234 micros=20" for size in (1, 16, 32)),
+        }
+        names = [*controls, "crash_matrix", "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
+        summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        reports = [f"running {len(names)} tests"]
+        for name in names:
+            output = controls[name] + "\n" if name in controls else ""
+            reports.append(f"test {name} ... {output}ok")
+        template = "\n".join([*reports, "", summary])
+        for case in ("valid", "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
+                     "extra_digit", "extra_control", "oversize_projection", "negative_latency",
                      "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
                      "duplicate_name", "listing_noise", "wrong_total", "benchmark",
                      "sidecar", "renamed", "symlink", "missing",
@@ -82,7 +93,7 @@ class CampaignControls(unittest.TestCase):
                     listing_text += "unparsed test name\n"
                 listing_text += f"\n{len(names)} tests, 0 benchmarks\n"
                 if case == "wrong_total":
-                    listing_text = listing_text.replace("5 tests,", "6 tests,")
+                    listing_text = listing_text.replace("8 tests,", "9 tests,")
                 elif case == "benchmark":
                     listing_text = listing_text.replace("0 benchmarks", "1 benchmark")
                 listing.write_text(listing_text)
@@ -93,7 +104,18 @@ class CampaignControls(unittest.TestCase):
                     row = dict(binary=BINARY, source=SOURCE, tree=TREE, previous=tail,
                                index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
                     if i == 11:
-                        if case == "extra_digit":
+                        if case == "ignored_test":
+                            data = data.replace(b"vectors ... ok", b"vectors ... ignored")
+                        elif case == "unreported":
+                            data = data.replace(b"vectors ... ok", b"vectors ... ")
+                        elif case == "stray_ok":
+                            data = data.replace(b"vectors ... ok", b"vectors ... ok\nok")
+                        elif case == "swap_controls":
+                            data = data.replace(b"cold_process_cohort", b"swap").replace(
+                                b"vectors", b"cold_process_cohort").replace(b"swap", b"vectors")
+                        elif case == "missing_sample":
+                            data = data.replace(b"discovery requests=16 bytes=1234 micros=20\n", b"")
+                        elif case == "extra_digit":
                             data = data.replace(b"settlements=1", b"settlements=10")
                         elif case == "extra_control":
                             data = data.replace(b"acknowledged=0", b"acknowledged=0 acknowledged=1")
@@ -106,9 +128,9 @@ class CampaignControls(unittest.TestCase):
                         elif case == "trailing":
                             data += b"\nunresolved test result"
                         elif case == "duplicate_run":
-                            data = b"running 5 tests\n" + data
+                            data = b"running 8 tests\n" + data
                         elif case == "false_total":
-                            data = data.replace(b"running 5 tests", b"running 6 tests")
+                            data = data.replace(b"running 8 tests", b"running 9 tests")
                         elif case == "filtered":
                             data = data.replace(b"0 filtered out", b"0 filtered out of 8")
                         elif case == "unknown":

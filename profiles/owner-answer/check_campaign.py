@@ -8,12 +8,16 @@ import stat
 import sys
 
 
-CONTROLS = [
-    "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
-    "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
-    "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
-    "verified 24 orderings with historical replay",
-]
+CONTROLS = {
+    "cold_process_cohort": "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
+    "interrupted_host_and_settlement":
+        "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
+    "final_slot_and_all_retained_decisions_survive_competing_writers":
+        "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
+    "model::all_answer_use_acknowledgement_and_revocation_orders_follow_the_same_model":
+        "verified 24 orderings with historical replay",
+}
+DISCOVERY = "bounded_discovery_reports_size_and_preserves_capacity"
 
 
 def require(condition, reason):
@@ -78,7 +82,7 @@ def inventory(data):
         require(match and match[1] not in names, "invalid or duplicate test name")
         names.add(match[1])
     require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
-             "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
+             "vectors", DISCOVERY, *CONTROLS} <= names,
             "wrong feature set")
     return names
 
@@ -87,6 +91,36 @@ def check_measurement(suffix, count, index):
     sample = re.fullmatch(r" bytes=([1-9][0-9]{0,5}) micros=([0-9]{1,9})", suffix)
     require(sample and int(sample[1]) <= 8192 * count and int(sample[2]) <= 300_000_000,
             f"invalid discovery measurement in pass {index}")
+
+
+def check_results(lines, names, index):
+    remaining = names.copy()
+    results = iter(lines)
+    reason = f"invalid test or control in pass {index}"
+    for line in results:
+        name, separator, output = line.partition(" ... ")
+        require(separator and name.startswith("test ") and name[5:] in remaining, reason)
+        name = name[5:]
+        remaining.remove(name)
+        if name == DISCOVERY:
+            for count in (1, 16, 32):
+                prefix = f"discovery requests={count}"
+                require(output.startswith(prefix), reason)
+                check_measurement(output[len(prefix):], count, index)
+                output = next(results, "")
+        elif name in CONTROLS:
+            marker = CONTROLS[name]
+            if marker.startswith("full "):
+                require(output.startswith(marker), reason)
+                check_measurement(output[len(marker):], 32, index)
+            else:
+                require(output == marker, reason)
+            output = next(results, "")
+        require(output == "ok", reason)
+        if not remaining:
+            require(list(results) == [""], reason)
+            return
+    raise SystemExit(reason)
 
 
 def check(base, source, tree, binary, last, listing):
@@ -143,17 +177,7 @@ def check(base, source, tree, binary, last, listing):
         require(text.count("test result:") == 1 and
                 re.fullmatch(re.escape(summary) + r"(?:; finished in [0-9]+(?:\.[0-9]+)?s)?",
                              report[-1]), f"invalid test summary in pass {index}")
-        seen = re.findall(r"^test ([\w:]+) \.\.\. ", text, re.M)
-        require(len(seen) == len(names) and set(seen) == names, "test inventory changed")
-        require(not any(word in text for word in ("FAILED", "panicked", "ignored,", "timed out")),
-                "failed test")
-        for marker in CONTROLS:
-            require(text.count(marker) == 1, f"missing or duplicate control in {index}")
-            suffix = text.split(marker, 1)[1].split("\n", 1)[0]
-            if marker.startswith("full "):
-                check_measurement(suffix, 32, index)
-            else:
-                require(not suffix, f"unexpected control suffix in pass {index}")
+        check_results(report[1:-1], names, index)
     require(previous == last, "final pin mismatch")
     elapsed = (prior_end - soak_start) / 1e9
     require(elapsed >= 3600, "short soak")
