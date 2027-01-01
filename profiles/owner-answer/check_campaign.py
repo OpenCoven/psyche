@@ -183,9 +183,12 @@ def check(base, source, tree, binary, last, listing):
         report = text.strip("\n").split("\n")
         require(report[0] == f"running {len(names)} tests" and text.count("running ") == 1,
                 f"invalid test run in pass {index}")
-        require(text.count("test result:") == 1 and
-                re.fullmatch(re.escape(summary) + r"(?:; finished in [0-9]+(?:\.[0-9]+)?s)?",
-                             report[-1]), f"invalid test summary in pass {index}")
+        timing = re.fullmatch(re.escape(summary) + r"; finished in ([0-9]{1,3})\.([0-9]{2})s",
+                              report[-1])
+        require(timing and text.count("test result:") == 1, f"invalid test summary in pass {index}")
+        # libtest rounds to centiseconds. Process startup and exit are outside its timer.
+        reported_ns = (100 * int(timing[1]) + int(timing[2])) * 10_000_000
+        require(reported_ns <= end - start + 5_000_000, f"impossible test duration in pass {index}")
         check_results(report[1:-1], names, index)
     require(previous == last, "final pin mismatch")
     require(prior_end - soak_start >= 3_600_000_000_000, "short soak")

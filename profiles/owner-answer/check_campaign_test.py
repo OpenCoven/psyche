@@ -69,13 +69,14 @@ class CampaignControls(unittest.TestCase):
                 f"discovery requests={size} bytes=1234 micros=20" for size in (1, 16, 32)),
         }
         names = [*controls, "crash_matrix", "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
-        summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 239.99s"
         reports = [f"running {len(names)} tests"]
         for name in names:
             output = controls[name] + "\n" if name in controls else ""
             reports.append(f"test {name} ... {output}ok")
         template = "\n".join([*reports, "", summary])
-        for case in ("valid", "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
+        for case in ("valid", "impossible_elapsed", "invented_precision",
+                     "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
                      "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
                      "extra_digit", "extra_control", "oversize_projection", "negative_latency",
                      "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
@@ -114,7 +115,11 @@ class CampaignControls(unittest.TestCase):
                             row["utc"] = 1
                         elif case == "overlap":
                             row["start"] -= 1
-                        if case == "ignored_test":
+                        if case == "impossible_elapsed":
+                            data = data.replace(b"239.99s", b"241.00s")
+                        elif case == "invented_precision":
+                            data = data.replace(b"239.99s", b"239.99001s")
+                        elif case == "ignored_test":
                             data = data.replace(b"vectors ... ok", b"vectors ... ignored")
                         elif case == "unreported":
                             data = data.replace(b"vectors ... ok", b"vectors ... ")
