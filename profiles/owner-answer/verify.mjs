@@ -147,23 +147,35 @@ for (const [i, record] of records.entries()) {
 // Model how an offline client handles a dropped result. A transport failure
 // does not synthesize a denial and never schedules another submission.
 function display(original,answer) {
-  if (!original) return {status:"unresolved",retry:false};
-  authenticate(original);
-  authenticate(answer);
-  for (const p of [original,answer]) {
+  for (const p of original === null ? [answer] : [answer,original]) {
+    assert(p && typeof p === "object");
+    authenticate(p);
     assert.equal(p.fact.kind,"answer");
+    assert(["approved","denied","withdrawn","expired"].includes(p.fact.decision));
+    assert(p.at >= r.at);
+    assert.equal(p.at >= q.expires, p.fact.decision === "expired");
     assert.equal(p.approval,r.approval);
     assert.equal(p.fact.owner,q.owner);
     assert.equal(p.fact.request,ref(r));
   }
+  if (original === null) return {status:"unresolved",retry:false};
   return {status:ref(original)===ref(answer)?original.fact.decision:"conflict",retry:false};
 }
+for (const other of [r,ack,use,revoke,...invalid]) {
+  assert.throws(() => display(null,other), assert.AssertionError);
+  assert.throws(() => display(a,other), assert.AssertionError);
+  assert.throws(() => display(other,a), assert.AssertionError);
+}
+for (const original of [false,0,""]) {
+  assert.throws(() => display(original,a), assert.AssertionError);
+}
+assert.deepEqual(display(no,a),{status:"conflict",retry:false});
+assert.deepEqual(display(null,no),{status:"unresolved",retry:false});
 assert.deepEqual(display(null,a),{status:"unresolved",retry:false});
 assert.equal(display(a,a).status,"approved");
 assert.equal(display(no,no).status,"denied");
 assert.equal(display(a,no).status,"conflict");
 
-assert.throws(() => display(a,revoke), assert.AssertionError);
 const wrapped = structuredClone(a);
 wrapped.signatures[0][0] += 256;
 assert.throws(() => authenticate(wrapped), assert.AssertionError);
