@@ -131,11 +131,17 @@ def check(base, source, tree, binary, last, listing):
         data = read_file(base / f"{index:05}.log", 1024**2, f"log {index}")
         require(row["code"] == 0 and sha(data) == row["sha256"], "exit or log mismatch")
         text = decode_text(data, f"log {index}")
+        report = text.strip("\n").split("\n")
+        require(report[0] == f"running {len(names)} tests" and text.count("running ") == 1,
+                f"invalid test run in pass {index}")
+        require(text.count("test result:") == 1 and
+                re.fullmatch(re.escape(summary) + r"(?:; finished in [0-9]+(?:\.[0-9]+)?s)?",
+                             report[-1]), f"invalid test summary in pass {index}")
         seen = re.findall(r"^test ([\w:]+) \.\.\. ", text, re.M)
         require(len(seen) == len(names) and set(seen) == names, "test inventory changed")
         require(not any(word in text for word in ("FAILED", "panicked", "ignored,", "timed out")),
                 "failed test")
-        for marker in [summary, *CONTROLS]:
+        for marker in CONTROLS:
             require(text.count(marker) == 1, f"missing or duplicate control in {index}")
     require(previous == last, "final pin mismatch")
     elapsed = (prior_end - soak_start) / 1e9

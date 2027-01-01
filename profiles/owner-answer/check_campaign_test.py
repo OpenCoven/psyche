@@ -60,12 +60,13 @@ class CampaignControls(unittest.TestCase):
         names = ["cold_process_cohort", "crash_matrix", "interrupted_host_and_settlement",
                  "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
         summary = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
-        template = "\n".join([*(f"test {name} ... ok" for name in names),
+        template = "\n".join(["running 5 tests", *(f"test {name} ... ok" for name in names),
                               "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
                               "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
                               "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
                               "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "duplicate_name", "listing_noise", "wrong_total", "benchmark",
+        for case in ("valid", "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
+                     "duplicate_name", "listing_noise", "wrong_total", "benchmark",
                      "sidecar", "renamed", "symlink", "missing",
                      "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
                      "failure", "counts", "inventory", "digest", "tail", "extra"):
@@ -91,7 +92,17 @@ class CampaignControls(unittest.TestCase):
                     row = dict(binary=BINARY, source=SOURCE, tree=TREE, previous=tail,
                                index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
                     if i == 11:
-                        if case == "unknown":
+                        if case == "contradictory":
+                            data = b"test result: failed\n" + data
+                        elif case == "trailing":
+                            data += b"\nunresolved test result"
+                        elif case == "duplicate_run":
+                            data = b"running 5 tests\n" + data
+                        elif case == "false_total":
+                            data = data.replace(b"running 5 tests", b"running 6 tests")
+                        elif case == "filtered":
+                            data = data.replace(b"0 filtered out", b"0 filtered out of 8")
+                        elif case == "unknown":
                             row["override"] = True
                         elif case == "boolean_exit":
                             row["code"] = False
@@ -139,8 +150,9 @@ class CampaignControls(unittest.TestCase):
                     tail = "other"
                 args = (base, SOURCE, TREE, BINARY, tail, listing)
                 if case == "valid":
-                    with redirect_stdout(io.StringIO()):
+                    with redirect_stdout(io.StringIO()) as printed:
                         check(*args)
+                    self.assertIn("15 mixed passes", printed.getvalue())
                 else:
                     with self.assertRaises(SystemExit):
                         check(*args)
