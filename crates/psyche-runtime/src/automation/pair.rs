@@ -354,6 +354,11 @@ fn stop_worker<T>(
 ) -> Result<Conversation<T>, Error> {
     child.kill().map_err(|_| Error::Host)?;
     let status = child.wait().map_err(|_| Error::Host)?;
+    // A clean exit may have won before the kill reached the worker. Its effect is
+    // unknown without the terminal frame, so it cannot become a stopped worker.
+    if signal(status) != Some(9) {
+        return Err(Error::Host);
+    }
     let observation = canonical_bytes(&json!({
         "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(stop).as_str(),
         "exitCode": status.code(),
@@ -625,13 +630,10 @@ pub(super) fn terminated(
                 super::strict_json(&termination.observation).map_err(|_| Error::Host)?;
             let stop_digest = observation["stopDigest"].as_str().ok_or(Error::Host)?;
             psyche_core::digest::Sha256Digest::parse(stop_digest).map_err(|_| Error::Host)?;
-            let exit_code = observation["exitCode"].as_i64();
-            let signal = observation["signal"].as_i64();
             if observation
                 != json!({"stopDigest": stop_digest, "exitCode": observation["exitCode"], "signal": observation["signal"]})
-                || exit_code.is_some() == signal.is_some()
-                || exit_code.is_some_and(|code| code < 0)
-                || signal.is_some_and(|number| number <= 0)
+                || !observation["exitCode"].is_null()
+                || observation["signal"] != 9
                 || canonical_bytes(&observation).map_err(|_| Error::Host)?
                     != termination.observation
             {
