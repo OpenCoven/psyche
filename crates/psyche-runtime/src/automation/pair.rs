@@ -621,6 +621,11 @@ pub(super) fn terminated(
             continue;
         };
         if let Some(termination) = evidence.termination {
+            if role == Role::Digest
+                && termination.assignment != packet.assignment_digest(execution, false, None)?
+            {
+                return Err(Error::Host);
+            }
             return Ok(Some(json!({
                 "status": "worker_terminated",
                 "executionId": execution,

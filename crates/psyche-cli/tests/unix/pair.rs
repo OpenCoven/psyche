@@ -680,3 +680,31 @@ fn stop_queued_during_entry_commit_terminates_the_original_worker() {
     assert!(retained_roles(&c.dir.path().join("data")).is_empty());
     assert_eq!(c.call("lookup", Some(&file))["status"], "worker_terminated");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_changed_termination_assignment_cannot_reopen_as_stopped() {
+    let (_, verifier) = installed_workers();
+    let mut c = Case::new();
+    let enrollment = enroll(&c, ORIGINAL_KEY, &fault_worker(), verifier);
+    let mut packet = pair_packet(&c, enrollment);
+    packet["request"]["text"] = json!("diagnostic fault:hang");
+    packet_sign(&mut packet);
+    c.receipt["packet"] = packet.clone();
+    let file = c.file("packet.json", &packet);
+    c.stops.set([StopLine::Valid, StopLine::None]);
+    assert_eq!(c.call("adopt", Some(&file))["status"], "worker_terminated");
+    let db =
+        rusqlite::Connection::open(c.dir.path().join("data/automation-pair-host.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE terminations SET assignment=?",
+        [format!("sha256:{}", "0".repeat(64))],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        c.call("lookup", Some(&file))["status"],
+        "invalid_host_evidence"
+    );
+    assert_eq!(pair_count(&c, None)["counts"], json!([1, 0]));
+}
