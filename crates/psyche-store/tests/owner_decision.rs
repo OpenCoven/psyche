@@ -1314,12 +1314,26 @@ fn history_reader_child() {
                 Revocation => view.revoked.as_ref(),
             };
             assert_eq!(reference, Some(&e.packet));
+            // Reconstruct only from durable evidence. Even a future-dated
+            // historical expiry must replay before consulting today's clock.
+            let bytes = canonical_bytes(&evidence["packet"]).unwrap();
+            let replay = admit(db, &bytes, &pins(), |_| {
+                panic!("historical delivery requested fresh eligibility")
+            })
+            .unwrap();
+            assert!(replay.replay);
+            assert_eq!(replay.original, e.packet);
+            assert_eq!(replay.recovery, view);
             assert_eq!(
                 e.eligibility_checked_at_admission,
                 matches!(e.stage, Request | Consumption)
                     || (e.stage == Answer && view.decision != Some(Expired))
             );
         }
+        assert_eq!(
+            explanation::inspect(db, &view.approval, &pins()).unwrap(),
+            history
+        );
         let text = serde_json::to_string(&history).unwrap();
         assert!(text.len() <= 8192);
         for private in ["signatures", "nonce", "current", "private_key"] {
