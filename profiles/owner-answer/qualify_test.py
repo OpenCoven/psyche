@@ -125,7 +125,11 @@ class Runner(unittest.TestCase):
             qualify.run(self.exe, self.pin, self.out)
         self.assertTrue((self.out / "INCOMPLETE").exists())
         self.assertTrue((self.out / "00000.log").is_file())
-        self.assertEqual(json.loads((self.out / "manifest.jsonl").read_text())["code"], 3)
+        row = json.loads((self.out / "manifest.jsonl").read_text())
+        self.assertEqual(row["code"], 3)
+        self.assertIs(row["complete"], False)
+        self.assertEqual((row["version"], row["listing"], row["seed"], row["threads"], row["timeout"]),
+                         (2, "f" * 64, 0, 1, 300))
 
     def test_interrupted_pass_records_only_bounded_diagnostics(self):
         import json

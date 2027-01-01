@@ -128,7 +128,9 @@ def check(base, source, tree, binary, last, listing):
                                  ("binary", binary, 64), ("final", last, 64)):
         require(isinstance(value, str) and len(value) == length
                 and re.fullmatch("[0-9a-f]+", value), f"invalid pin for {field}")
-    names = inventory(read_file(listing, 128 * 1024, "listing"))
+    test_list = read_file(listing, 128 * 1024, "listing")
+    names = inventory(test_list)
+    listing_sha = sha(test_list)
     summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
     manifest = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest")
     require(manifest.count(b"\n") <= 32_768, "too many rows")
@@ -149,7 +151,18 @@ def check(base, source, tree, binary, last, listing):
         row = decode_row(line, index)
         fields = {"source", "tree", "binary", "index", "previous", "sha256",
                   "start", "end", "utc", "code"}
-        require(type(row) is dict and row.keys() == fields, f"invalid fields in row {index}")
+        require(type(row) is dict, f"invalid row {index}")
+        if not index:
+            versioned = "version" in row
+        if versioned:
+            fields.update(("version", "seed", "threads", "timeout", "listing", "complete"))
+            for key, expected_value in (("version", 2), ("seed", index), ("threads", 1), ("timeout", 300)):
+                require(type(row.get(key)) is int and row[key] == expected_value,
+                        f"invalid {key} in row {index}")
+            require(row.get("listing") == listing_sha, f"inventory digest mismatch in row {index}")
+            require(row.get("complete") is (index == len(lines) - 1),
+                    f"incorrect completion flag in row {index}")
+        require(row.keys() == fields, f"invalid fields in row {index}")
         for field in ("index", "start", "end", "utc", "code"):
             require(type(row[field]) is int and 0 <= row[field] < 2**63,
                     f"invalid {field} in row {index}")

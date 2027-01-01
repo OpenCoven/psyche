@@ -75,7 +75,8 @@ class CampaignControls(unittest.TestCase):
             output = controls[name] + "\n" if name in controls else ""
             reports.append(f"test {name} ... {output}ok")
         template = "\n".join([*reports, "", summary])
-        for case in ("valid", "impossible_elapsed", "invented_precision",
+        for case in ("valid", "v2_valid", "v2_unfinished", "v2_seed", "v2_early", "v2_mixed", "v2_version", "v2_listing", "v2_timeout", "v2_threads",
+                     "impossible_elapsed", "invented_precision",
                      "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
                      "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
                      "extra_digit", "extra_control", "oversize_projection", "negative_latency",
@@ -172,6 +173,14 @@ class CampaignControls(unittest.TestCase):
                             data = data.replace(b"uses=2", b"uses=3")
                         elif case == "inventory":
                             data = data.replace(b"vectors", b"other")
+                    if case.startswith("v2_") and not (case == "v2_mixed" and i == 12):
+                        row.update(version=2, complete=i == 24 and case != "v2_unfinished",
+                                   listing=digest(listing.read_bytes()), seed=i, threads=1, timeout=300)
+                        if i == 11:
+                            row.update({"v2_seed": {"seed": 10}, "v2_early": {"complete": True},
+                                        "v2_version": {"version": 3}, "v2_listing": {"listing": BINARY},
+                                        "v2_timeout": {"timeout": 301}, "v2_threads": {"threads": True}}
+                                       .get(case, {}))
                     row["sha256"] = digest(data)
                     if case == "digest" and i == 11:
                         data += b" "
@@ -195,7 +204,7 @@ class CampaignControls(unittest.TestCase):
                 if case == "tail":
                     tail = "other"
                 args = (base, SOURCE, TREE, BINARY, tail, listing)
-                if case == "valid":
+                if case in ("valid", "v2_valid"):
                     with redirect_stdout(io.StringIO()) as printed:
                         check(*args)
                     self.assertIn("15 mixed passes", printed.getvalue())

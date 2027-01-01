@@ -113,7 +113,7 @@ def sync_directory(directory):
 def run(exe, expected, destination):
     identity = preflight(exe, expected, destination)
     source, tree = source_identity()
-    listing_digest(exe)
+    listing = listing_digest(exe)
     check_executable(exe, expected, identity)
     try:
         destination.mkdir(mode=0o700)
@@ -123,7 +123,7 @@ def run(exe, expected, destination):
     marker = destination / "INCOMPLETE"
     marker.touch(exist_ok=False)
     sync_directory(destination)
-    collect(exe, expected, destination, identity, source, tree)
+    collect(exe, expected, destination, identity, source, tree, listing)
     sync_directory(destination)
     marker.unlink()
     sync_directory(destination)
@@ -143,7 +143,7 @@ def record_interruption(destination, index, reason, log):
     raise SystemExit(f"pass {index}: {reason}. Preserve this directory and restart in a fresh one.") from None
 
 
-def collect(exe, expected, destination, identity, source, tree):
+def collect(exe, expected, destination, identity, source, tree, listing):
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
         while start is None or after - start < 3_600_000_000_000:
@@ -174,6 +174,8 @@ def collect(exe, expected, destination, identity, source, tree):
             source_identity((source, tree))
             check_executable(exe, expected, identity)
             row = dict(
+                version=2, listing=listing, seed=index, threads=1, timeout=300,
+                complete=result.returncode == 0 and start is not None and after - start >= 3_600_000_000_000,
                 source=source, tree=tree, binary=expected, previous=previous,
                 index=index, start=before, end=after, utc=time.time_ns(),
                 code=result.returncode, sha256=checksum(log),
