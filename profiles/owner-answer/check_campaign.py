@@ -35,6 +35,13 @@ def check(base, source, tree, binary, last, listing):
     previous = None
     for index, line in enumerate(lines):
         row = json.loads(line)
+        fields = {"source", "tree", "binary", "index", "previous", "sha256",
+                  "start", "end", "utc", "code"}
+        require(type(row) is dict and row.keys() == fields, f"invalid fields in row {index}")
+        for field in ("index", "start", "end", "utc", "code"):
+            require(type(row[field]) is int and 0 <= row[field] < 2**63,
+                    f"invalid {field} in row {index}")
+        require(row["utc"] > 0, f"missing wall time in row {index}")
         require(line == (json.dumps(row, sort_keys=True) + "\n").encode(), "manifest encoding")
         require(row["previous"] == previous and row["index"] == index, "chain mismatch")
         previous = sha(line)

@@ -24,7 +24,7 @@ class CampaignControls(unittest.TestCase):
                               "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
                               "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
                               "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "short", "gap", "binary", "tree", "source", "chain", "exit",
+        for case in ("valid", "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
                      "failure", "counts", "inventory", "digest", "tail", "extra"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
@@ -35,9 +35,19 @@ class CampaignControls(unittest.TestCase):
                     data = template.encode()
                     start = i * 240_000_000_000
                     row = dict(binary="binary", source="source", tree="tree", previous=tail,
-                               index=i, code=0, start=start, end=start + 240_000_000_000)
+                               index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
                     if i == 11:
-                        if case in ("binary", "source", "tree"):
+                        if case == "unknown":
+                            row["override"] = True
+                        elif case == "boolean_exit":
+                            row["code"] = False
+                        elif case == "lost_utc":
+                            del row["utc"]
+                        elif case == "negative_utc":
+                            row["utc"] = -1
+                        elif case == "fractional_index":
+                            row["index"] = float(i)
+                        elif case in ("binary", "source", "tree"):
                             row[case] = "other"
                         elif case == "gap":
                             row["start"] += 6_000_000_000
