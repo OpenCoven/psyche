@@ -49,6 +49,7 @@ class CampaignControls(unittest.TestCase):
             self.assertIn(reason, str(error.exception))
             self.assertIn("row 0", str(error.exception))
             self.assertNotIn("private", str(error.exception))
+
     def test_invalid_external_pins_precede_file_access(self):
         for i, bad in enumerate(("f" * 39, "G" * 40, "a" * 65, None)):
             with self.subTest(position=i), self.assertRaisesRegex(SystemExit, "invalid pin"):
@@ -75,7 +76,8 @@ class CampaignControls(unittest.TestCase):
             output = controls[name] + "\n" if name in controls else ""
             reports.append(f"test {name} ... {output}ok")
         template = "\n".join([*reports, "", summary])
-        for case in ("valid", "v2_host_leak", "v2_missing_runtime", "v2_changed_runtime",
+        for case in ("valid", "carriage_rows", "unterminated", "overflow_rows", "blank_row",
+                     "v2_host_leak", "v2_missing_runtime", "v2_changed_runtime",
                      "v2_valid", "v2_unfinished", "v2_seed", "v2_early", "v2_mixed", "v2_version", "v2_listing", "v2_timeout", "v2_threads",
                      "impossible_elapsed", "invented_precision",
                      "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
@@ -194,7 +196,13 @@ class CampaignControls(unittest.TestCase):
                     line = (json.dumps(row, sort_keys=True) + "\n").encode()
                     rows.append(line)
                     tail = digest(line)
-                (base / "manifest.jsonl").write_bytes(b"".join(rows))
+                broken = {
+                    "carriage_rows": b"\r" * 32_769 + b"\n",
+                    "unterminated": b"".join(rows).rstrip(b"\n"),
+                    "overflow_rows": b"{}\n" * 32_769,
+                    "blank_row": b"".join(rows) + b"\n",
+                }
+                (base / "manifest.jsonl").write_bytes(broken.get(case, b"".join(rows)))
                 first = base / "00000.log"
                 if case == "sidecar":
                     (base / "interrupted.json").touch()
@@ -210,7 +218,10 @@ class CampaignControls(unittest.TestCase):
                 if case == "tail":
                     tail = "other"
                 args = (base, SOURCE, TREE, BINARY, tail, listing)
-                if case in ("valid", "v2_valid"):
+                if case in broken:
+                    with self.assertRaisesRegex(SystemExit, "manifest framing|too many rows"):
+                        check(*args)
+                elif case in ("valid", "v2_valid"):
                     with redirect_stdout(io.StringIO()) as printed:
                         check(*args)
                     self.assertIn("15 mixed passes", printed.getvalue())

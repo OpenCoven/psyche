@@ -133,6 +133,10 @@ def check(base, source, tree, binary, last, listing):
     listing_sha = sha(test_list)
     summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
     manifest = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest")
+    # bytes.splitlines also splits on CR. Count the same separators that
+    # will drive file allocation, even on a malformed archive.
+    require(manifest.endswith(b"\n") and b"\r" not in manifest
+            and not manifest.startswith(b"\n") and b"\n\n" not in manifest, "invalid manifest framing")
     require(manifest.count(b"\n") <= 32_768, "too many rows")
     lines = manifest.splitlines(keepends=True)
     require(len(lines) > 10, "incomplete cohorts")
