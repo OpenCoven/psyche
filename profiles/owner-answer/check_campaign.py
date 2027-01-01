@@ -24,6 +24,10 @@ def sha(data):
 
 
 def check(base, source, tree, binary, last, listing):
+    for field, value, length in (("source", source, 40), ("tree", tree, 40),
+                                 ("binary", binary, 64), ("final", last, 64)):
+        require(isinstance(value, str) and len(value) == length
+                and re.fullmatch("[0-9a-f]+", value), f"invalid pin for {field}")
     names = set(re.findall(r"^([\w:]+): test$", listing.read_text(), re.M))
     require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
              "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
@@ -44,6 +48,8 @@ def check(base, source, tree, binary, last, listing):
         require(row["utc"] > 0, f"missing wall time in row {index}")
         require(line == (json.dumps(row, sort_keys=True) + "\n").encode(), "manifest encoding")
         require(row["previous"] == previous and row["index"] == index, "chain mismatch")
+        require(isinstance(row["sha256"], str) and re.fullmatch("[0-9a-f]{64}", row["sha256"]),
+                f"invalid log digest in row {index}")
         previous = sha(line)
         require((row["source"], row["tree"], row["binary"]) == (source, tree, binary), "pin mismatch")
         start, end = row["start"], row["end"]

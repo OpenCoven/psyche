@@ -14,7 +14,19 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+SOURCE = "1" * 40
+TREE = "2" * 40
+BINARY = "a" * 64
+
+
 class CampaignControls(unittest.TestCase):
+    def test_invalid_external_pins_precede_file_access(self):
+        for i, bad in enumerate(("f" * 39, "G" * 40, "a" * 65, None)):
+            with self.subTest(position=i), self.assertRaisesRegex(SystemExit, "invalid pin"):
+                pins = [SOURCE, TREE, BINARY, "b" * 64]
+                pins[i] = bad
+                check(None, *pins, None)
+
     def test_reject_incomplete_or_mixed_evidence(self):
         names = ["cold_process_cohort", "crash_matrix", "interrupted_host_and_settlement",
                  "fresh_reader_explains_each_disposition_without_client_state", "vectors"]
@@ -34,7 +46,7 @@ class CampaignControls(unittest.TestCase):
                 for i in range(24 if case == "short" else 25):
                     data = template.encode()
                     start = i * 240_000_000_000
-                    row = dict(binary="binary", source="source", tree="tree", previous=tail,
+                    row = dict(binary=BINARY, source=SOURCE, tree=TREE, previous=tail,
                                index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
                     if i == 11:
                         if case == "unknown":
@@ -73,7 +85,7 @@ class CampaignControls(unittest.TestCase):
                     (base / "unaccounted.log").touch()
                 if case == "tail":
                     tail = "other"
-                args = (base, "source", "tree", "binary", tail, listing)
+                args = (base, SOURCE, TREE, BINARY, tail, listing)
                 if case == "valid":
                     with redirect_stdout(io.StringIO()):
                         check(*args)
