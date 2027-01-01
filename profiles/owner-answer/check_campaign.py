@@ -161,12 +161,21 @@ def check(base, source, tree, binary, last, listing):
         previous = sha(line)
         require((row["source"], row["tree"], row["binary"]) == (source, tree, binary), "pin mismatch")
         start, end = row["start"], row["end"]
-        require(type(start) is int and type(end) is int and 0 < end - start <= 301_000_000_000,
-                "invalid timing")
+        require(0 < end - start <= 300_000_000_000, f"invalid timing in pass {index}")
+        # UTC samples follow log fsync. Use monotonic time for all durations,
+        # and flag a wall clock divergence larger than the allowed idle gap.
+        offset = row["utc"] - end
         if index:
-            require(0 <= start - prior_end <= 5_000_000_000, "interrupted campaign")
+            require(0 <= start - prior_end <= 5_000_000_000, f"interrupted campaign at {index}")
+            require(row["utc"] >= prior_utc and abs(offset - initial_offset) <= 5_000_000_000,
+                    f"clock discontinuity in pass {index}")
+        else:
+            initial_offset = offset
+        prior_utc = row["utc"]
         if index == 10:
             soak_start = start
+        elif index > 10:
+            require(prior_end - soak_start < 3_600_000_000_000, "pass after completed soak")
         prior_end = end
         data = read_file(base / f"{index:05}.log", 1024**2, f"log {index}")
         require(row["code"] == 0 and sha(data) == row["sha256"], "exit or log mismatch")
@@ -179,8 +188,8 @@ def check(base, source, tree, binary, last, listing):
                              report[-1]), f"invalid test summary in pass {index}")
         check_results(report[1:-1], names, index)
     require(previous == last, "final pin mismatch")
+    require(prior_end - soak_start >= 3_600_000_000_000, "short soak")
     elapsed = (prior_end - soak_start) / 1e9
-    require(elapsed >= 3600, "short soak")
     print(f"10 clean cohorts, {len(lines) - 10} mixed passes, {elapsed:.3f}s, {len(names)} tests each")
 
 

@@ -75,7 +75,8 @@ class CampaignControls(unittest.TestCase):
             output = controls[name] + "\n" if name in controls else ""
             reports.append(f"test {name} ... {output}ok")
         template = "\n".join([*reports, "", summary])
-        for case in ("valid", "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
+        for case in ("valid", "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
+                     "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
                      "extra_digit", "extra_control", "oversize_projection", "negative_latency",
                      "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
                      "duplicate_name", "listing_noise", "wrong_total", "benchmark",
@@ -98,12 +99,21 @@ class CampaignControls(unittest.TestCase):
                     listing_text = listing_text.replace("0 benchmarks", "1 benchmark")
                 listing.write_text(listing_text)
                 tail, rows = None, []
-                for i in range(24 if case == "short" else 25):
+                for i in range({"short": 24, "extra_pass": 26}.get(case, 25)):
                     data = template.encode()
                     start = i * 240_000_000_000
                     row = dict(binary=BINARY, source=SOURCE, tree=TREE, previous=tail,
                                index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
+                    if case == "overrun" and i == 24:
+                        row["end"] = start + 300_000_000_001
+                        row["utc"] += 60_000_000_001
                     if i == 11:
+                        if case == "wall_jump":
+                            row["utc"] += 6_000_000_000
+                        elif case == "clock_reset":
+                            row["utc"] = 1
+                        elif case == "overlap":
+                            row["start"] -= 1
                         if case == "ignored_test":
                             data = data.replace(b"vectors ... ok", b"vectors ... ignored")
                         elif case == "unreported":
