@@ -79,6 +79,25 @@ class Runner(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "^cannot inspect source$"):
                 qualify.source_identity()
 
+    def install_listing(self, data, exit_code=0):
+        self.exe.write_text(
+            "#!/bin/sh\n[ \"$1\" = --list ] && [ \"$HOME\" = \"$TMPDIR\" ] || exit 17\n"
+            "cat <<'LIST'\n" + data + "LIST\nexit " + str(exit_code) + "\n")
+        self.pin = qualify.checksum(self.exe)
+
+    def test_listing_runs_in_private_home_and_requires_the_control_suite(self):
+        names = sorted(qualify.REQUIRED)
+        good = "".join(f"{name}: test\n" for name in names) + f"\n{len(names)} tests, 0 benchmarks\n"
+        self.install_listing(good)
+        self.assertEqual(qualify.listing_digest(self.exe), hashlib.sha256(good.encode()).hexdigest())
+        for data, code in ((good, 1), (good.replace("vectors:", "other:"), 0),
+                           (good.replace("vectors:", "crash_matrix:"), 0),
+                           (good.replace("0 benchmarks", "1 benchmark"), 0),
+                           ("private detail\n", 0), ("a" * 131073 + "\n", 0)):
+            self.install_listing(data, code)
+            with self.assertRaisesRegex(SystemExit, "^invalid owner test listing$"):
+                qualify.listing_digest(self.exe)
+
 
 if __name__ == "__main__":
     unittest.main()

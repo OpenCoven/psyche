@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,9 +71,41 @@ def source_identity(expected=None):
     return source, tree
 
 
+REQUIRED = {
+    "cold_process_cohort", "crash_matrix", "interrupted_host_and_settlement", "vectors",
+    "fresh_reader_explains_each_disposition_without_client_state",
+    "final_slot_and_all_retained_decisions_survive_competing_writers",
+    "model::all_answer_use_acknowledgement_and_revocation_orders_follow_the_same_model",
+    "bounded_discovery_reports_size_and_preserves_capacity",
+}
+
+
+def environment(home):
+    return {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin"}
+
+
+def listing_digest(exe):
+    try:
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as output:
+            subprocess.run([exe, "--list"], cwd=home, env=environment(home), timeout=30,
+                           stdout=output, stderr=subprocess.STDOUT, check=True)
+            output.seek(0)
+            data = output.read(128 * 1024 + 1)
+            lines = data.decode("ascii").splitlines()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise SystemExit("invalid owner test listing") from None
+    names = {line[:-6] for line in lines[:-2] if re.fullmatch(r"\w+(?:::\w+)*: test", line)}
+    if (len(data) > 128 * 1024 or not REQUIRED <= names or len(names) != len(lines) - 2
+            or lines[-2:] != ["", f"{len(names)} tests, 0 benchmarks"]):
+        raise SystemExit("invalid owner test listing")
+    return hashlib.sha256(data).hexdigest()
+
+
 def run(exe, expected, destination):
     identity = preflight(exe, expected, destination)
     source, tree = source_identity()
+    listing_digest(exe)
+    check_executable(exe, expected, identity)
     try:
         destination.mkdir(mode=0o700)
     except OSError:
@@ -84,8 +117,7 @@ def run(exe, expected, destination):
             check_executable(exe, expected, identity)
             log = destination / f"{index:05}.log"
             with tempfile.TemporaryDirectory() as home, log.open("xb") as output:
-                env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin",
-                       "PROPTEST_RNG_SEED": str(index)}
+                env = dict(environment(home), PROPTEST_RNG_SEED=str(index))
                 before = time.monotonic_ns()
                 if index == 10:
                     start = before
