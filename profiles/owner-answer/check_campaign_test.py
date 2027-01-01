@@ -20,6 +20,18 @@ BINARY = "a" * 64
 
 
 class CampaignControls(unittest.TestCase):
+    def test_malformed_rows_are_redacted(self):
+        from check_campaign import decode_row
+
+        for data, reason in [(b'{"private":1,"private":2}\n', "duplicate key"),
+                             (b'{"private":NaN}\n', "invalid number"),
+                             (b'{"private":\n', "invalid JSON"),
+                             (b'\xff\n', "invalid JSON"), (b'{}', "truncated")]:
+            with self.subTest(reason=reason), self.assertRaises(SystemExit) as error:
+                decode_row(data, 0)
+            self.assertIn(reason, str(error.exception))
+            self.assertIn("row 0", str(error.exception))
+            self.assertNotIn("private", str(error.exception))
     def test_invalid_external_pins_precede_file_access(self):
         for i, bad in enumerate(("f" * 39, "G" * 40, "a" * 65, None)):
             with self.subTest(position=i), self.assertRaisesRegex(SystemExit, "invalid pin"):

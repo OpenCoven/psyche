@@ -23,6 +23,25 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def decode_row(line, index):
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            require(key not in obj, f"duplicate key in row {index}")
+            obj[key] = value
+        return obj
+
+    def invalid_number(_):
+        raise SystemExit(f"invalid number in row {index}")
+
+    require(line.endswith(b"\n"), f"truncated row {index}")
+    try:
+        return json.loads(line.decode("utf-8"), object_pairs_hook=unique,
+                          parse_constant=invalid_number)
+    except (ValueError, RecursionError):
+        raise SystemExit(f"invalid JSON in row {index}") from None
+
+
 def check(base, source, tree, binary, last, listing):
     for field, value, length in (("source", source, 40), ("tree", tree, 40),
                                  ("binary", binary, 64), ("final", last, 64)):
@@ -38,7 +57,7 @@ def check(base, source, tree, binary, last, listing):
     require(len(list(base.glob("*.log"))) == len(lines), "unaccounted logs")
     previous = None
     for index, line in enumerate(lines):
-        row = json.loads(line)
+        row = decode_row(line, index)
         fields = {"source", "tree", "binary", "index", "previous", "sha256",
                   "start", "end", "utc", "code"}
         require(type(row) is dict and row.keys() == fields, f"invalid fields in row {index}")
