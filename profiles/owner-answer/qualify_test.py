@@ -1,0 +1,51 @@
+"""Disposable runner controls. These never qualify a candidate."""
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+import qualify
+
+
+class Runner(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.base = Path(private.name).resolve()
+        self.exe = self.base / "cohort"
+        self.exe.write_bytes(b"#!/bin/sh\nexit 3\n")
+        self.exe.chmod(0o700)
+        self.pin = hashlib.sha256(self.exe.read_bytes()).hexdigest()
+        self.out = self.base / "campaign"
+
+    def test_preflight_never_overwrites_evidence(self):
+        qualify.preflight(self.exe, self.pin, self.out)
+        self.assertFalse(self.out.exists())
+        self.out.write_bytes(b"first failure")
+        with self.assertRaisesRegex(SystemExit, "destination"):
+            qualify.preflight(self.exe, self.pin, self.out)
+        self.assertEqual(self.out.read_bytes(), b"first failure")
+        self.out.unlink()
+        self.out.symlink_to(self.base / "absent")
+        with self.assertRaisesRegex(SystemExit, "destination"):
+            qualify.preflight(self.exe, self.pin, self.out)
+
+    def test_require_reviewed_binary_and_private_parent(self):
+        link = self.base / "link"
+        link.symlink_to(self.exe)
+        for exe, pin, dest in ((link, self.pin, self.out), (self.exe, "0" * 64, self.out),
+                               (self.base, self.pin, self.out), (self.exe, self.pin, Path.cwd() / "out"),
+                               (self.exe, self.pin, self.base / "missing" / "run")):
+            with self.subTest(exe=exe, dest=dest), self.assertRaises(SystemExit):
+                qualify.preflight(exe, pin, dest)
+        self.base.chmod(0o755)
+        with self.assertRaisesRegex(SystemExit, "destination"):
+            qualify.preflight(self.exe, self.pin, self.out)
+        self.base.chmod(0o700)
+        self.exe.chmod(0o600)
+        with self.assertRaisesRegex(SystemExit, "executable"):
+            qualify.preflight(self.exe, self.pin, self.out)
+
+
+if __name__ == "__main__":
+    unittest.main()

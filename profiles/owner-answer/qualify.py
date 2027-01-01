@@ -13,15 +13,35 @@ def checksum(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def preflight(exe, expected, destination):
+    try:
+        if not exe.is_absolute() or exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK):
+            raise SystemExit("require an absolute path to a regular executable")
+        if checksum(exe) != expected:
+            raise SystemExit("executable SHA-256 mismatch")
+        parent = destination.parent.resolve(strict=True)
+        info = parent.stat()
+        if (not destination.is_absolute() or os.path.lexists(destination)
+                or not parent.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or Path.cwd() in (parent, *parent.parents) or not os.access(parent, os.W_OK | os.X_OK)):
+            raise SystemExit("require a new destination under a private directory outside the checkout")
+    except (OSError, RuntimeError):
+        raise SystemExit("cannot inspect executable or destination") from None
+
+
 def run(exe, expected, destination):
+    preflight(exe, expected, destination)
     def git(*args):
         return subprocess.check_output(["git", *args], text=True).strip()
 
-    if git("status", "--porcelain") or checksum(exe) != expected:
-        raise SystemExit("require a clean source and a matching binary")
+    if git("status", "--porcelain"):
+        raise SystemExit("require a clean source")
     source = git("rev-parse", "HEAD")
     tree = git("rev-parse", "HEAD^{tree}")
-    destination.mkdir(mode=0o700)
+    try:
+        destination.mkdir(mode=0o700)
+    except OSError:
+        raise SystemExit("cannot create fresh destination") from None
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
         while start is None or after - start < 3_600_000_000_000:
@@ -59,5 +79,7 @@ def run(exe, expected, destination):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: qualify.py EXECUTABLE SHA256 NEW_DIRECTORY")
     binary, pin, dest = sys.argv[1:]
-    run(Path(binary).resolve(strict=True), pin, Path(dest))
+    run(Path(binary), pin, Path(dest))
