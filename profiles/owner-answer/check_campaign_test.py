@@ -75,7 +75,8 @@ class CampaignControls(unittest.TestCase):
             output = controls[name] + "\n" if name in controls else ""
             reports.append(f"test {name} ... {output}ok")
         template = "\n".join([*reports, "", summary])
-        for case in ("valid", "v2_valid", "v2_unfinished", "v2_seed", "v2_early", "v2_mixed", "v2_version", "v2_listing", "v2_timeout", "v2_threads",
+        for case in ("valid", "v2_host_leak", "v2_missing_runtime", "v2_changed_runtime",
+                     "v2_valid", "v2_unfinished", "v2_seed", "v2_early", "v2_mixed", "v2_version", "v2_listing", "v2_timeout", "v2_threads",
                      "impossible_elapsed", "invented_precision",
                      "extra_pass", "overrun", "wall_jump", "clock_reset", "overlap",
                      "ignored_test", "stray_ok", "swap_controls", "missing_sample", "unreported",
@@ -176,6 +177,11 @@ class CampaignControls(unittest.TestCase):
                     if case.startswith("v2_") and not (case == "v2_mixed" and i == 12):
                         row.update(version=2, complete=i == 24 and case != "v2_unfinished",
                                    listing=digest(listing.read_bytes()), seed=i, threads=1, timeout=300)
+                        if (i == 0 and case != "v2_missing_runtime") or (i == 1 and case == "v2_changed_runtime"):
+                            row["runtime"] = dict(system="Darwin", machine="arm64", release="25.0.0",
+                                                  python="3.11.5", implementation="CPython")
+                            if case == "v2_host_leak":
+                                row["runtime"]["hostname"] = "private"
                         if i == 11:
                             row.update({"v2_seed": {"seed": 10}, "v2_early": {"complete": True},
                                         "v2_version": {"version": 3}, "v2_listing": {"listing": BINARY},

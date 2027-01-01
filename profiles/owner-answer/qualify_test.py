@@ -128,6 +128,8 @@ class Runner(unittest.TestCase):
         row = json.loads((self.out / "manifest.jsonl").read_text())
         self.assertEqual(row["code"], 3)
         self.assertIs(row["complete"], False)
+        self.assertEqual(row["runtime"], qualify.runtime_info())
+        self.assertEqual(set(row["runtime"]), {"system", "machine", "release", "python", "implementation"})
         self.assertEqual((row["version"], row["listing"], row["seed"], row["threads"], row["timeout"]),
                          (2, "f" * 64, 0, 1, 300))
 

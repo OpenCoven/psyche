@@ -155,6 +155,13 @@ def check(base, source, tree, binary, last, listing):
         if not index:
             versioned = "version" in row
         if versioned:
+            if not index:
+                fields.add("runtime")
+                host = row.get("runtime")
+                require(type(host) is dict and host.keys() ==
+                        {"system", "machine", "release", "python", "implementation"}
+                        and all(type(value) is str and re.fullmatch("[A-Za-z0-9_.+-]{1,128}", value)
+                                for value in host.values()), "invalid runner provenance")
             fields.update(("version", "seed", "threads", "timeout", "listing", "complete"))
             for key, expected_value in (("version", 2), ("seed", index), ("threads", 1), ("timeout", 300)):
                 require(type(row.get(key)) is int and row[key] == expected_value,

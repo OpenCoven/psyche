@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import signal
 import subprocess
@@ -110,6 +111,12 @@ def sync_directory(directory):
         os.close(handle)
 
 
+def runtime_info():
+    # This describes the test host. Compiler provenance belongs to the separate build log.
+    return dict(system=platform.system(), machine=platform.machine(), release=platform.release(),
+                python=platform.python_version(), implementation=platform.python_implementation())
+
+
 def run(exe, expected, destination):
     identity = preflight(exe, expected, destination)
     source, tree = source_identity()
@@ -180,6 +187,8 @@ def collect(exe, expected, destination, identity, source, tree, listing):
                 index=index, start=before, end=after, utc=time.time_ns(),
                 code=result.returncode, sha256=checksum(log),
             )
+            if not index:
+                row["runtime"] = runtime_info()
             line = (json.dumps(row, sort_keys=True) + "\n").encode()
             manifest.write(line)
             persist(manifest)
