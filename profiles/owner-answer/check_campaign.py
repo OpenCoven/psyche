@@ -67,15 +67,28 @@ def decode_row(line, index):
         raise SystemExit(f"invalid JSON in row {index}") from None
 
 
+def inventory(data):
+    lines = decode_text(data, "listing").splitlines()
+    count = len(lines) - 2
+    require(count > 0 and lines[-2:] == ["", f"{count} tests, 0 benchmarks"],
+            "invalid listing summary")
+    names = set()
+    for line in lines[:-2]:
+        match = re.fullmatch(r"(\w+(?:::\w+)*): test", line, re.ASCII)
+        require(match and match[1] not in names, "invalid or duplicate test name")
+        names.add(match[1])
+    require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
+             "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
+            "wrong feature set")
+    return names
+
+
 def check(base, source, tree, binary, last, listing):
     for field, value, length in (("source", source, 40), ("tree", tree, 40),
                                  ("binary", binary, 64), ("final", last, 64)):
         require(isinstance(value, str) and len(value) == length
                 and re.fullmatch("[0-9a-f]+", value), f"invalid pin for {field}")
-    names = set(re.findall(r"^([\w:]+): test$", decode_text(read_file(listing, 128 * 1024, "listing"), "listing"), re.M))
-    require({"crash_matrix", "fresh_reader_explains_each_disposition_without_client_state",
-             "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
-            "wrong feature set")
+    names = inventory(read_file(listing, 128 * 1024, "listing"))
     summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
     manifest = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest")
     require(manifest.count(b"\n") <= 32_768, "too many rows")

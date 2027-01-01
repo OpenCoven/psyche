@@ -65,14 +65,25 @@ class CampaignControls(unittest.TestCase):
                               "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
                               "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
                               "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "sidecar", "renamed", "symlink", "missing",
+        for case in ("valid", "duplicate_name", "listing_noise", "wrong_total", "benchmark",
+                     "sidecar", "renamed", "symlink", "missing",
                      "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
                      "failure", "counts", "inventory", "digest", "tail", "extra"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp) / "run"
                 base.mkdir()
                 listing = Path(tmp) / "tests"
-                listing.write_text("".join(f"{name}: test\n" for name in names))
+                listing_text = "".join(f"{name}: test\n" for name in names)
+                if case == "duplicate_name":
+                    listing_text += "vectors: test\n"
+                elif case == "listing_noise":
+                    listing_text += "unparsed test name\n"
+                listing_text += f"\n{len(names)} tests, 0 benchmarks\n"
+                if case == "wrong_total":
+                    listing_text = listing_text.replace("5 tests,", "6 tests,")
+                elif case == "benchmark":
+                    listing_text = listing_text.replace("0 benchmarks", "1 benchmark")
+                listing.write_text(listing_text)
                 tail, rows = None, []
                 for i in range(24 if case == "short" else 25):
                     data = template.encode()
