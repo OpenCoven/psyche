@@ -101,6 +101,14 @@ def listing_digest(exe):
     return hashlib.sha256(data).hexdigest()
 
 
+def sync_directory(directory):
+    handle = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
 def run(exe, expected, destination):
     identity = preflight(exe, expected, destination)
     source, tree = source_identity()
@@ -110,6 +118,17 @@ def run(exe, expected, destination):
         destination.mkdir(mode=0o700)
     except OSError:
         raise SystemExit("cannot create fresh destination") from None
+    sync_directory(destination.parent)
+    marker = destination / "INCOMPLETE"
+    marker.touch(exist_ok=False)
+    sync_directory(destination)
+    collect(exe, expected, destination, identity, source, tree)
+    sync_directory(destination)
+    marker.unlink()
+    sync_directory(destination)
+
+
+def collect(exe, expected, destination, identity, source, tree):
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
         while start is None or after - start < 3_600_000_000_000:
@@ -139,6 +158,7 @@ def run(exe, expected, destination):
             manifest.write(line)
             manifest.flush()
             os.fsync(manifest.fileno())
+            sync_directory(destination)
             previous = hashlib.sha256(line).hexdigest()
             print(index, result.returncode, (after - before) / 1e9, previous, flush=True)
             if result.returncode:

@@ -98,6 +98,35 @@ class Runner(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "^invalid owner test listing$"):
                 qualify.listing_digest(self.exe)
 
+    def test_failure_after_final_write_still_marks_archive_incomplete(self):
+        from unittest.mock import patch
+
+        def interrupted(exe, expected, destination, *pins):
+            (destination / "manifest.jsonl").write_text("last line\n")
+            raise KeyboardInterrupt()
+
+        with patch("qualify.listing_digest", return_value="f" * 64), \
+                patch("qualify.source_identity", return_value=("a" * 40, "b" * 40)), \
+                patch("qualify.collect", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            qualify.run(self.exe, self.pin, self.out)
+        self.assertTrue((self.out / "INCOMPLETE").exists())
+        self.assertTrue((self.out / "manifest.jsonl").exists())
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
+        with self.assertRaisesRegex(SystemExit, "destination"):
+            qualify.run(self.exe, self.pin, self.out)
+
+    def test_real_nonzero_exit_retains_log_and_invalidates_run(self):
+        import json
+        from unittest.mock import patch
+
+        with patch("qualify.listing_digest", return_value="f" * 64), \
+                patch("qualify.source_identity", return_value=("a" * 40, "b" * 40)), \
+                self.assertRaisesRegex(SystemExit, "failed cohort"):
+            qualify.run(self.exe, self.pin, self.out)
+        self.assertTrue((self.out / "INCOMPLETE").exists())
+        self.assertTrue((self.out / "00000.log").is_file())
+        self.assertEqual(json.loads((self.out / "manifest.jsonl").read_text())["code"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
