@@ -59,15 +59,37 @@ Use the optional Rust signer adapter for a potentially blocking proof provider. 
 
 Run the optional Cave and Phase 4 commands above separately. The repository gate uses the independent offline vectors without external checkouts. Process exit tests do not simulate loss of storage power.
 
+## Historical reader compatibility
+
+Use a reviewed committed HEAD with the older source object available locally. Run from the repository root on macOS or Linux with the locked dependencies already cached. Supply a fresh absolute output path outside the checkout. The harness builds Git archives in distinct Cargo targets and saves the exact revisions, executable hashes, disposable databases and comparison logs. It compares the fixture helpers before exercising either reader.
+
+```sh
+bash profiles/owner-answer/historical.sh "$new_private_output"
+(cd "$new_private_output" && shasum -a 256 -c SHA256SUMS)
+```
+
+| Disposable history | Observed result with the legacy reader at 315b763d9fd86aaf94383158c8a4ae2fc9f80aaa and the candidate |
+| --- | --- |
+| Ordinary approval, consumption, later acknowledgement and revocation | Both readers produce the same decision projection in either write direction. |
+| Legacy writer loses an approval reply | The candidate replays the answer, consumes once and replays consumption. The legacy reader sees the same projection. |
+| Acknowledgement arrives after consumption with an earlier signed time | Legacy read and admission return `Stale`. Reopening with the candidate retains the original evidence and one consumption. |
+
+For this last ordering, keep a compatible reader available during rollback. Preserve the original store and verification pins. Do not reorder events, discard an acknowledgement or request fresh consent to make an older reader succeed. Even a consistent restored snapshot needs an independent current producer fence before a new effect can be considered.
+
 ## Private qualification on macOS or Linux
 
 Use a clean committed checkout and a private directory outside the worktree. Build the exact locked Rust test target above with `--no-run --message-format=json`. Verify the emitted test executable, copy it into the private directory and retain the source commit, tree, compiler version, build output and binary SHA-256 independently. The normal test path embeds the pinned vectors. Only run a reviewed local executable. Set binary, pin and out to its absolute path, SHA-256 and a new output directory. Keep the listing outside that directory. Run from the repository root.
 
 ```sh
 python3 -B profiles/owner-answer/check_campaign_test.py
+python3 -B profiles/owner-answer/qualify_test.py
 "$binary" --list > "$listing"
 python3 -IB profiles/owner-answer/qualify.py "$binary" "$pin" "$out"
 python3 -IB profiles/owner-answer/check_campaign.py "$out" "$source" "$tree" "$pin" "$last" "$listing"
 ```
+
+The output parent must already exist, belong to the invoking user and grant no group or other access. Supply a regular executable rather than a symlink. The runner checks its identity and content and samples the clean source around each pass. Keep the independently captured listing byte-for-byte. New version 2 rows bind its digest, the pass index as property seed, one test thread, the 300-second limit and the final completion flag. The first row records platform and Python details. Preserve separate compiler and build evidence. The checker continues to read complete original unversioned archives with the expected libtest transcript.
+
+Treat an `INCOMPLETE` marker, interrupted receipt, leftover log or nonzero exit as failed collection. Keep the whole directory private. A partial log may contain sensitive process output. Use the pass number, reason and digest from `interrupted.json` when available. Never delete a marker or append another run. If the checker reports a timing gap, inspect host load and clock synchronization before repeating. Each monotonic gap and cumulative wall clock divergence must stay within five seconds. Each pass has a 1 MiB log limit. The manifest is bounded to 16 MiB, 32,768 rows and 4 KiB per row. Keep all operator notes and pins outside the campaign directory.
 
 Keep the last row digest printed by the successful runner as the independent `last` pin. Each pass uses a fresh home, temporary directory, process and property seed derived from its index. Ten clean passes precede a continuous hour of complete mixed passes. A timeout, failure, missing control, manifest mismatch, gap over five seconds or candidate change invalidates the run. Preserve failures separately and start a new directory. The checker verifies local consistency against supplied pins. It cannot attest that an executable was built from a particular tree or that an external producer has fenced an effect. Neither a partial run nor a synthetic checker test constitutes acceptance.
