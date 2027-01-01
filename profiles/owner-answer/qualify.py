@@ -10,27 +10,52 @@ import time
 
 
 def checksum(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def executable_identity(exe, expected):
+    def fingerprint():
+        metadata = exe.lstat()
+        return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
+
+    try:
+        initial = fingerprint()
+        if exe.is_symlink() or not exe.is_file() or checksum(exe) != expected:
+            raise SystemExit("executable SHA-256 mismatch")
+        if fingerprint() != initial:
+            raise SystemExit("executable changed while hashing")
+        return initial
+    except OSError:
+        raise SystemExit("executable unavailable") from None
+
+
+def check_executable(exe, expected, identity):
+    if executable_identity(exe, expected) != identity:
+        raise SystemExit("executable changed during qualification")
 
 
 def preflight(exe, expected, destination):
     try:
         if not exe.is_absolute() or exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK):
             raise SystemExit("require an absolute path to a regular executable")
-        if checksum(exe) != expected:
-            raise SystemExit("executable SHA-256 mismatch")
+        identity = executable_identity(exe, expected)
         parent = destination.parent.resolve(strict=True)
         info = parent.stat()
         if (not destination.is_absolute() or os.path.lexists(destination)
                 or not parent.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077
                 or Path.cwd() in (parent, *parent.parents) or not os.access(parent, os.W_OK | os.X_OK)):
             raise SystemExit("require a new destination under a private directory outside the checkout")
+        return identity
     except (OSError, RuntimeError):
         raise SystemExit("cannot inspect executable or destination") from None
 
 
 def run(exe, expected, destination):
-    preflight(exe, expected, destination)
+    identity = preflight(exe, expected, destination)
     def git(*args):
         return subprocess.check_output(["git", *args], text=True).strip()
 
@@ -45,8 +70,7 @@ def run(exe, expected, destination):
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
         while start is None or after - start < 3_600_000_000_000:
-            if checksum(exe) != expected:
-                raise SystemExit("binary changed")
+            check_executable(exe, expected, identity)
             log = destination / f"{index:05}.log"
             with tempfile.TemporaryDirectory() as home, log.open("xb") as output:
                 env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin",
@@ -61,6 +85,7 @@ def run(exe, expected, destination):
                 after = time.monotonic_ns()
                 output.flush()
                 os.fsync(output.fileno())
+            check_executable(exe, expected, identity)
             row = dict(
                 source=source, tree=tree, binary=expected, previous=previous,
                 index=index, start=before, end=after, utc=time.time_ns(),
@@ -72,8 +97,8 @@ def run(exe, expected, destination):
             os.fsync(manifest.fileno())
             previous = hashlib.sha256(line).hexdigest()
             print(index, result.returncode, (after - before) / 1e9, previous, flush=True)
-            if result.returncode or checksum(exe) != expected:
-                raise SystemExit("failed cohort or binary drift")
+            if result.returncode:
+                raise SystemExit("failed cohort")
             index += 1
 
 

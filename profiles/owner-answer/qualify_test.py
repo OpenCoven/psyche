@@ -46,6 +46,19 @@ class Runner(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "executable"):
             qualify.preflight(self.exe, self.pin, self.out)
 
+    def test_binary_identity_is_stable_across_reads(self):
+        identity = qualify.executable_identity(self.exe, self.pin)
+        self.assertEqual(identity, qualify.executable_identity(self.exe, self.pin))
+        other = self.base / "replacement"
+        other.write_bytes(self.exe.read_bytes())
+        other.chmod(0o700)
+        other.replace(self.exe)
+        with self.assertRaisesRegex(SystemExit, "changed"):
+            qualify.check_executable(self.exe, self.pin, identity)
+        self.exe.write_bytes(b"changed executable")
+        with self.assertRaisesRegex(SystemExit, "mismatch"):
+            qualify.executable_identity(self.exe, self.pin)
+
 
 if __name__ == "__main__":
     unittest.main()
