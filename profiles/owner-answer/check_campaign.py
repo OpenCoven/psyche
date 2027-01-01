@@ -83,6 +83,12 @@ def inventory(data):
     return names
 
 
+def check_measurement(suffix, count, index):
+    sample = re.fullmatch(r" bytes=([1-9][0-9]{0,5}) micros=([0-9]{1,9})", suffix)
+    require(sample and int(sample[1]) <= 8192 * count and int(sample[2]) <= 300_000_000,
+            f"invalid discovery measurement in pass {index}")
+
+
 def check(base, source, tree, binary, last, listing):
     for field, value, length in (("source", source, 40), ("tree", tree, 40),
                                  ("binary", binary, 64), ("final", last, 64)):
@@ -143,6 +149,11 @@ def check(base, source, tree, binary, last, listing):
                 "failed test")
         for marker in CONTROLS:
             require(text.count(marker) == 1, f"missing or duplicate control in {index}")
+            suffix = text.split(marker, 1)[1].split("\n", 1)[0]
+            if marker.startswith("full "):
+                check_measurement(suffix, 32, index)
+            else:
+                require(not suffix, f"unexpected control suffix in pass {index}")
     require(previous == last, "final pin mismatch")
     elapsed = (prior_end - soak_start) / 1e9
     require(elapsed >= 3600, "short soak")

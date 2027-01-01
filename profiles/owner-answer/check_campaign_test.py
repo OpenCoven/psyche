@@ -63,9 +63,10 @@ class CampaignControls(unittest.TestCase):
         template = "\n".join(["running 5 tests", *(f"test {name} ... ok" for name in names),
                               "canonical requests=4 answers=4 uses=2 revoked=1 acknowledged=0",
                               "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
-                              "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
+                              "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161 bytes=62849 micros=10",
                               "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
+        for case in ("valid", "extra_digit", "extra_control", "oversize_projection", "negative_latency",
+                     "contradictory", "trailing", "duplicate_run", "false_total", "filtered",
                      "duplicate_name", "listing_noise", "wrong_total", "benchmark",
                      "sidecar", "renamed", "symlink", "missing",
                      "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
@@ -92,7 +93,15 @@ class CampaignControls(unittest.TestCase):
                     row = dict(binary=BINARY, source=SOURCE, tree=TREE, previous=tail,
                                index=i, code=0, utc=1_800_000_000_000_000_000 + start, start=start, end=start + 240_000_000_000)
                     if i == 11:
-                        if case == "contradictory":
+                        if case == "extra_digit":
+                            data = data.replace(b"settlements=1", b"settlements=10")
+                        elif case == "extra_control":
+                            data = data.replace(b"acknowledged=0", b"acknowledged=0 acknowledged=1")
+                        elif case == "oversize_projection":
+                            data = data.replace(b"bytes=62849", b"bytes=999999")
+                        elif case == "negative_latency":
+                            data = data.replace(b"micros=10", b"micros=-1")
+                        elif case == "contradictory":
                             data = b"test result: failed\n" + data
                         elif case == "trailing":
                             data += b"\nunresolved test result"
