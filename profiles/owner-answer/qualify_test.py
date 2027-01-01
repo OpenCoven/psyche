@@ -127,6 +127,34 @@ class Runner(unittest.TestCase):
         self.assertTrue((self.out / "00000.log").is_file())
         self.assertEqual(json.loads((self.out / "manifest.jsonl").read_text())["code"], 3)
 
+    def test_interrupted_pass_records_only_bounded_diagnostics(self):
+        import json
+        import subprocess
+        from unittest.mock import patch
+
+        for index, (error, reason) in enumerate((
+                (subprocess.TimeoutExpired("private", 300), "timeout"),
+                (KeyboardInterrupt(), "interrupted"),
+                (OSError("private"), "launch_failed"))):
+            def fail(*args, **kwargs):
+                self.assertEqual(kwargs["timeout"], 300)
+                kwargs["stdout"].write(b"private detail")
+                raise error
+
+            out = self.base / str(index)
+            with self.subTest(reason=reason), patch("qualify.listing_digest", return_value="f" * 64), \
+                    patch("qualify.source_identity", return_value=("a" * 40, "b" * 40)), \
+                    patch("qualify.subprocess.run", side_effect=fail), \
+                    self.assertRaisesRegex(SystemExit, f"pass 0: {reason}"):
+                qualify.run(self.exe, self.pin, out)
+            self.assertEqual((out / "manifest.jsonl").read_bytes(), b"")
+            self.assertTrue((out / "INCOMPLETE").exists())
+            receipt = (out / "interrupted.json").read_text()
+            self.assertNotIn("private", receipt)
+            self.assertEqual(json.loads(receipt), {
+                "reason": reason, "index": 0, "sha256": hashlib.sha256(b"private detail").hexdigest(),
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

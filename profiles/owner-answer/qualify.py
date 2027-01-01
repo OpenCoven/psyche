@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,20 @@ def run(exe, expected, destination):
     sync_directory(destination)
 
 
+def persist(stream):
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def record_interruption(destination, index, reason, log):
+    receipt = dict(index=index, reason=reason, sha256=checksum(log))
+    with (destination / "interrupted.json").open("x", encoding="ascii") as output:
+        output.write(json.dumps(receipt, sort_keys=True) + "\n")
+        persist(output)
+    sync_directory(destination)
+    raise SystemExit(f"pass {index}: {reason}. Preserve this directory and restart in a fresh one.") from None
+
+
 def collect(exe, expected, destination, identity, source, tree):
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
@@ -140,13 +155,22 @@ def collect(exe, expected, destination, identity, source, tree):
                 before = time.monotonic_ns()
                 if index == 10:
                     start = before
-                result = subprocess.run(
-                    [exe, "--test-threads=1", "--nocapture"],
-                    env=env, cwd=home, timeout=300, stdout=output, stderr=subprocess.STDOUT,
-                )
-                after = time.monotonic_ns()
-                output.flush()
-                os.fsync(output.fileno())
+                try:
+                    result = subprocess.run(
+                        [exe, "--test-threads=1", "--nocapture"],
+                        env=env, cwd=home, timeout=300, stdout=output, stderr=subprocess.STDOUT,
+                    )
+                    after = time.monotonic_ns()
+                except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError) as failure:
+                    if isinstance(failure, subprocess.TimeoutExpired):
+                        reason = "timeout"
+                    elif isinstance(failure, KeyboardInterrupt):
+                        reason = "interrupted"
+                    else:
+                        reason = "launch_failed"
+                    persist(output)
+                    record_interruption(destination, index, reason, log)
+                persist(output)
             source_identity((source, tree))
             check_executable(exe, expected, identity)
             row = dict(
@@ -156,8 +180,7 @@ def collect(exe, expected, destination, identity, source, tree):
             )
             line = (json.dumps(row, sort_keys=True) + "\n").encode()
             manifest.write(line)
-            manifest.flush()
-            os.fsync(manifest.fileno())
+            persist(manifest)
             sync_directory(destination)
             previous = hashlib.sha256(line).hexdigest()
             print(index, result.returncode, (after - before) / 1e9, previous, flush=True)
@@ -171,4 +194,8 @@ if __name__ == "__main__":
     if len(sys.argv) != 4:
         raise SystemExit("usage: qualify.py EXECUTABLE SHA256 NEW_DIRECTORY")
     binary, pin, dest = sys.argv[1:]
-    run(Path(binary), pin, Path(dest))
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        run(Path(binary), pin, Path(dest))
+    except (KeyboardInterrupt, OSError):
+        raise SystemExit("qualification interrupted or storage unavailable. Preserve output and restart.") from None
