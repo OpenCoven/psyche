@@ -1762,3 +1762,46 @@ fn readers_see_only_commits_while_a_signer_abandons_admission() {
     }
     assert_eq!(counts(db), [1, 1, 1]);
 }
+
+#[test]
+fn signed_neighbor_references_cannot_acknowledge_revoke_or_consume() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let left = packets(1);
+    let right = packets(2);
+    for pair in [&left, &right] {
+        send(db, &pair[0]).unwrap();
+        send(db, &pair[1]).unwrap();
+    }
+    let histories =
+        || [&left, &right].map(|ps| explanation::inspect(db, &ps[0].approval, &pins()).unwrap());
+    let original = histories();
+    let q = proposal(1);
+    let foreign = digest(&right[1]).unwrap();
+    for fact in [
+        Fact::Acknowledge {
+            answer: foreign.clone(),
+        },
+        Fact::Revoke {
+            request: digest(&right[0]).unwrap(),
+        },
+        Fact::Consume {
+            answer: foreign,
+            attempt: q.attempt.clone(),
+            action: q.action.clone(),
+        },
+    ] {
+        let wrong = packet(&q, fact);
+        assert_eq!(
+            admit(db, &raw(&wrong), &pins(), |_| panic!()),
+            Err(Denial::WrongContext)
+        );
+        assert_eq!(histories(), original);
+    }
+    for i in [3, 4, 5] {
+        assert!(!send(db, &left[i]).unwrap().replay);
+    }
+    assert_eq!(histories()[1], original[1]);
+    assert_eq!(counts(db), [2, 2, 1]);
+}
