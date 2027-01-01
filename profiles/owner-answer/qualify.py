@@ -54,15 +54,25 @@ def preflight(exe, expected, destination):
         raise SystemExit("cannot inspect executable or destination") from None
 
 
+def source_identity(expected=None):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", *args], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+
+    try:
+        if git("rev-parse", "--show-prefix") or git("status", "--porcelain", "--untracked-files=all"):
+            raise SystemExit("require a clean source at the repository root")
+        source, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise SystemExit("cannot inspect source") from None
+    if expected is not None and (source, tree) != expected:
+        raise SystemExit("source changed during qualification")
+    return source, tree
+
+
 def run(exe, expected, destination):
     identity = preflight(exe, expected, destination)
-    def git(*args):
-        return subprocess.check_output(["git", *args], text=True).strip()
-
-    if git("status", "--porcelain"):
-        raise SystemExit("require a clean source")
-    source = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
+    source, tree = source_identity()
     try:
         destination.mkdir(mode=0o700)
     except OSError:
@@ -70,6 +80,7 @@ def run(exe, expected, destination):
     with (destination / "manifest.jsonl").open("xb") as manifest:
         index, previous, start = 0, None, None
         while start is None or after - start < 3_600_000_000_000:
+            source_identity((source, tree))
             check_executable(exe, expected, identity)
             log = destination / f"{index:05}.log"
             with tempfile.TemporaryDirectory() as home, log.open("xb") as output:
@@ -85,6 +96,7 @@ def run(exe, expected, destination):
                 after = time.monotonic_ns()
                 output.flush()
                 os.fsync(output.fileno())
+            source_identity((source, tree))
             check_executable(exe, expected, identity)
             row = dict(
                 source=source, tree=tree, binary=expected, previous=previous,

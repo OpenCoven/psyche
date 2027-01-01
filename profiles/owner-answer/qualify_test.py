@@ -59,6 +59,26 @@ class Runner(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "mismatch"):
             qualify.executable_identity(self.exe, self.pin)
 
+    def test_source_drift_or_dirty_checkout_stops_collection(self):
+        from unittest.mock import patch
+
+        pin = ("a" * 40, "b" * 40)
+        for prefix, status, actual in (("", "", pin), ("", "?? extra", pin),
+                                       ("child/", "", pin), ("", "", ("c" * 40, pin[1])),
+                                       ("", "", (pin[0], "c" * 40))):
+            with self.subTest(prefix=prefix, status=status, actual=actual), patch(
+                    "qualify.subprocess.check_output",
+                    side_effect=[prefix, status, "\n".join(actual)]) as git:
+                if not prefix and not status and actual == pin:
+                    self.assertEqual(qualify.source_identity(pin), pin)
+                    self.assertEqual(git.call_count, 3)
+                else:
+                    with self.assertRaises(SystemExit):
+                        qualify.source_identity(pin)
+        with patch("qualify.subprocess.check_output", side_effect=OSError("private")):
+            with self.assertRaisesRegex(SystemExit, "^cannot inspect source$"):
+                qualify.source_identity()
+
 
 if __name__ == "__main__":
     unittest.main()
