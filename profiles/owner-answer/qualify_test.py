@@ -161,6 +161,24 @@ class Runner(unittest.TestCase):
                 "reason": reason, "index": 0, "sha256": hashlib.sha256(b"private detail").hexdigest(),
             })
 
+    def test_checker_limits_are_enforced_while_collecting(self):
+        from unittest.mock import patch
+
+        self.exe.write_text("#!/bin/sh\ndd if=/dev/zero bs=1024 count=1025 2>/dev/null\nexit 1\n")
+        self.pin = qualify.checksum(self.exe)
+        with patch("qualify.listing_digest", return_value="f" * 64), \
+                patch("qualify.source_identity", return_value=("a" * 40, "b" * 40)), \
+                self.assertRaisesRegex(SystemExit, "oversized_log"):
+            qualify.run(self.exe, self.pin, self.out)
+        self.assertEqual((self.out / "manifest.jsonl").read_bytes(), b"")
+        self.assertTrue((self.out / "INCOMPLETE").exists())
+
+    def test_boundary_arithmetic(self):
+        qualify.check_start(1, 10_000_000_000, 5_000_000_000)
+        for index, start, last in ((32768, 8, 7), (1, 9, 10), (2, 5_000_000_002, 1)):
+            with self.assertRaises(SystemExit):
+                qualify.check_start(index, start, last)
+
 
 if __name__ == "__main__":
     unittest.main()
