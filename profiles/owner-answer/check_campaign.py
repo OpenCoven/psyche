@@ -77,9 +77,20 @@ def check(base, source, tree, binary, last, listing):
              "cold_process_cohort", "interrupted_host_and_settlement", "vectors"} <= names,
             "wrong feature set")
     summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
-    lines = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest").splitlines(keepends=True)
+    manifest = read_file(base / "manifest.jsonl", 16 * 1024**2, "manifest")
+    require(manifest.count(b"\n") <= 32_768, "too many rows")
+    lines = manifest.splitlines(keepends=True)
     require(len(lines) > 10, "incomplete cohorts")
-    require(len(list(base.glob("*.log"))) == len(lines), "unaccounted logs")
+    expected = {"manifest.jsonl"} | {f"{i:05}.log" for i in range(len(lines))}
+    try:
+        with os.scandir(base) as entries:
+            for entry in entries:
+                require(entry.name in expected and entry.is_file(follow_symlinks=False),
+                        "unexpected campaign entry")
+                expected.remove(entry.name)
+    except OSError:
+        raise SystemExit("unavailable campaign directory") from None
+    require(not expected, "missing campaign entry")
     previous = None
     for index, line in enumerate(lines):
         row = decode_row(line, index)

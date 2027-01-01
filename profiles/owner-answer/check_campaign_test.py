@@ -65,11 +65,13 @@ class CampaignControls(unittest.TestCase):
                               "interruptions=6 reservations=5 entries=4 markers=3 receipts=2 settlements=1",
                               "full requests=32 answers=32 uses=32 revoked=32 acknowledged=32 events=161",
                               "verified 24 orderings with historical replay", summary])
-        for case in ("valid", "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
+        for case in ("valid", "sidecar", "renamed", "symlink", "missing",
+                     "unknown", "boolean_exit", "lost_utc", "negative_utc", "fractional_index", "short", "gap", "binary", "tree", "source", "chain", "exit",
                      "failure", "counts", "inventory", "digest", "tail", "extra"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                base = Path(tmp)
-                listing = base / "tests"
+                base = Path(tmp) / "run"
+                base.mkdir()
+                listing = Path(tmp) / "tests"
                 listing.write_text("".join(f"{name}: test\n" for name in names))
                 tail, rows = None, []
                 for i in range(24 if case == "short" else 25):
@@ -110,7 +112,17 @@ class CampaignControls(unittest.TestCase):
                     rows.append(line)
                     tail = digest(line)
                 (base / "manifest.jsonl").write_bytes(b"".join(rows))
-                if case == "extra":
+                first = base / "00000.log"
+                if case == "sidecar":
+                    (base / "interrupted.json").touch()
+                elif case == "renamed":
+                    first.rename(base / "0.log")
+                elif case == "symlink":
+                    outside = first.rename(base.parent / "original")
+                    first.symlink_to(outside)
+                elif case == "missing":
+                    first.unlink()
+                elif case == "extra":
                     (base / "unaccounted.log").touch()
                 if case == "tail":
                     tail = "other"
