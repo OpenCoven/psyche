@@ -708,3 +708,31 @@ fn a_changed_termination_assignment_cannot_reopen_as_stopped() {
     );
     assert_eq!(pair_count(&c, None)["counts"], json!([1, 0]));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_changed_verifier_termination_assignment_cannot_reopen_as_stopped() {
+    let (digest, _) = installed_workers();
+    let mut c = Case::new();
+    let enrollment = enroll(&c, ORIGINAL_KEY, digest, &fault_worker());
+    let mut packet = pair_packet(&c, enrollment);
+    packet["request"]["text"] = json!("diagnostic fault:hang");
+    packet_sign(&mut packet);
+    c.receipt["packet"] = packet.clone();
+    let file = c.file("packet.json", &packet);
+    c.stops.set([StopLine::None, StopLine::Valid]);
+    assert_eq!(c.call("adopt", Some(&file))["status"], "worker_terminated");
+    let db =
+        rusqlite::Connection::open(c.dir.path().join("data/automation-pair-host.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE terminations SET assignment=? WHERE role='verifier'",
+        [format!("sha256:{}", "0".repeat(64))],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        c.call("lookup", Some(&file))["status"],
+        "invalid_host_evidence"
+    );
+    assert_eq!(pair_count(&c, None)["counts"], json!([1, 1]));
+}

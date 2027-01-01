@@ -621,9 +621,27 @@ pub(super) fn terminated(
             continue;
         };
         if let Some(termination) = evidence.termination {
-            if role == Role::Digest
-                && termination.assignment != packet.assignment_digest(execution, false, None)?
-            {
+            let expected = if role == Role::Digest {
+                packet.assignment_digest(execution, false, None)?
+            } else {
+                let first = db::lookup(
+                    dir,
+                    execution,
+                    association,
+                    worker(Role::Digest, &digest_worker),
+                )?
+                .ok_or(Error::Host)?;
+                let entry = super::strict_json(&first.entry.ok_or(Error::Host)?)
+                    .map_err(|_| Error::Host)?;
+                let result = super::strict_json(&first.result.ok_or(Error::Host)?)
+                    .map_err(|_| Error::Host)?;
+                if result["entryDigest"] != json!(digest(&entry).map_err(|_| Error::Host)?) {
+                    return Err(Error::Host);
+                }
+                let first_digest = digest(&result).map_err(|_| Error::Host)?.to_string();
+                packet.assignment_digest(execution, true, Some(&first_digest))?
+            };
+            if termination.assignment != expected {
                 return Err(Error::Host);
             }
             return Ok(Some(json!({
