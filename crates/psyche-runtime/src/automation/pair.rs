@@ -626,6 +626,17 @@ pub(super) fn terminated(
             continue;
         };
         if let Some(termination) = evidence.termination {
+            let entry_bytes = evidence.entry.ok_or(Error::Host)?;
+            let entry = super::strict_json(&entry_bytes).map_err(|_| Error::Host)?;
+            let challenge = entry["challenge"].as_str().ok_or(Error::Host)?;
+            let frame: Entry = serde_json::from_value(entry.clone()).map_err(|_| Error::Host)?;
+            if challenge.len() != 32
+                || !challenge.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !frame.matches(role, challenge)
+                || canonical_bytes(&entry).map_err(|_| Error::Host)? != entry_bytes
+            {
+                return Err(Error::Host);
+            }
             let observation =
                 super::strict_json(&termination.observation).map_err(|_| Error::Host)?;
             let stop_digest = observation["stopDigest"].as_str().ok_or(Error::Host)?;

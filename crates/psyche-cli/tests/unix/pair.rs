@@ -793,3 +793,27 @@ fn a_clean_worker_exit_is_not_proof_of_stop_termination() {
         "invalid_host_evidence"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn malformed_worker_entry_cannot_reopen_as_stopped() {
+    let (_, verifier) = installed_workers();
+    let mut c = Case::new();
+    let enrollment = enroll(&c, ORIGINAL_KEY, &fault_worker(), verifier);
+    let mut packet = pair_packet(&c, enrollment);
+    packet["request"]["text"] = json!("diagnostic fault:hang");
+    packet_sign(&mut packet);
+    c.receipt["packet"] = packet.clone();
+    let file = c.file("packet.json", &packet);
+    c.stops.set([StopLine::Valid, StopLine::None]);
+    assert_eq!(c.call("adopt", Some(&file))["status"], "worker_terminated");
+    let db =
+        rusqlite::Connection::open(c.dir.path().join("data/automation-pair-host.sqlite3")).unwrap();
+    db.execute("UPDATE entries SET observation=?", [b"{}".as_slice()])
+        .unwrap();
+    drop(db);
+    assert_eq!(
+        c.call("lookup", Some(&file))["status"],
+        "invalid_host_evidence"
+    );
+}
