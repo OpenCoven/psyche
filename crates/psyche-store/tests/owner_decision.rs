@@ -781,6 +781,136 @@ fn delayed_revocation_preserves_prior_ack_or_use() {
         );
     }
 }
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn early_packets_write_nothing_and_remain_deliverable() {
+    use time::OffsetDateTime;
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    let at = |seconds| move || OffsetDateTime::from_unix_timestamp(seconds).unwrap();
+    // The use precedes the revocation so that every kind is otherwise admissible.
+    for i in [0, 1, 3, 5, 4] {
+        let before = recover(db, &ps[0].approval, &pins());
+        let early = test_clock(
+            db,
+            &raw(&ps[i]),
+            &pins(),
+            |_| panic!("an early packet requested fresh eligibility"),
+            at(ps[i].at - 1),
+        );
+        assert_eq!(early, Err(Denial::NotYetValid), "packet {i}");
+        assert_eq!(recover(db, &ps[0].approval, &pins()), before, "packet {i}");
+        let due = test_clock(db, &raw(&ps[i]), &pins(), current, at(ps[i].at)).unwrap();
+        assert!(!due.replay, "packet {i}");
+    }
+    assert_eq!(counts(db), [1, 1, 1]);
+}
+
+#[cfg(feature = "test-fault-injection")]
+#[test]
+fn early_revocation_blocks_use_once_redelivered() {
+    use time::OffsetDateTime;
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let ps = packets(1);
+    let revoke = dated(&proposal(1), ps[5].fact.clone(), ps[5].at + 30);
+    let deliver = |p: &Packet, now: i64| {
+        let clock = || OffsetDateTime::from_unix_timestamp(now).unwrap();
+        test_clock(db, &raw(p), &pins(), current, clock)
+    };
+    deliver(&ps[0], ps[0].at).unwrap();
+    deliver(&ps[1], ps[1].at).unwrap();
+    assert_eq!(deliver(&revoke, revoke.at - 1), Err(Denial::NotYetValid));
+    // The same bytes, never a newly signed substitute.
+    assert!(!deliver(&revoke, revoke.at).unwrap().replay);
+    assert!(deliver(&revoke, revoke.at).unwrap().replay);
+    assert_eq!(deliver(&ps[3], revoke.at), Err(Denial::Stale));
+    assert_eq!(counts(db), [1, 1, 0]);
+}
+
+#[test]
+fn revocation_refused_by_a_held_lock_is_recorded_on_redelivery() {
+    for approve_use in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let db = &root.path().join("private/state");
+        initialize(db, &pins()).unwrap();
+        let ps = packets(1);
+        send(db, &ps[0]).unwrap();
+        send(db, &ps[1]).unwrap();
+        let used = admit(db, &raw(&ps[3]), &pins(), |message| {
+            // The pending use owns the writer lock past the busy timeout.
+            let refused = std::thread::scope(|s| s.spawn(|| send(db, &ps[5])).join().unwrap());
+            assert_eq!(refused, Err(Denial::Unavailable));
+            if approve_use {
+                current(message)
+            } else {
+                Err(Denial::Policy)
+            }
+        });
+        assert_eq!(used.is_ok(), approve_use);
+        let unrecorded = recover(db, &ps[0].approval, &pins()).unwrap();
+        assert_eq!(unrecorded.revoked, None);
+        assert!(!send(db, &ps[5]).unwrap().replay);
+        assert!(send(db, &ps[5]).unwrap().replay);
+        let view = recover(db, &ps[0].approval, &pins()).unwrap();
+        assert_eq!(view.revoked, Some(digest(&ps[5]).unwrap()));
+        assert_eq!(view.consumed.is_some(), approve_use);
+        if !approve_use {
+            assert_eq!(send(db, &ps[3]), Err(Denial::Stale));
+        }
+        assert_eq!(counts(db), [1, 1, u64::from(approve_use)]);
+    }
+}
+
+#[test]
+fn measurement_cannot_stand_in_for_independent_review() {
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    initialize(db, &pins()).unwrap();
+    let mut q = proposal(1);
+    q.independent_review = q.measurement.clone();
+    let request = packet(
+        &q,
+        Fact::Request {
+            proposal: Box::new(q.clone()),
+        },
+    );
+    assert_eq!(send(db, &request), Err(Denial::WrongContext));
+    assert_eq!(counts(db), [0, 0, 0]);
+}
+
+#[test]
+fn weak_keys_are_refused_in_every_role() {
+    // The compressed identity point, a valid encoding of a small-order key.
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let weak = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
+    assert!(weak.is_weak());
+    let root = tempfile::tempdir().unwrap();
+    let db = &root.path().join("private/state");
+    for role in 0..5 {
+        let mut p = pins();
+        *match role {
+            0 => &mut p.identity,
+            1 => &mut p.threads,
+            2 => &mut p.coven,
+            3 => &mut p.measurement,
+            _ => &mut p.reviewer,
+        } = weak;
+        assert_eq!(initialize(db, &p), Err(Denial::Unauthenticated), "{role}");
+        assert!(!db.exists());
+        assert_eq!(
+            Packet::decode(&raw(&packets(1)[0]), &p),
+            Err(Denial::Unauthenticated),
+            "{role}"
+        );
+    }
+}
+
 #[test]
 fn discovery_capacity_is_atomic_and_replays_survive() {
     let root = tempfile::tempdir().unwrap();

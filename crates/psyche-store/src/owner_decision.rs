@@ -102,6 +102,9 @@ pub enum Denial {
     WrongContext,
     Conflict,
     Stale,
+    /// Signed later than the local clock. Nothing was written. The same bytes
+    /// become admissible once the clock reaches the signed time.
+    NotYetValid,
     Missing,
     Corrupt,
     Policy,
@@ -828,7 +831,7 @@ fn admit_inner(
     let mut recovery = state.view.ok_or(Denial::Missing)?;
     let now = clock();
     if p.at > now.unix_timestamp() {
-        return Err(Denial::Stale);
+        return Err(Denial::NotYetValid);
     }
     let mut evidence = Evidence {
         packet: p.clone(),
