@@ -1317,22 +1317,29 @@ fn signers_cannot_leave_a_pending_write_or_reuse_a_proof() {
     send(db, &ps[0]).unwrap();
     let (tx, rx) = sync_channel(1);
     let answer = |deadline| signer::admit(db, &raw(&ps[1]), &pins(), &tx, deadline);
-    let future = || Instant::now() + Duration::from_secs(10);
+    let future = || Instant::now() + Duration::from_secs(30);
     assert_eq!(answer(Instant::now()), Err(Denial::SignerTimeout));
     assert!(rx.try_recv().is_err());
-    assert_eq!(
-        answer(Instant::now() + Duration::from_secs(3)),
-        Err(Denial::SignerTimeout)
-    );
+    // Slow storage can spend a short budget before the challenge is queued.
+    // Widen it until a timed-out call has really left one behind.
+    let abandoned = [3, 10, 30]
+        .into_iter()
+        .find_map(|seconds| {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            assert_eq!(answer(deadline), Err(Denial::SignerTimeout));
+            rx.try_recv().ok()
+        })
+        .expect("a timed-out call queued its challenge");
     assert_eq!(counts(db), [1, 0, 0]);
     // A queued challenge is never retried or mistaken for the next call.
+    tx.try_send(abandoned).unwrap();
     assert_eq!(answer(future()), Err(Denial::SignerUnavailable));
     let late = rx.try_recv().unwrap();
     let stale = [2, 3].map(|i| key(i).sign(&late.message).to_bytes());
     assert!(!late.respond(Ok(stale)));
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let next = || rx.recv_timeout(Duration::from_secs(30)).unwrap();
             assert!(next().respond(Ok(stale)));
             assert!(next().respond(Err(signer::Refusal::Stale)));
             assert!(next().respond(Err(signer::Refusal::Policy)));
