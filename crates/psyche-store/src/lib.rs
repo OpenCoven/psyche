@@ -181,3 +181,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(feature = "owner-decision-candidate")]
+pub mod owner_decision;

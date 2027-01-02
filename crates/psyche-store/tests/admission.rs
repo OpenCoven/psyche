@@ -444,3 +444,55 @@ fn stored_history_admission_would_refuse_is_reported_and_fails_closed() {
     );
     assert_eq!(consumptions(&store), 3);
 }
+
+/// The owner module is optional, but its evidence must fence generic writers
+/// even in builds without it. This target never enables that feature.
+#[test]
+fn owner_evidence_fences_generic_approval_writes_in_every_build() {
+    let approval = first().approval_id;
+    for (event, correlation) in [
+        ("psyche.experimental.owner-store.v1", "any-domain"),
+        ("psyche.experimental.owner-answer.v1", approval.as_str()),
+    ] {
+        for stored in 0..3 {
+            let (mut store, _root, path) = database_store();
+            for name in [REQUEST, RESPONSE].into_iter().take(stored) {
+                store.ingest(vector(name).as_bytes()).unwrap();
+            }
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute(
+                    "INSERT INTO audit_events(event_code, correlation_id, public_details_json, created_at)
+                     VALUES (?, ?, CAST('{}' AS BLOB), '2026-08-06T00:00:00Z')",
+                    [event, correlation],
+                )
+                .unwrap();
+            let (kind, refused) = match stored {
+                0 => (
+                    SchemaKind::Approval,
+                    store.ingest(vector(REQUEST).as_bytes()).map(|_| ()),
+                ),
+                1 => (
+                    SchemaKind::ApprovalResponse,
+                    store.ingest(vector(RESPONSE).as_bytes()).map(|_| ()),
+                ),
+                _ => (
+                    SchemaKind::ApprovalConsumption,
+                    store.admit_approval_consumption(&first()).map(|_| ()),
+                ),
+            };
+            assert!(
+                matches!(
+                    refused,
+                    Err(StoreError::AdmissionDenied {
+                        kind: denied,
+                        reason: AdmissionDenial::KindRequiresAdmission,
+                        ..
+                    }) if denied == kind
+                ),
+                "{event} {kind:?}: {refused:?}"
+            );
+            assert_eq!(store.count_records(kind).unwrap(), 0);
+        }
+    }
+}

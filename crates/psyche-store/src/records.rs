@@ -149,6 +149,7 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::admission::guard_generic_response(&transaction, document)?;
         let status = insert_canonical_in_transaction(&transaction, document)?;
         transaction.commit()?;
         Ok(status)

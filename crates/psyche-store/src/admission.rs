@@ -122,6 +122,12 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        protect_owner_request(
+            &transaction,
+            &consumption.approval_id,
+            SchemaKind::ApprovalConsumption,
+            &consumption.approval_consumption_id,
+        )?;
         let status = admit_approval_consumption_in_transaction(&transaction, consumption)?;
         transaction.commit()?;
         Ok(match status {
@@ -475,4 +481,50 @@ fn check_approval_consumption(
         verify_approval_consumption(&request, &response, consumption, prior)
             .map_err(AdmissionDenial::Approval),
     )
+}
+
+pub(crate) const OWNER_PROFILE: &str = "psyche.experimental.owner-answer.v1";
+pub(crate) const OWNER_STORE: &str = "psyche.experimental.owner-store.v1";
+
+/// A generic writer has no authenticated owner or current producer proof.
+/// Keep this guard active even in builds without the offline candidate.
+pub(crate) fn protect_owner_request(
+    db: &rusqlite::Connection,
+    request: &RecordId,
+    kind: SchemaKind,
+    record_id: &RecordId,
+) -> Result<(), StoreError> {
+    let protected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE event_code=? OR (event_code=? AND correlation_id=?))",[OWNER_STORE, OWNER_PROFILE, request.as_str()],|row|row.get(0))?;
+    if protected {
+        return Err(StoreError::AdmissionDenied {
+            kind,
+            record_id: record_id.clone(),
+            reason: AdmissionDenial::KindRequiresAdmission,
+        });
+    }
+    Ok(())
+}
+
+/// Check after taking the writer lock so request registration cannot race ingestion.
+pub(crate) fn guard_generic_response(
+    tx: &Transaction<'_>,
+    document: &CanonicalDocument,
+) -> Result<(), StoreError> {
+    if let CanonicalDocument::Approval(request) = document {
+        protect_owner_request(
+            tx,
+            &request.approval_id,
+            SchemaKind::Approval,
+            &request.approval_id,
+        )?;
+    }
+    if let CanonicalDocument::ApprovalResponse(response) = document {
+        protect_owner_request(
+            tx,
+            &response.approval_id,
+            SchemaKind::ApprovalResponse,
+            &response.approval_response_id,
+        )?;
+    }
+    Ok(())
 }
