@@ -286,6 +286,13 @@ fn conduct<T>(
         if !fresh() {
             return Err(Error::Disabled);
         }
+        // A stop may arrive while entry is being committed. Observe it before the
+        // worker receives input so this boundary cannot start an avoidable effect.
+        if let Some(watch) = watch.as_mut()
+            && let Some(stop) = watch()?
+        {
+            return stop_worker(&mut child, state, &stop);
+        }
         let mut bytes = Vec::new();
         io_wire::write_frame(&mut bytes, input).map_err(|_| Error::Host)?;
         thread::spawn(move || {
@@ -311,15 +318,7 @@ fn conduct<T>(
                     let Some(stop) = watch()? else {
                         continue;
                     };
-                    child.kill().map_err(|_| Error::Host)?;
-                    let status = child.wait().map_err(|_| Error::Host)?;
-                    let observation = canonical_bytes(&json!({
-                        "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(&stop).as_str(),
-                        "exitCode": status.code(),
-                        "signal": signal(status),
-                    }))
-                    .map_err(|_| Error::Host)?;
-                    return Ok(Conversation::Terminated(state, observation));
+                    return stop_worker(&mut child, state, &stop);
                 }
                 Err(_) => return Err(Error::Host),
             }
@@ -346,6 +345,27 @@ fn conduct<T>(
     }
     let _ = child.wait();
     attempt
+}
+
+fn stop_worker<T>(
+    child: &mut std::process::Child,
+    state: T,
+    stop: &[u8],
+) -> Result<Conversation<T>, Error> {
+    child.kill().map_err(|_| Error::Host)?;
+    let status = child.wait().map_err(|_| Error::Host)?;
+    // A clean exit may have won before the kill reached the worker. Its effect is
+    // unknown without the terminal frame, so it cannot become a stopped worker.
+    if signal(status) != Some(9) {
+        return Err(Error::Host);
+    }
+    let observation = canonical_bytes(&json!({
+        "stopDigest": psyche_core::digest::Sha256Digest::from_raw_bytes(stop).as_str(),
+        "exitCode": status.code(),
+        "signal": signal(status),
+    }))
+    .map_err(|_| Error::Host)?;
+    Ok(Conversation::Terminated(state, observation))
 }
 
 /// The live producer and the admitted worker it may stop.
@@ -606,6 +626,53 @@ pub(super) fn terminated(
             continue;
         };
         if let Some(termination) = evidence.termination {
+            let entry_bytes = evidence.entry.ok_or(Error::Host)?;
+            let entry = super::strict_json(&entry_bytes).map_err(|_| Error::Host)?;
+            let challenge = entry["challenge"].as_str().ok_or(Error::Host)?;
+            let frame: Entry = serde_json::from_value(entry.clone()).map_err(|_| Error::Host)?;
+            if challenge.len() != 32
+                || !challenge.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !frame.matches(role, challenge)
+                || canonical_bytes(&entry).map_err(|_| Error::Host)? != entry_bytes
+            {
+                return Err(Error::Host);
+            }
+            let observation =
+                super::strict_json(&termination.observation).map_err(|_| Error::Host)?;
+            let stop_digest = observation["stopDigest"].as_str().ok_or(Error::Host)?;
+            psyche_core::digest::Sha256Digest::parse(stop_digest).map_err(|_| Error::Host)?;
+            if observation
+                != json!({"stopDigest": stop_digest, "exitCode": observation["exitCode"], "signal": observation["signal"]})
+                || !observation["exitCode"].is_null()
+                || observation["signal"] != 9
+                || canonical_bytes(&observation).map_err(|_| Error::Host)?
+                    != termination.observation
+            {
+                return Err(Error::Host);
+            }
+            let expected = if role == Role::Digest {
+                packet.assignment_digest(execution, false, None)?
+            } else {
+                let first = db::lookup(
+                    dir,
+                    execution,
+                    association,
+                    worker(Role::Digest, &digest_worker),
+                )?
+                .ok_or(Error::Host)?;
+                let entry = super::strict_json(&first.entry.ok_or(Error::Host)?)
+                    .map_err(|_| Error::Host)?;
+                let result = super::strict_json(&first.result.ok_or(Error::Host)?)
+                    .map_err(|_| Error::Host)?;
+                if result["entryDigest"] != json!(digest(&entry).map_err(|_| Error::Host)?) {
+                    return Err(Error::Host);
+                }
+                let first_digest = digest(&result).map_err(|_| Error::Host)?.to_string();
+                packet.assignment_digest(execution, true, Some(&first_digest))?
+            };
+            if termination.assignment != expected {
+                return Err(Error::Host);
+            }
             return Ok(Some(json!({
                 "status": "worker_terminated",
                 "executionId": execution,
